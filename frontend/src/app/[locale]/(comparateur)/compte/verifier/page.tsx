@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { verifyMagicLink, getInterests } from "@/lib/comparator-api";
+import { verifyMagicLink, getInterests, getStoredReferral, clearStoredReferral, captureReferralFromUrl } from "@/lib/comparator-api";
 
 const centered: CSSProperties = {
   maxWidth: "520px",
@@ -58,7 +58,11 @@ function VerifyRunner({ token, country }: { token: string; country: string }) {
 
     (async () => {
       try {
-        const { user } = await verifyMagicLink(token, country, "fr");
+        // ?ref= peut aussi arriver directement sur ce lien ; sinon on lit le code stocké.
+        captureReferralFromUrl();
+        const ref = getStoredReferral();
+        const { user } = await verifyMagicLink(token, country, "fr", ref);
+        clearStoredReferral();
 
         let returnTo: string | null = null;
         try {
