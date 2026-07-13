@@ -1704,6 +1704,7 @@ function registerIngestionRoutes(app, {
           FROM "Feed" f
           JOIN "FeedSource" s ON f.sourceid = s.id
           WHERE f.status = 'ACTIVE' AND s.status = 'ACTIVE'
+          ORDER BY s.lastrunat ASC NULLS FIRST
         `);
       } catch (scheduleTimeError) {
         if (scheduleTimeError?.code === 'P2010' || scheduleTimeError?.message?.includes('scheduletime')) {
@@ -1726,6 +1727,7 @@ function registerIngestionRoutes(app, {
             FROM "Feed" f
             JOIN "FeedSource" s ON f.sourceid = s.id
             WHERE f.status = 'ACTIVE' AND s.status = 'ACTIVE'
+            ORDER BY s.lastrunat ASC NULLS FIRST
           `);
         } else {
           throw scheduleTimeError;
@@ -1736,10 +1738,29 @@ function registerIngestionRoutes(app, {
         checked: feeds.length,
         executed: 0,
         skipped: 0,
+        deferred: 0,
         errors: []
       };
 
+      // Garde-fous de la boucle : Cloud Run coupe la requête à 300s. Sans eux,
+      // UNE source injoignable (fetch qui pend) bloque toute la file et le 504
+      // laisse les feeds suivants jamais exécutés (constaté en prod le 08/07).
+      // - budget global : on s'arrête proprement avant la coupure, le reste de
+      //   la file part au prochain tick horaire (ordre lastrunat ASC = les plus
+      //   périmés d'abord) ;
+      // - timeout par feed : une source lente ne consomme pas tout le budget ;
+      // - un feed en échec voit son lastrunat avancé (tentative comptée) pour
+      //   passer en fin de file jusqu'au lendemain, sinon il monopoliserait la
+      //   tête de file à chaque tick.
+      const loopStartedAt = Date.now();
+      const FEED_TIMEOUT_MS = Number(process.env.SCHEDULED_FEED_TIMEOUT_MS) || 90000;
+      const LOOP_BUDGET_MS = Number(process.env.SCHEDULED_RUNS_BUDGET_MS) || 240000;
+
       for (const feed of feeds) {
+        if (Date.now() - loopStartedAt > LOOP_BUDGET_MS) {
+          results.deferred++;
+          continue;
+        }
         try {
           // Vérifier si le feed doit être exécuté (fenêtre horaire si scheduleTime,
           // sinon cadence quotidienne imposée par lastrunat)
@@ -1752,9 +1773,15 @@ function registerIngestionRoutes(app, {
 
           // Exécuter l'ingestion
           console.log(`🔄 Exécution automatique du feed ${feed.feed_name} (${feed.feed_id}) à ${scheduleTime || 'sans horaire (quotidien)'}`);
-        
+
           const sourceConfig = feed.configjson || {};
           const connector = feed.connector;
+
+          // Corps d'exécution isolé pour pouvoir le racer contre un timeout.
+          // NB : un run qui dépasse le timeout n'est pas annulé (pas d'abort),
+          // ses écritures idempotentes peuvent encore aboutir — on passe juste
+          // au feed suivant sans le laisser bloquer la file.
+          const runFeed = async () => {
 
           // Ingestion Shopify (scheduled)
           if (connector === 'SHOPIFY') {
@@ -1766,7 +1793,7 @@ function registerIngestionRoutes(app, {
                 feedName: feed.feed_name,
                 error: 'Source Shopify mal configurée (credential ou shop manquant)'
               });
-              continue;
+              return;
             }
             const creds = await prisma.$queryRawUnsafe(`SELECT secretjson FROM "Credential" WHERE id = $1::text`, credentialId);
             if (!creds || creds.length === 0) {
@@ -1775,7 +1802,7 @@ function registerIngestionRoutes(app, {
                 feedName: feed.feed_name,
                 error: 'Credential Shopify introuvable'
               });
-              continue;
+              return;
             }
             const secret = creds[0].secretjson;
             const secretData = decryptObjectSecrets(typeof secret === 'string' ? JSON.parse(secret) : secret);
@@ -1786,7 +1813,7 @@ function registerIngestionRoutes(app, {
                 feedName: feed.feed_name,
                 error: 'Token d\'accès Shopify manquant'
               });
-              continue;
+              return;
             }
             const normalizedShop = normalizeShopifyShop(shop);
             if (!normalizedShop) {
@@ -1795,7 +1822,7 @@ function registerIngestionRoutes(app, {
                 feedName: feed.feed_name,
                 error: 'Nom de boutique Shopify invalide'
               });
-              continue;
+              return;
             }
             const feedObj = {
               id: feed.feed_id,
@@ -1817,7 +1844,7 @@ function registerIngestionRoutes(app, {
             scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié Shopify');
             scheduleAutoLiaSync(feed.accountid, 'run planifié Shopify');
             console.log(`✅ Feed Shopify ${feed.feed_name} exécuté avec succès`);
-            continue;
+            return;
           }
 
           if (connector === 'PRESTASHOP') {
@@ -1829,7 +1856,7 @@ function registerIngestionRoutes(app, {
                 feedName: feed.feed_name,
                 error: 'Source PrestaShop mal configurée (URL boutique ou clé API manquante)'
               });
-              continue;
+              return;
             }
             const feedObj = {
               id: feed.feed_id,
@@ -1855,7 +1882,7 @@ function registerIngestionRoutes(app, {
             results.executed++;
             scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié PrestaShop');
             console.log(`✅ Feed Prestashop ${feed.feed_name} exécuté avec succès`);
-            continue;
+            return;
           }
 
           // Ingestion CSV
@@ -1885,7 +1912,7 @@ function registerIngestionRoutes(app, {
               feedName: feed.feed_name,
               error: 'csvUrl/gcsPath manquant. Veuillez re-uploader le fichier.'
             });
-            continue;
+            return;
           }
 
           // Construire l'objet feed pour ingestCsvFromUrl
@@ -1940,6 +1967,18 @@ function registerIngestionRoutes(app, {
           results.executed++;
           scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié CSV');
           console.log(`✅ Feed ${feed.feed_name} exécuté avec succès`);
+          };
+
+          let timeoutHandle;
+          const TIMED_OUT = Symbol('timeout');
+          const raced = await Promise.race([
+            runFeed(),
+            new Promise((resolve) => { timeoutHandle = setTimeout(() => resolve(TIMED_OUT), FEED_TIMEOUT_MS); }),
+          ]);
+          clearTimeout(timeoutHandle);
+          if (raced === TIMED_OUT) {
+            throw new Error(`Timeout après ${Math.round(FEED_TIMEOUT_MS / 1000)}s (source lente ou injoignable)`);
+          }
         } catch (error) {
           console.error(`❌ Erreur lors de l'exécution du feed ${feed.feed_name}:`, error.message);
           results.errors.push({

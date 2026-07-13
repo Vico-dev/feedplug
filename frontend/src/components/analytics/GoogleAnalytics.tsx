@@ -6,6 +6,18 @@ import { useState, useEffect, useCallback } from "react";
 import CookieConsent from "./CookieConsent";
 
 const GTM_ID = process.env.NEXT_PUBLIC_GTM_ID || "GTM-KTF5X89N";
+const CONSUMER_ROUTE_SEGMENTS = new Set([
+  "comparateur",
+  "comparateur-v2",
+  "compte",
+  "deals",
+  "rayon",
+  "cookies",
+  "confidentialite",
+  "transparence",
+  "mentions-legales",
+  "cgu",
+]);
 
 // Clé du consentement CONSO, persistée par la bannière du comparateur
 // (components/comparateur/cookie-consent.tsx) : 'all' | 'essential' en
@@ -20,10 +32,27 @@ function isConsumerHostname(hostname: string) {
   return hostname === "feedplug.com" || hostname === "www.feedplug.com";
 }
 
+function isLocaleSegment(segment: string) {
+  return /^[a-z]{2}(?:-[A-Z]{2})?$/.test(segment);
+}
+
+function isConsumerPath(pathname: string | null) {
+  if (!pathname) return false;
+
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+
+  const rootSegment =
+    segments.length > 1 && isLocaleSegment(segments[0]) ? segments[1] : segments[0];
+
+  return CONSUMER_ROUTE_SEGMENTS.has(rootSegment);
+}
+
 export default function GoogleAnalytics() {
   const pathname = usePathname();
   const [consentGiven, setConsentGiven] = useState(false);
   const [consumerHost, setConsumerHost] = useState(false);
+  const consumerPath = isConsumerPath(pathname);
 
   // Deux signaux de consentement cohabitent (OU logique) :
   //  - marketing B2B : bannière ./CookieConsent (callbacks onAccept/onRefuse,
@@ -31,12 +60,21 @@ export default function GoogleAnalytics() {
   //  - conso comparateur : clé cmp_cookie_consent ('all' = accepté) lue au
   //    montage + event 'cmp-consent' dispatché en live par la bannière conso.
   useEffect(() => {
+    let cancelled = false;
+    let shouldEnableConsent = false;
+
     try {
-      if (localStorage.getItem(CMP_CONSENT_KEY) === "all") setConsentGiven(true);
+      shouldEnableConsent = localStorage.getItem(CMP_CONSENT_KEY) === "all";
     } catch {
       /* stockage indisponible : on reste sur "pas de consentement" */
     }
-    setConsumerHost(isConsumerHostname(window.location.hostname));
+
+    const shouldUseConsumerHost = isConsumerHostname(window.location.hostname);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (shouldEnableConsent) setConsentGiven(true);
+      if (shouldUseConsumerHost) setConsumerHost(true);
+    });
 
     const onCmpConsent = (event: Event) => {
       const detail = (event as CustomEvent).detail;
@@ -44,7 +82,10 @@ export default function GoogleAnalytics() {
       else if (detail === "essential") setConsentGiven(false);
     };
     window.addEventListener("cmp-consent", onCmpConsent);
-    return () => window.removeEventListener("cmp-consent", onCmpConsent);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("cmp-consent", onCmpConsent);
+    };
   }, []);
 
   const handleAccept = useCallback(() => {
@@ -83,7 +124,9 @@ export default function GoogleAnalytics() {
           </noscript>
         </>
       )}
-      {!consumerHost && <CookieConsent onAccept={handleAccept} onRefuse={handleRefuse} />}
+      {!(consumerHost || consumerPath) && (
+        <CookieConsent onAccept={handleAccept} onRefuse={handleRefuse} />
+      )}
     </>
   );
 }

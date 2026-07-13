@@ -7,6 +7,7 @@ import CountrySelector from "@/components/comparateur/country-selector";
 import AssistPanel from "@/components/comparateur/assist-panel";
 import WatchButton from "@/components/comparateur/watch-button";
 import RecommendedSection from "@/components/comparateur/recommended-section";
+import ComparatorV2PreviewPage from "@/app/[locale]/(comparateur)/comparateur-v2/page";
 import { seo } from "@/lib/seo";
 
 export const revalidate = 300;
@@ -273,6 +274,12 @@ export default async function ComparatorSearchPage({
       )
         .filter((r) => r.items.length > 0)
         .slice(0, 4);
+
+  // La home apex feedplug.com/?country=FR est désormais servie par la V2.
+  // On conserve ce fichier comme moteur de recherche réel dès qu'un `q` est présent.
+  if (!q) {
+    return <ComparatorV2PreviewPage />;
+  }
 
   return (
     <main style={{ maxWidth: "1120px", margin: "0 auto", padding: "0 var(--page-padding-x) 96px" }}>
