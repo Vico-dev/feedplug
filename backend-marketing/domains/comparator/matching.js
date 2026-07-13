@@ -64,32 +64,71 @@ function normalizeBrand(raw) {
 }
 
 /**
+ * Canonicalise une marque DÉJÀ normalisée via la table d'alias (`ComparatorAttributeAlias`,
+ * attribut 'marque') : « nike inc » / « nike sarl » → « nike ». C'est le cran au-dessus de
+ * `normalizeBrand`, qui ne couvre que accents/ponctuation/espaces. Sans map (ou clé absente),
+ * renvoie la marque normalisée inchangée → 100 % rétrocompatible avec le comportement
+ * brandnorm seul. La map est chargée UNE fois par run (loadBrandAliasMap), pas par offre.
+ */
+function canonicalizeBrand(brandNorm, aliasMap) {
+  if (!brandNorm) return brandNorm;
+  return (aliasMap && aliasMap.get(brandNorm)) || brandNorm;
+}
+
+/**
+ * Clé de marque pour le blocking : normalisée PUIS canonicalisée par alias. Point d'entrée
+ * unique — write (création de groupe) et read (blocking) DOIVENT passer par ici pour que les
+ * deux côtés de la comparaison utilisent exactement la même clé.
+ */
+function brandKey(raw, aliasMap) {
+  return canonicalizeBrand(normalizeBrand(raw), aliasMap);
+}
+
+/** Charge la map alias→canonique des marques (une fois par réconciliation de flux). */
+async function loadBrandAliasMap(prisma) {
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT aliasnorm, canonical FROM "ComparatorAttributeAlias" WHERE attribute = 'marque'`
+  );
+  const m = new Map();
+  for (const r of rows) if (r.aliasnorm) m.set(r.aliasnorm, r.canonical);
+  return m;
+}
+
+/**
  * GTIN : find-or-create idempotent via la contrainte unique (accountid, gtin).
  * ON CONFLICT DO UPDATE (touche updatedat) garantit un RETURNING id dans tous les cas.
  */
-async function findOrCreateGroupByGtin(prisma, accountId, gtin, item) {
+async function findOrCreateGroupByGtin(prisma, accountId, gtin, item, aliasMap) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const title = item.title || item.originid || item.id;
   const rows = await prisma.$queryRawUnsafe(`
-    INSERT INTO "ProductGroup" (id, accountid, gtin, canonicaltitle, normtitle, brand, imageurl, category, offercount, createdat, updatedat)
-    VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, NULL, 0, $8::timestamptz, $8::timestamptz)
+    INSERT INTO "ProductGroup" (id, accountid, gtin, canonicaltitle, normtitle, brand, brandnorm, imageurl, category, offercount, createdat, updatedat)
+    VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $9::text, $7::text, NULL, 0, $8::timestamptz, $8::timestamptz)
     ON CONFLICT (accountid, gtin) DO UPDATE SET updatedat = EXCLUDED.updatedat
     RETURNING id
-  `, id, accountId, gtin, title, normalizeTitle(title), item.brand || null, item.imageurl || null, now);
+  `, id, accountId, gtin, title, normalizeTitle(title), item.brand || null, item.imageurl || null, now, brandKey(item.brand, aliasMap));
   return rows[0].id;
 }
 
-/** Cherche un groupe existant via une offre déjà rattachée ayant le même MPN + marque. */
-async function findGroupByMpnBrand(prisma, accountId, mpn, brand) {
+/**
+ * Cherche un groupe existant via une offre déjà rattachée ayant le même MPN, à marque
+ * NORMALISÉE égale (accents/ponctuation/espaces neutralisés — cf. normalizeBrand). On
+ * compare la marque canonique du groupe (`pg.brandnorm`), pas la marque brute de l'offre :
+ * « L'Oréal » et « L Oreal » convergent alors sur le même groupe au lieu de dupliquer.
+ */
+async function findGroupByMpnBrand(prisma, accountId, mpn, brandRaw, aliasMap) {
+  const brand = brandKey(brandRaw, aliasMap);
+  if (!brand) return null;
   const rows = await prisma.$queryRawUnsafe(`
     SELECT fi.groupid
     FROM "FeedItem" fi
     JOIN "Feed" f ON f.id = fi.feedid
+    JOIN "ProductGroup" pg ON pg.id = fi.groupid
     WHERE f.accountid = $1::text
       AND fi.groupid IS NOT NULL
       AND lower(fi.mpn) = lower($2::text)
-      AND lower(coalesce(fi.brand, '')) = lower($3::text)
+      AND pg.brandnorm = $3::text
     ORDER BY fi.groupid ASC
     LIMIT 1
   `, accountId, mpn, brand);
@@ -100,31 +139,32 @@ async function findGroupByMpnBrand(prisma, accountId, mpn, brand) {
  * Cherche un groupe existant (sans GTIN) dont le titre canonique est proche du titre
  * de l'offre, à marque égale. Utilise la similarité trigramme pg_trgm.
  */
-async function findGroupByFuzzyTitle(prisma, accountId, normTitle, brandRaw) {
+async function findGroupByFuzzyTitle(prisma, accountId, normTitle, brandRaw, aliasMap) {
+  const brand = brandKey(brandRaw, aliasMap);
   const rows = await prisma.$queryRawUnsafe(`
     SELECT id, similarity(normtitle, $2::text) AS sim
     FROM "ProductGroup"
     WHERE accountid = $1::text
       AND gtin IS NULL
       AND normtitle IS NOT NULL
-      AND ($3::text IS NULL OR lower(coalesce(brand, '')) = lower($3::text))
+      AND ($3::text IS NULL OR brandnorm = $3::text)
       AND normtitle % $2::text
       AND similarity(normtitle, $2::text) >= $4::double precision
     ORDER BY sim DESC
     LIMIT 1
-  `, accountId, normTitle, brandRaw || null, FUZZY_SIM_THRESHOLD);
+  `, accountId, normTitle, brand || null, FUZZY_SIM_THRESHOLD);
   return rows[0]?.id || null;
 }
 
 /** Crée un nouveau produit canonique (sans GTIN) — l'offre « seed » d'un produit. */
-async function createGroup(prisma, accountId, item) {
+async function createGroup(prisma, accountId, item, aliasMap) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const title = item.title || item.originid || item.id;
   await prisma.$executeRawUnsafe(`
-    INSERT INTO "ProductGroup" (id, accountid, gtin, canonicaltitle, normtitle, brand, imageurl, category, offercount, createdat, updatedat)
-    VALUES ($1::text, $2::text, NULL, $3::text, $4::text, $5::text, $6::text, NULL, 0, $7::timestamptz, $7::timestamptz)
-  `, id, accountId, title, normalizeTitle(title), item.brand || null, item.imageurl || null, now);
+    INSERT INTO "ProductGroup" (id, accountid, gtin, canonicaltitle, normtitle, brand, brandnorm, imageurl, category, offercount, createdat, updatedat)
+    VALUES ($1::text, $2::text, NULL, $3::text, $4::text, $5::text, $8::text, $6::text, NULL, 0, $7::timestamptz, $7::timestamptz)
+  `, id, accountId, title, normalizeTitle(title), item.brand || null, item.imageurl || null, now, brandKey(item.brand, aliasMap));
   return id;
 }
 
@@ -144,6 +184,10 @@ async function attachItemToGroup(prisma, itemId, groupId, strategy, confidence) 
 async function refreshGroupAggregates(prisma, groupId) {
   // 1. Champs globaux du produit canonique : nb d'offres + complétion titre/image/marque.
   //    (Le prix n'est PLUS ici : il est par pays, cf. étape 2 — devises jamais mélangées.)
+  //    NB : `brandnorm` est posé à la création du groupe (normalizeBrand en JS). Il n'est
+  //    PAS recalculé ici si `brand` est complété a posteriori (seed sans marque puis offre
+  //    avec marque) : ce groupe garde brandnorm NULL et retombe alors sur un matching par
+  //    titre seul. Cas de bord marginal, résolu par la canonicalisation d'alias (Tier A).
   await prisma.$executeRawUnsafe(`
     UPDATE "ProductGroup" pg SET
       offercount = sub.cnt,
@@ -202,11 +246,11 @@ async function refreshGroupAggregates(prisma, groupId) {
  * `item` attend les colonnes brutes (minuscules) : id, originid, title, brand, gtin, mpn, imageurl, price, currency.
  * Retourne l'id du groupe.
  */
-async function reconcileItem(prisma, accountId, item) {
+async function reconcileItem(prisma, accountId, item, aliasMap = null) {
   // 1. GTIN exact
   const gtin = normalizeGtin(item.gtin);
   if (gtin) {
-    const groupId = await findOrCreateGroupByGtin(prisma, accountId, gtin, item);
+    const groupId = await findOrCreateGroupByGtin(prisma, accountId, gtin, item, aliasMap);
     await attachItemToGroup(prisma, item.id, groupId, 'gtin', CONFIDENCE.gtin);
     await refreshGroupAggregates(prisma, groupId);
     return groupId;
@@ -214,7 +258,7 @@ async function reconcileItem(prisma, accountId, item) {
 
   // 2. MPN + marque
   if (item.mpn && item.brand) {
-    const found = await findGroupByMpnBrand(prisma, accountId, item.mpn, item.brand);
+    const found = await findGroupByMpnBrand(prisma, accountId, item.mpn, item.brand, aliasMap);
     if (found) {
       await attachItemToGroup(prisma, item.id, found, 'mpn_brand', CONFIDENCE.mpn_brand);
       await refreshGroupAggregates(prisma, found);
@@ -225,7 +269,7 @@ async function reconcileItem(prisma, accountId, item) {
   // 3. Titre fuzzy (gardé par marque)
   const normTitle = normalizeTitle(item.title);
   if (normTitle) {
-    const found = await findGroupByFuzzyTitle(prisma, accountId, normTitle, item.brand);
+    const found = await findGroupByFuzzyTitle(prisma, accountId, normTitle, item.brand, aliasMap);
     if (found) {
       await attachItemToGroup(prisma, item.id, found, 'fuzzy_title', CONFIDENCE.fuzzy_title);
       await refreshGroupAggregates(prisma, found);
@@ -234,7 +278,7 @@ async function reconcileItem(prisma, accountId, item) {
   }
 
   // 4. Aucun match : l'offre crée son propre produit canonique.
-  const groupId = await createGroup(prisma, accountId, item);
+  const groupId = await createGroup(prisma, accountId, item, aliasMap);
   await attachItemToGroup(prisma, item.id, groupId, 'seed', CONFIDENCE.seed);
   await refreshGroupAggregates(prisma, groupId);
   return groupId;
@@ -254,6 +298,11 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
     LIMIT $2::int
   `, feedId, limit);
 
+  // Alias de marques chargés UNE fois pour tout le flux (pas par offre).
+  // Tolérant : si la table d'alias n'existe pas encore (migration 068 non appliquée), on
+  // retombe sur brandnorm seul plutôt que de faire échouer toute la réconciliation du flux.
+  const aliasMap = await loadBrandAliasMap(prisma).catch(() => new Map());
+
   let matched = 0;
   for (const it of items) {
     try {
@@ -267,7 +316,7 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
         imageurl: it.imageurl,
         price: it.price != null ? Number(it.price) : null,
         currency: it.currency,
-      });
+      }, aliasMap);
       matched++;
     } catch (e) {
       console.warn(`⚠️  Matching comparateur échoué pour l'offre ${it.id}:`, e.message);
@@ -303,6 +352,10 @@ module.exports = {
   normalizeGtin,
   normalizeTitle,
   normalizeBrand,
+  canonicalizeBrand,
+  brandKey,
+  // chargement DI de la map d'alias
+  loadBrandAliasMap,
   // réconciliation (DI : prisma en 1er argument)
   reconcileItem,
   reconcileFeed,

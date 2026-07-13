@@ -5,6 +5,8 @@ const {
   normalizeGtin,
   normalizeTitle,
   normalizeBrand,
+  canonicalizeBrand,
+  brandKey,
   stripAccents,
   CONFIDENCE,
 } = require('../../domains/comparator/matching');
@@ -38,6 +40,44 @@ test('normalizeBrand normalise ou retourne null', () => {
   assert.equal(normalizeBrand('  L’Oréal  '), 'l oreal');
   assert.equal(normalizeBrand(''), null);
   assert.equal(normalizeBrand(null), null);
+});
+
+test('normalizeBrand fait converger les variantes accents/ponctuation/espaces (classe du blocking)', () => {
+  // Ce sont EXACTEMENT les paires que le matching regroupe désormais sur le même produit.
+  assert.equal(normalizeBrand('L’Oréal'), normalizeBrand('L Oreal'));        // apostrophe + accent
+  assert.equal(normalizeBrand('Dolce&Gabbana'), normalizeBrand('Dolce & Gabbana')); // esperluette
+  assert.equal(normalizeBrand('Calvin-Klein'), normalizeBrand('CALVIN KLEIN'));      // tiret + casse
+  assert.equal(normalizeBrand('  nike  '), normalizeBrand('Nike'));          // espaces + casse
+});
+
+test('normalizeBrand ne fait PAS converger les suffixes/abréviations (relève des alias, pas de brandnorm)', () => {
+  // Garde-fou d'honnêteté : « Nike » ≠ « NIKE Inc. » — ce cas nécessite la table d'alias (Tier A),
+  // pas normalizeBrand. Si un jour ça converge ici, c'est que le contrat a changé.
+  assert.notEqual(normalizeBrand('Nike'), normalizeBrand('NIKE Inc.'));
+});
+
+test('normalizeBrand retourne null si la marque ne contient aucun caractère alphanumérique', () => {
+  assert.equal(normalizeBrand('!!!'), null);   // que de la ponctuation → null (pas de faux blocking)
+  assert.equal(normalizeBrand('—'), null);
+});
+
+test('canonicalizeBrand résout les alias, sinon identité (rétrocompatible sans map)', () => {
+  const map = new Map([['nike inc', 'nike'], ['adidas ag', 'adidas']]);
+  assert.equal(canonicalizeBrand('nike inc', map), 'nike');   // alias résolu
+  assert.equal(canonicalizeBrand('nike', map), 'nike');       // pas d'alias → identité
+  assert.equal(canonicalizeBrand('puma', map), 'puma');
+  assert.equal(canonicalizeBrand(null, map), null);
+  assert.equal(canonicalizeBrand('nike inc', null), 'nike inc'); // pas de map → identité (comportement brandnorm seul)
+});
+
+test('brandKey = normalize PUIS canonicalize : « Nike » = « NIKE Inc. » une fois l’alias posé', () => {
+  const map = new Map([['nike inc', 'nike']]);
+  // AVEC alias : les deux variantes convergent sur la même clé de blocking → 1 seul produit.
+  assert.equal(brandKey('NIKE Inc.', map), brandKey('Nike', map));
+  assert.equal(brandKey('NIKE Inc.', map), 'nike');
+  // SANS alias : borné à la normalisation (accents/ponctuation), « nike inc » ≠ « nike ».
+  assert.equal(brandKey('NIKE Inc.', null), 'nike inc');
+  assert.notEqual(brandKey('NIKE Inc.', null), brandKey('Nike', null));
 });
 
 test('stripAccents retire les diacritiques sans changer la casse', () => {
