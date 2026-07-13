@@ -8,7 +8,10 @@ import {
   updateProfile,
   deleteAccount,
   logout,
+  getDemographics,
+  setDemographics,
   type ComparatorProfile,
+  type ComparatorDemographicsInput,
 } from "@/lib/comparator-api";
 
 const eyebrowStyle: CSSProperties = {
@@ -59,6 +62,72 @@ const COUNTRIES: { code: string; label: string }[] = [
   { code: "GB", label: "Royaume-Uni" },
 ];
 
+// Socio-démo optionnel (déféré de l'inscription). Miroir du backend personalization.js.
+const AGE_OPTIONS = ["18-24", "25-34", "35-44", "45-54", "55-64", "65+"];
+const GENDER_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "f", label: "Femme" },
+  { value: "h", label: "Homme" },
+  { value: "autre", label: "Autre" },
+  { value: "nsp", label: "Je préfère ne pas dire" },
+];
+const HOUSEHOLD_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "seul", label: "Seul·e" },
+  { value: "couple", label: "En couple" },
+  { value: "famille", label: "Avec enfants" },
+  { value: "coloc", label: "Colocation" },
+  { value: "autre", label: "Autre" },
+];
+const BUDGET_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "eco", label: "Économe" },
+  { value: "moyen", label: "Équilibré" },
+  { value: "premium", label: "Premium" },
+];
+
+function ChoiceRow({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: Array<{ value: string; label: string }>;
+  value: string | null | undefined;
+  onChange: (v: string | undefined) => void;
+}) {
+  return (
+    <div>
+      <span style={labelStyle}>{label}</span>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+        {options.map((o) => {
+          const active = value === o.value;
+          return (
+            <button
+              key={o.value}
+              type="button"
+              onClick={() => onChange(active ? undefined : o.value)}
+              aria-pressed={active}
+              style={{
+                padding: "10px 16px",
+                borderRadius: "var(--r-pill)",
+                border: `1.5px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                background: active ? "var(--accent-bg)" : "var(--surface)",
+                color: active ? "var(--accent-2)" : "var(--ink-2)",
+                fontFamily: "var(--font-sans)",
+                fontSize: "14px",
+                fontWeight: 600,
+                cursor: "pointer",
+                transition: "background 120ms ease, border-color 120ms ease",
+              }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function ProfilPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<ComparatorProfile | null>(null);
@@ -70,6 +139,11 @@ export default function ProfilPage() {
   const [lastName, setLastName] = useState("");
   const [countryCode, setCountryCode] = useState("FR");
   const [marketingOptIn, setMarketingOptIn] = useState(false);
+
+  // Socio-démo optionnel (déféré de l'inscription).
+  const [demo, setDemo] = useState<ComparatorDemographicsInput>({});
+  const [demoSaving, setDemoSaving] = useState(false);
+  const [demoSaved, setDemoSaved] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -83,13 +157,20 @@ export default function ProfilPage() {
     let active = true;
     (async () => {
       try {
-        const p = await getProfile();
+        const [p, dm] = await Promise.all([getProfile(), getDemographics()]);
         if (!active) return;
         setProfile(p);
         setFirstName(p.firstName || "");
         setLastName(p.lastName || "");
         setCountryCode(p.countryCode || "FR");
         setMarketingOptIn(p.marketingOptIn === true);
+        const d = dm.demographics;
+        setDemo({
+          agerange: d.agerange ?? undefined,
+          gender: d.gender ?? undefined,
+          household: d.household ?? undefined,
+          budgetrange: d.budgetrange ?? undefined,
+        });
       } catch (e) {
         if (!active) return;
         if ((e as { status?: number }).status === 401) setAuthError(true);
@@ -123,6 +204,26 @@ export default function ProfilPage() {
       else setSaveError(true);
     } finally {
       setSaving(false);
+    }
+  }
+
+  const setDemoField = (k: keyof ComparatorDemographicsInput) => (v: string | undefined) =>
+    setDemo((d) => ({ ...d, [k]: v }));
+
+  async function saveDemo() {
+    if (demoSaving) return;
+    setDemoSaving(true);
+    setDemoSaved(false);
+    try {
+      // Consentement par l'action : renseigner un champ = autoriser la perso.
+      const anySet = Boolean(demo.agerange || demo.gender || demo.household || demo.budgetrange);
+      await setDemographics({ ...demo, consent: anySet });
+      setDemoSaved(true);
+      setTimeout(() => setDemoSaved(false), 2800);
+    } catch (e) {
+      if ((e as { status?: number }).status === 401) setAuthError(true);
+    } finally {
+      setDemoSaving(false);
     }
   }
 
@@ -299,6 +400,38 @@ export default function ProfilPage() {
               {saveError && <span style={{ fontSize: "13px", color: "var(--warning)" }}>Échec, réessayez.</span>}
             </div>
           </form>
+
+          {/* Affiner mes recommandations — socio-démo optionnel (déféré de l'inscription) */}
+          <section style={{ margin: "40px 0 0", paddingTop: "28px", borderTop: "1px solid var(--line)" }}>
+            <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: "20px", fontWeight: 700, letterSpacing: "-0.02em", color: "var(--ink)" }}>
+              Affiner mes recommandations
+            </h2>
+            <p style={{ margin: "6px 0 0", fontSize: "13px", lineHeight: 1.55, color: "var(--ink-3)", maxWidth: "520px" }}>
+              Facultatif. Ces infos personnalisent ton feed ; tu restes anonyme et peux tout effacer ici. Voir la{" "}
+              <Link href="/confidentialite" style={{ color: "var(--accent)", textDecoration: "underline" }}>
+                politique de confidentialité
+              </Link>
+              .
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "22px", margin: "24px 0 0" }}>
+              <ChoiceRow label="Tranche d'âge" options={AGE_OPTIONS.map((a) => ({ value: a, label: a }))} value={demo.agerange} onChange={setDemoField("agerange")} />
+              <ChoiceRow label="Genre" options={GENDER_OPTIONS} value={demo.gender} onChange={setDemoField("gender")} />
+              <ChoiceRow label="Foyer" options={HOUSEHOLD_OPTIONS} value={demo.household} onChange={setDemoField("household")} />
+              <ChoiceRow label="Budget habituel" options={BUDGET_OPTIONS} value={demo.budgetrange} onChange={setDemoField("budgetrange")} />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "16px", margin: "24px 0 0", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={saveDemo}
+                disabled={demoSaving}
+                className="cta-btn"
+                style={{ display: "inline-flex", alignItems: "center", padding: "12px 22px", fontFamily: "var(--font-sans)", fontSize: "14px", fontWeight: 600, borderRadius: "var(--r-lg)", cursor: demoSaving ? "default" : "pointer", opacity: demoSaving ? 0.6 : 1 }}
+              >
+                {demoSaving ? "Enregistrement…" : "Enregistrer mes préférences"}
+              </button>
+              {demoSaved && <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--success, var(--accent))" }}>Enregistré ✓</span>}
+            </div>
+          </section>
 
           {/* Déconnexion */}
           <div style={{ margin: "40px 0 0", paddingTop: "28px", borderTop: "1px solid var(--line)" }}>
