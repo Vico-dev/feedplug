@@ -9,8 +9,10 @@ const {
   isValidEmail,
   normalizeEmail,
 } = require('../domains/comparator-account/magic-link');
+const { isDisposableEmail, blockDisposableEmail } = require('../domains/comparator-account/email-blocklist');
 const { createSession, verifySession, revokeSession, SESSION_TTL_MS } = require('../domains/comparator-account/sessions');
 const { findOrCreateUser } = require('../domains/comparator-account/users');
+const { ensureReferralCode, attachReferrer } = require('../domains/comparator-account/referrals');
 const { isOriginAllowed } = require('../lib/cors');
 
 const COOKIE = 'cmp_session';
@@ -85,6 +87,11 @@ function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendM
       const body = req.body || {};
       const email = normalizeEmail(body.email);
       if (!isValidEmail(email)) return res.status(400).json({ message: 'E-mail invalide' });
+      // Anti-fraude n°2 : refus explicite des e-mails jetables (renchérit le farming de comptes).
+      // Ce n'est pas un risque d'énumération de compte : un rejet clair est acceptable ici.
+      if (blockDisposableEmail() && isDisposableEmail(email)) {
+        return res.status(400).json({ message: "Merci d'utiliser une adresse e-mail durable (les adresses jetables ne sont pas acceptées)." });
+      }
       const locale = typeof body.locale === 'string' && /^[a-z]{2}$/.test(body.locale) ? body.locale : 'fr';
       const result = await createMagicLink(prisma, { email, purpose: 'login', ipHash: hashIp(clientIp(req)) });
       if (!result.throttled && typeof sendMagicLinkEmail === 'function') {
@@ -108,7 +115,19 @@ function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendM
       if (!consumed) return res.status(400).json({ message: 'Lien invalide ou expiré' });
       const country = typeof body.country === 'string' && /^[A-Za-z]{2}$/.test(body.country) ? body.country.toUpperCase() : 'FR';
       const locale = typeof body.locale === 'string' && /^[a-z]{2}$/.test(body.locale) ? body.locale : 'fr';
-      const user = await findOrCreateUser(prisma, { email: consumed.email, countryCode: country, locale });
+      // signupIpHash : anti-fraude parrainage (migration 069). Posé seulement à la
+      // création par findOrCreateUser ; ignoré pour un compte existant.
+      const user = await findOrCreateUser(prisma, { email: consumed.email, countryCode: country, locale, signupIpHash: hashIp(clientIp(req)) });
+
+      // Parrainage : chaque user a son code ; on n'attache un parrain qu'aux comptes
+      // NOUVELLEMENT créés (jamais rétroactivement à un compte existant).
+      try {
+        await ensureReferralCode(prisma, user.id);
+        if (user.created && body.ref) await attachReferrer(prisma, user.id, body.ref);
+      } catch (refErr) {
+        console.error('[comparator-account] referral wiring error:', refErr.message);
+      }
+
       const sessionToken = await createSession(prisma, user.id, {
         userAgent: req.headers && req.headers['user-agent'],
         ipHash: hashIp(clientIp(req)),

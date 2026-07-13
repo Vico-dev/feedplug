@@ -353,7 +353,9 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
       } catch { /* anonyme */ }
 
       // clickref unique = identité du clic, propagée à AWIN pour relier la conversion à l'user.
-      const clickId = crypto.randomUUID();
+      // Sans tirets : le clickref doit round-tripper intact via AWIN (certains programmes
+      // altèrent/tronquent les caractères non-alphanumériques) sinon le rapprochement échoue.
+      const clickId = crypto.randomUUID().replace(/-/g, '');
 
       // Log best-effort : ne jamais bloquer la redirection si l'insert échoue.
       try {

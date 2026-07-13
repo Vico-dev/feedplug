@@ -24,6 +24,8 @@
  */
 
 const crypto = require('crypto');
+const { fetchDatafeedList, planAwinSync } = require('../domains/comparator/awin-datafeed');
+const { getMerchantPerformance } = require('../domains/comparator/merchant-performance');
 
 /**
  * Compare deux secrets en temps constant. PUR.
@@ -111,6 +113,73 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
     return true;
   }
 
+  /**
+   * Crée une FeedSource AWIN (CSV) + son Feed sous le compte comparateur.
+   * Insert défensif sur `scheduletime` (colonne optionnelle selon migrations).
+   * Retourne { sourceId, feedId }. Réutilisé par la route manuelle ET la sync AWIN.
+   */
+  async function createAwinSource(prisma, { name, csvUrl, advertiserId, countryCode, scheduleTime, mappingJson }) {
+    const sourceId = crypto.randomUUID();
+    const feedId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const configJson = JSON.stringify({
+      csvUrl: String(csvUrl),
+      provider: 'awin',
+      advertiserId: advertiserId != null ? String(advertiserId) : null,
+    });
+    const mapping = JSON.stringify(defaultAwinMapping(mappingJson));
+    const scheduleTimeValue = (typeof scheduleTime === 'string' && scheduleTime.trim()) ? scheduleTime.trim() : null;
+
+    try {
+      await prisma.$executeRawUnsafe(`
+        INSERT INTO "FeedSource" (id, name, connector, configjson, defaultfreq, status, countrycode, scheduletime, accountid, createdat, updatedat)
+        VALUES ($1::text, $2::text, 'CSV'::text, $3::jsonb, 'DAILY'::text, 'ACTIVE'::text, $4::text, $5::text, $6::text, $7::timestamptz, $7::timestamptz)
+      `, sourceId, name, configJson, countryCode, scheduleTimeValue, COMPARATOR_ACCOUNT_ID, now);
+    } catch (e) {
+      if (e?.code === 'P2010' || /scheduletime/i.test(e?.message || '')) {
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO "FeedSource" (id, name, connector, configjson, defaultfreq, status, countrycode, accountid, createdat, updatedat)
+          VALUES ($1::text, $2::text, 'CSV'::text, $3::jsonb, 'DAILY'::text, 'ACTIVE'::text, $4::text, $5::text, $6::timestamptz, $6::timestamptz)
+        `, sourceId, name, configJson, countryCode, COMPARATOR_ACCOUNT_ID, now);
+      } else {
+        throw e;
+      }
+    }
+
+    await prisma.$executeRawUnsafe(`
+      INSERT INTO "Feed" (id, name, sourceid, frequency, status, mappingjson, dedupstrategy, accountid, createdat, updatedat)
+      VALUES ($1::text, $2::text, $3::text, 'DAILY'::text, 'ACTIVE'::text, $4::jsonb, 'guid_or_url'::text, $5::text, $6::timestamptz, $6::timestamptz)
+    `, feedId, `Flux AWIN - ${name}`, sourceId, mapping, COMPARATOR_ACCOUNT_ID, now);
+
+    return { sourceId, feedId };
+  }
+
+  /** Met à jour l'URL du flux (et le nom) d'une source AWIN existante. */
+  async function updateAwinSourceCsvUrl(prisma, { sourceId, csvUrl, name }) {
+    await prisma.$executeRawUnsafe(`
+      UPDATE "FeedSource"
+      SET name = $1::text,
+          configjson = jsonb_set(configjson, '{csvUrl}', to_jsonb($2::text), true),
+          updatedat = NOW()
+      WHERE id = $3::text AND accountid = $4::text
+    `, name, String(csvUrl), sourceId, COMPARATOR_ACCOUNT_ID);
+  }
+
+  /** Sources AWIN déjà déclarées (pour l'idempotence de la sync). */
+  async function listExistingAwinSources(prisma) {
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT id,
+             configjson->>'advertiserId' AS advertiserid,
+             countrycode                 AS countrycode,
+             configjson->>'csvUrl'       AS csvurl
+      FROM "FeedSource"
+      WHERE accountid = $1::text AND configjson->>'provider' = 'awin'
+    `, COMPARATOR_ACCOUNT_ID);
+    return (rows || []).map((r) => ({
+      id: r.id, advertiserId: r.advertiserid, countryCode: r.countrycode, csvUrl: r.csvurl,
+    }));
+  }
+
   // POST /api/v1/comparator/internal/sources
   // Crée une FeedSource AWIN (CSV) + son Feed sous le compte comparateur.
   app.post('/api/v1/comparator/internal/sources', async (req, res) => {
@@ -133,39 +202,9 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
         return res.status(400).json({ message: 'countryCode invalide (attendu ISO-3166 alpha-2, ex. FR)' });
       }
 
-      const sourceId = crypto.randomUUID();
-      const feedId = crypto.randomUUID();
-      const now = new Date().toISOString();
-      const configJson = JSON.stringify({
-        csvUrl: String(csvUrl),
-        provider: 'awin',
-        advertiserId: advertiserId != null ? String(advertiserId) : null,
+      const { sourceId, feedId } = await createAwinSource(prisma, {
+        name, csvUrl, advertiserId, countryCode, scheduleTime, mappingJson,
       });
-      const mapping = JSON.stringify(defaultAwinMapping(mappingJson));
-      const scheduleTimeValue = (typeof scheduleTime === 'string' && scheduleTime.trim()) ? scheduleTime.trim() : null;
-
-      // FeedSource — insert défensif : la colonne `scheduletime` peut ne pas exister
-      // selon l'état des migrations, on retombe sur un insert sans elle.
-      try {
-        await prisma.$executeRawUnsafe(`
-          INSERT INTO "FeedSource" (id, name, connector, configjson, defaultfreq, status, countrycode, scheduletime, accountid, createdat, updatedat)
-          VALUES ($1::text, $2::text, 'CSV'::text, $3::jsonb, 'DAILY'::text, 'ACTIVE'::text, $4::text, $5::text, $6::text, $7::timestamptz, $7::timestamptz)
-        `, sourceId, name, configJson, countryCode, scheduleTimeValue, COMPARATOR_ACCOUNT_ID, now);
-      } catch (e) {
-        if (e?.code === 'P2010' || /scheduletime/i.test(e?.message || '')) {
-          await prisma.$executeRawUnsafe(`
-            INSERT INTO "FeedSource" (id, name, connector, configjson, defaultfreq, status, countrycode, accountid, createdat, updatedat)
-            VALUES ($1::text, $2::text, 'CSV'::text, $3::jsonb, 'DAILY'::text, 'ACTIVE'::text, $4::text, $5::text, $6::timestamptz, $6::timestamptz)
-          `, sourceId, name, configJson, countryCode, COMPARATOR_ACCOUNT_ID, now);
-        } else {
-          throw e;
-        }
-      }
-
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO "Feed" (id, name, sourceid, frequency, status, mappingjson, dedupstrategy, accountid, createdat, updatedat)
-        VALUES ($1::text, $2::text, $3::text, 'DAILY'::text, 'ACTIVE'::text, $4::jsonb, 'guid_or_url'::text, $5::text, $6::timestamptz, $6::timestamptz)
-      `, feedId, `Flux AWIN - ${name}`, sourceId, mapping, COMPARATOR_ACCOUNT_ID, now);
 
       return res.status(201).json({
         sourceId,
@@ -255,6 +294,115 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
       console.error('Comparator approval error:', e);
       return res.status(500).json({ message: e.message || 'Erreur mise à jour approbation' });
     }
+  });
+
+  // POST /api/v1/comparator/internal/sources/sync-awin
+  // Onboarding AUTOMATIQUE : découvre les flux AWIN joints (Create-a-Feed API) et
+  // crée/met à jour les sources correspondantes. Idempotent (clé advertiserId+pays).
+  // Les sources créées restent en `pending` — l'approbation reste une étape explicite.
+  // Body optionnel : { dryRun, minProducts, countries: ['FR'], defaultCountry: 'FR' }.
+  app.post('/api/v1/comparator/internal/sources/sync-awin', async (req, res) => {
+    const prisma = getPrisma();
+    const prismaReady = getPrismaReady();
+    try {
+      if (!ensureAuthorized(req, res)) return;
+      if (!prismaReady || !prisma) {
+        return res.status(503).json({ message: 'Prisma non disponible' });
+      }
+      const apiKey = (process.env.AWIN_DATAFEED_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(503).json({ message: 'Onboarding AWIN non configuré (AWIN_DATAFEED_API_KEY manquant)' });
+      }
+
+      const body = req.body || {};
+      const opts = {
+        minProducts: Number.isFinite(body.minProducts) ? body.minProducts : 1,
+        countries: Array.isArray(body.countries) ? body.countries : undefined,
+        defaultCountry: typeof body.defaultCountry === 'string' ? body.defaultCountry : undefined,
+      };
+      const dryRun = body.dryRun === true;
+
+      const feeds = await fetchDatafeedList({ apiKey });
+      const existing = await listExistingAwinSources(prisma);
+      const plan = planAwinSync(feeds, existing, opts);
+
+      const created = [];
+      const updated = [];
+      if (!dryRun) {
+        for (const item of plan.toCreate) {
+          const { sourceId, feedId } = await createAwinSource(prisma, {
+            name: item.name, csvUrl: item.csvUrl,
+            advertiserId: item.feed.advertiserId, countryCode: item.countryCode,
+          });
+          created.push({ sourceId, feedId, advertiserId: item.feed.advertiserId, countryCode: item.countryCode, name: item.name });
+        }
+        for (const item of plan.toUpdate) {
+          await updateAwinSourceCsvUrl(prisma, { sourceId: item.sourceId, csvUrl: item.csvUrl, name: item.name });
+          updated.push({ sourceId: item.sourceId, advertiserId: item.feed.advertiserId, countryCode: item.countryCode });
+        }
+      }
+
+      return res.status(200).json({
+        dryRun,
+        discovered: feeds.length,
+        joined: feeds.filter((f) => f.joined).length,
+        planned: { create: plan.toCreate.length, update: plan.toUpdate.length, skip: plan.skipped.length },
+        created,
+        updated,
+        // Compte des raisons de skip (sans détailler chaque flux) pour le diagnostic.
+        skippedReasons: plan.skipped.reduce((acc, s) => { acc[s.reason] = (acc[s.reason] || 0) + 1; return acc; }, {}),
+      });
+    } catch (e) {
+      console.error('Comparator sync-awin error:', e);
+      return res.status(502).json({ message: e.message || 'Erreur synchronisation AWIN' });
+    }
+  });
+
+  // GET /api/v1/comparator/internal/reporting/merchants?from=&to=&days=
+  // Performance affiliation par marchand (clics × conversions cashback). Pilotage.
+  app.get('/api/v1/comparator/internal/reporting/merchants', async (req, res) => {
+    const prisma = getPrisma();
+    const prismaReady = getPrismaReady();
+    try {
+      if (!ensureAuthorized(req, res)) return;
+      if (!prismaReady || !prisma) {
+        return res.status(503).json({ message: 'Prisma non disponible' });
+      }
+      const days = req.query.days != null ? Math.min(365, Math.max(1, parseInt(req.query.days, 10) || 30)) : undefined;
+      const report = await getMerchantPerformance(prisma, {
+        from: req.query.from || undefined,
+        to: req.query.to || undefined,
+        days,
+      });
+      return res.status(200).json(report);
+    } catch (e) {
+      console.error('Comparator merchant reporting error:', e);
+      return res.status(500).json({ message: e.message || 'Erreur reporting marchand' });
+    }
+  });
+
+  // GET /api/v1/comparator/internal/config-status
+  // Diagnostic de configuration (booléens uniquement, JAMAIS les valeurs de secrets).
+  // Permet de vérifier d'un coup d'œil ce qui est branché en prod.
+  app.get('/api/v1/comparator/internal/config-status', async (req, res) => {
+    if (!ensureAuthorized(req, res)) return;
+    const isSet = (k) => typeof process.env[k] === 'string' && process.env[k].trim().length > 0;
+    return res.status(200).json({
+      accountId: COMPARATOR_ACCOUNT_ID,
+      ingestSecret: isSet('COMPARATOR_INGEST_SECRET'),
+      schedulerSecret: isSet('SCHEDULER_SECRET'),
+      awin: {
+        apiToken: isSet('AWIN_API_TOKEN'),            // poll conversions (cashback)
+        publisherId: isSet('COMPARATOR_PUBLISHER_ID'),
+        datafeedApiKey: isSet('AWIN_DATAFEED_API_KEY'), // onboarding auto
+      },
+      cashback: {
+        // true seulement si la chaîne de poll est complète.
+        ready: isSet('AWIN_API_TOKEN') && isSet('COMPARATOR_PUBLISHER_ID'),
+        share: Number(process.env.COMPARATOR_CASHBACK_SHARE) || 0.5,
+      },
+      onboarding: { ready: isSet('AWIN_DATAFEED_API_KEY') },
+    });
   });
 }
 

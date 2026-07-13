@@ -271,15 +271,55 @@ export function requestMagicLink(email: string, locale = "fr"): Promise<{ messag
   });
 }
 
-export function verifyMagicLink(token: string, country = "FR", locale = "fr"): Promise<{ user: ComparatorAccount }> {
+export function verifyMagicLink(
+  token: string,
+  country = "FR",
+  locale = "fr",
+  ref?: string | null,
+): Promise<{ user: ComparatorAccount }> {
   return authFetch("/account/verify", {
     method: "POST",
-    body: JSON.stringify({ token, country, locale }),
+    // `ref` (code de parrainage porté par ?ref=) attaché uniquement aux nouveaux comptes côté backend.
+    body: JSON.stringify({ token, country, locale, ref: ref || undefined }),
   });
 }
 
 export function logout(): Promise<{ message: string }> {
   return authFetch("/account/logout", { method: "POST" });
+}
+
+// ── Parrainage : capture du code ?ref= (persistée jusqu'à la vérif magic-link) ──
+const REFERRAL_STORAGE_KEY = "cmp_ref";
+
+/** À appeler au chargement d'une page pouvant recevoir ?ref= (lien de partage). */
+export function captureReferralFromUrl(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const ref = new URLSearchParams(window.location.search).get("ref");
+    if (ref) window.localStorage.setItem(REFERRAL_STORAGE_KEY, ref);
+  } catch {
+    /* localStorage indisponible : on ignore, le parrainage est best-effort */
+  }
+}
+
+/** Lit le code de parrainage stocké (null si aucun). */
+export function getStoredReferral(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(REFERRAL_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Efface le code stocké (après attachement réussi). */
+export function clearStoredReferral(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(REFERRAL_STORAGE_KEY);
+  } catch {
+    /* no-op */
+  }
 }
 
 export function getMe(): Promise<ComparatorAccount> {
@@ -427,6 +467,26 @@ export interface CashbackWallet {
   paid: number;
   lifetime: number;
   currency: string;
+  // Déblocage du retrait (voir CashbackUnlock). `withdrawable` = validé ET débloqué.
+  unlocked: boolean;
+  withdrawable: number;
+  locked: number;
+}
+
+// État de déblocage du retrait : ouverture au lancement OU >= `required` filleuls.
+export interface CashbackUnlock {
+  unlocked: boolean;
+  reason: "launch" | "referrals" | null;
+  remaining: number;
+}
+
+export interface ReferralInfo {
+  code: string;
+  confirmedCount: number; // filleuls "activés" (≥1 clic) — ceux qui débloquent
+  signedUpCount: number;  // filleuls inscrits (dont pas encore activés)
+  qualifiedCount: number; // = confirmedCount quand l'anti-fraude est actif
+  required: number;
+  remaining: number;
 }
 
 export interface CashbackTransactionItem {
@@ -444,10 +504,20 @@ export interface CashbackResponse {
   transactions: CashbackTransactionItem[];
   payoutThreshold: number;
   payoutAvailable: boolean;
+  unlock: CashbackUnlock;
+  referral: ReferralInfo;
 }
 
 export function getCashback(): Promise<CashbackResponse> {
   return authFetch("/account/cashback");
+}
+
+export interface ReferralResponse extends ReferralInfo {
+  unlock: CashbackUnlock;
+}
+
+export function getReferral(): Promise<ReferralResponse> {
+  return authFetch("/account/referral");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

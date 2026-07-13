@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
-import { requestMagicLink } from "@/lib/comparator-api";
+import { useEffect, useState, type CSSProperties } from "react";
+import { requestMagicLink, captureReferralFromUrl } from "@/lib/comparator-api";
 
 const eyebrowStyle: CSSProperties = {
   display: "inline-flex",
@@ -26,6 +26,9 @@ const dotStyle: CSSProperties = {
 export default function ComptePage() {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
+
+  // Capte le code de parrainage d'un lien de partage (?ref=CODE) avant la connexion.
+  useEffect(() => { captureReferralFromUrl(); }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
