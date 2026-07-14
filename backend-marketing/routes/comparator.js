@@ -330,8 +330,13 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
         return res.status(503).json({ message: 'Prisma non disponible' });
       }
       const apiKey = (process.env.AWIN_DATAFEED_API_KEY || '').trim();
-      if (!apiKey) {
-        return res.status(503).json({ message: 'Onboarding AWIN non configuré (AWIN_DATAFEED_API_KEY manquant)' });
+      // Le publisherId fait partie de l'URL de la liste (format « darwin »), il est donc
+      // indispensable ici — pas seulement pour le cashback.
+      const publisherId = (process.env.COMPARATOR_PUBLISHER_ID || '').trim();
+      if (!apiKey || !publisherId) {
+        return res.status(503).json({
+          message: 'Onboarding AWIN non configuré (AWIN_DATAFEED_API_KEY / COMPARATOR_PUBLISHER_ID manquant)',
+        });
       }
 
       const body = req.body || {};
@@ -342,7 +347,7 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
       };
       const dryRun = body.dryRun === true;
 
-      const feeds = await fetchDatafeedList({ apiKey });
+      const feeds = await fetchDatafeedList({ apiKey, publisherId });
       const existing = await listExistingAwinSources(prisma);
       const plan = planAwinSync(feeds, existing, opts);
 
