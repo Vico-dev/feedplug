@@ -72,8 +72,9 @@ function makeRequireComparatorAuth({ getPrisma, getPrismaReady }) {
   };
 }
 
-function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendMagicLinkEmail }) {
+function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendMagicLinkEmail, smartAuthLimiter = null }) {
   const requireComparatorAuth = makeRequireComparatorAuth({ getPrisma, getPrismaReady });
+  const sensitiveLimiter = typeof smartAuthLimiter === 'function' ? [smartAuthLimiter] : [];
   const ready = (res) => {
     const prisma = getPrisma();
     if (!getPrismaReady() || !prisma) { res.status(503).json({ message: 'Service indisponible' }); return null; }
@@ -81,7 +82,7 @@ function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendM
   };
 
   // Demande d'un lien de connexion. Réponse TOUJOURS générique (anti-énumération de comptes).
-  app.post('/api/v1/comparator/account/magic-link', async (req, res) => {
+  app.post('/api/v1/comparator/account/magic-link', ...sensitiveLimiter, async (req, res) => {
     const prisma = ready(res); if (!prisma) return;
     try {
       const body = req.body || {};
@@ -106,7 +107,7 @@ function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendM
   });
 
   // Vérifie le token (single-use), crée/retrouve l'user, ouvre une session (cookie HttpOnly).
-  app.post('/api/v1/comparator/account/verify', async (req, res) => {
+  app.post('/api/v1/comparator/account/verify', ...sensitiveLimiter, async (req, res) => {
     const prisma = ready(res); if (!prisma) return;
     try {
       const body = req.body || {};
@@ -171,6 +172,21 @@ function registerComparatorAccountRoutes(app, { getPrisma, getPrismaReady, sendM
     } catch (e) {
       console.error('[comparator-account] me error:', e.message);
       return res.status(500).json({ message: 'Erreur' });
+    }
+  });
+
+  // Suppression du compte (RGPD + exigence App Store : faisable depuis l'app).
+  // Efface toutes les données personnelles, anonymise le ClickEvent, clôt la session.
+  app.delete('/api/v1/comparator/account', requireComparatorAuth, async (req, res) => {
+    const prisma = ready(res); if (!prisma) return;
+    try {
+      const { deleteComparatorAccount } = require('../domains/comparator-account/deletion');
+      const result = await deleteComparatorAccount(prisma, req.comparatorUser.id);
+      res.clearCookie(COOKIE, { path: '/' });
+      return res.status(200).json({ ok: true, deleted: result.deleted });
+    } catch (e) {
+      console.error('[comparator-account] delete error:', e.message);
+      return res.status(500).json({ message: 'Erreur suppression du compte' });
     }
   });
 
