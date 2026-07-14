@@ -16,7 +16,7 @@ function buildCsv(rows) {
 // Stub Prisma instrumenté : compte les requêtes par "type" pour prouver l'absence
 // de SELECT par produit.
 function createInstrumentedPrisma(existing) {
-  const stats = { perProductSelect: 0, bulkPreload: 0, inserts: 0, updates: 0, otherSelect: 0 };
+  const stats = { perProductSelect: 0, bulkPreload: 0, inserts: 0, updates: 0, otherSelect: 0, lastSeenBulk: 0 };
   const existingRows = existing.map((e, i) => ({
     id: `existing-${i}`,
     feedid: 'f1',
@@ -44,6 +44,10 @@ function createInstrumentedPrisma(existing) {
     async $executeRawUnsafe(sql) {
       const s = String(sql);
       if (/^\s*INSERT INTO "FeedItem"/.test(s)) stats.inserts++;
+      // Marquage « vu dans le flux » : UNE seule requête groupée pour tout le lot
+      // (jamais une par produit). Compté à part pour ne pas le confondre avec les
+      // mises à jour de produits.
+      else if (/^\s*UPDATE "FeedItem"\s+SET lastseenat/.test(s)) stats.lastSeenBulk++;
       else if (/^\s*UPDATE "FeedItem"/.test(s)) stats.updates++;
       return 1;
     },
@@ -65,6 +69,9 @@ test('ingestCsvFromUrl: préchargement en 1 requête, 0 SELECT par produit, coun
   assert.equal(prisma.stats.perProductSelect, 0, 'aucun SELECT par produit (N+1 supprimé)');
   assert.equal(prisma.stats.inserts, 1, '1 insert (B nouveau)');
   assert.equal(prisma.stats.updates, 1, '1 update (A existant, hash changé)');
+  // Le marquage « vu dans le flux » (base de la purge des produits délistés) doit se
+  // faire en UNE requête groupée, jamais une par produit.
+  assert.equal(prisma.stats.lastSeenBulk, 1, 'lastseenat bumpé en 1 seule requête groupée');
   assert.equal(result.totalInserted, 1);
   assert.equal(result.totalUpdated, 1);
 });
