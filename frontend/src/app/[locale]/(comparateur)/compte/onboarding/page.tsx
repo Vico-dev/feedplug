@@ -13,7 +13,6 @@ import {
   getDemographics,
   setDemographics,
   type ComparatorCategory,
-  type ComparatorDemographicsInput,
 } from "@/lib/comparator-api";
 
 const eyebrowStyle: CSSProperties = {
@@ -38,25 +37,22 @@ const dotStyle: CSSProperties = {
 
 const STEP_COUNT = 3;
 
-// Listes blanches (miroir du backend personalization.js).
-const AGE_OPTIONS = ["18-24", "25-34", "35-44", "45-54", "55-64", "65+"];
-const GENDER_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "f", label: "Femme" },
-  { value: "h", label: "Homme" },
-  { value: "autre", label: "Autre" },
-  { value: "nsp", label: "Je préfère ne pas dire" },
-];
-const HOUSEHOLD_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "seul", label: "Seul·e" },
-  { value: "couple", label: "En couple" },
-  { value: "famille", label: "Avec enfants" },
-  { value: "coloc", label: "Colocation" },
-  { value: "autre", label: "Autre" },
-];
-const BUDGET_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "eco", label: "Économe" },
-  { value: "moyen", label: "Équilibré" },
-  { value: "premium", label: "Premium" },
+// 13 régions métropolitaines + Outre-mer. Select propre (fini le texte libre → données sales).
+const FR_REGIONS = [
+  "Auvergne-Rhône-Alpes",
+  "Bourgogne-Franche-Comté",
+  "Bretagne",
+  "Centre-Val de Loire",
+  "Corse",
+  "Grand Est",
+  "Hauts-de-France",
+  "Île-de-France",
+  "Normandie",
+  "Nouvelle-Aquitaine",
+  "Occitanie",
+  "Pays de la Loire",
+  "Provence-Alpes-Côte d'Azur",
+  "Outre-mer",
 ];
 
 function CategoryIcon({ name }: { name: string | null }) {
@@ -107,9 +103,10 @@ export default function OnboardingPage() {
   const [brands, setBrands] = useState<string[]>([]);
   const [brandInput, setBrandInput] = useState("");
 
-  // Étape 3 — socio-démo (RGPD : optionnel + consenti).
-  const [demo, setDemo] = useState<ComparatorDemographicsInput>({});
-  const [consent, setConsent] = useState(false);
+  // Étape 3 — région (light + désirable). Le socio-démo lourd est déféré au profil.
+  const [region, setRegion] = useState<string | undefined>(undefined);
+  // Écran de récompense en fin de parcours.
+  const [done, setDone] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -125,15 +122,7 @@ export default function OnboardingPage() {
         setCategories(cats.categories || []);
         setSelected(new Set(mine.categoryIds || []));
         setBrands(myBrands.brands || []);
-        const d = myDemo.demographics;
-        setDemo({
-          agerange: d.agerange ?? undefined,
-          gender: d.gender ?? undefined,
-          region: d.region ?? undefined,
-          household: d.household ?? undefined,
-          budgetrange: d.budgetrange ?? undefined,
-        });
-        setConsent(Boolean(d.consentAt));
+        setRegion(myDemo.demographics.region ?? undefined);
       } catch (e) {
         if (!active) return;
         if ((e as { status?: number }).status === 401) setAuthError(true);
@@ -173,10 +162,11 @@ export default function OnboardingPage() {
       if (!skip) {
         if (step === 0) await setInterests(Array.from(selected));
         else if (step === 1) await setFavoriteBrands(brands);
-        else if (step === 2) await setDemographics({ ...demo, consent });
+        // Consentement PAR L'ACTION : fournir sa région = autoriser la perso (pas de case-piège).
+        else if (step === 2) await setDemographics({ region, consent: !!region });
       }
       if (step >= STEP_COUNT - 1) {
-        router.replace("/compte/feed");
+        setDone(true); // écran de récompense, au lieu d'une redirection sèche
         return;
       }
       setStep((s) => s + 1);
@@ -201,6 +191,10 @@ export default function OnboardingPage() {
         </Link>
       </main>
     );
+  }
+
+  if (done) {
+    return <RewardScreen categoriesCount={selected.size} region={region} onGo={() => router.replace("/compte/feed")} />;
   }
 
   const isLast = step === STEP_COUNT - 1;
@@ -246,7 +240,7 @@ export default function OnboardingPage() {
             />
           )}
           {step === 2 && (
-            <StepDemographics demo={demo} setDemo={setDemo} consent={consent} setConsent={setConsent} />
+            <StepRegion region={region} setRegion={setRegion} />
           )}
 
           <div style={{ display: "flex", alignItems: "center", gap: "16px", margin: "36px 0 0", flexWrap: "wrap" }}>
@@ -459,131 +453,129 @@ function StepBrands({
   );
 }
 
-function ChoiceRow({
-  label,
-  options,
-  value,
-  onChange,
+function StepRegion({
+  region,
+  setRegion,
 }: {
-  label: string;
-  options: Array<{ value: string; label: string }>;
-  value: string | null | undefined;
-  onChange: (v: string | undefined) => void;
+  region: string | undefined;
+  setRegion: (r: string | undefined) => void;
 }) {
   return (
-    <div style={{ margin: "26px 0 0" }}>
-      <p style={{ fontFamily: "var(--font-sans)", fontSize: "14px", fontWeight: 600, color: "var(--ink-2)", margin: "0 0 12px" }}>
-        {label}
+    <>
+      <h1 className="hero-h" style={titleStyle}>
+        Tu es <em style={emStyle}>où ?</em>
+      </h1>
+      <p style={subStyle}>
+        On calibre tes alertes et fait remonter les bons plans{" "}
+        <strong style={{ fontWeight: 600, color: "var(--ink)" }}>près de chez toi</strong>. Un clic, et c&apos;est réglé.
       </p>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
-        {options.map((o) => {
-          const active = value === o.value;
+      <div
+        className="rg3"
+        style={{ margin: "32px 0 0", display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "10px" }}
+      >
+        {FR_REGIONS.map((r) => {
+          const active = region === r;
           return (
             <button
-              key={o.value}
+              key={r}
               type="button"
-              onClick={() => onChange(active ? undefined : o.value)}
+              onClick={() => setRegion(active ? undefined : r)}
               aria-pressed={active}
+              className="card-hover"
               style={{
-                padding: "10px 16px",
-                borderRadius: "var(--r-pill)",
-                border: `1.5px solid ${active ? "var(--accent)" : "var(--line)"}`,
-                background: active ? "var(--accent-bg)" : "var(--surface)",
-                color: active ? "var(--accent-2)" : "var(--ink-2)",
-                fontFamily: "var(--font-sans)",
-                fontSize: "14px",
-                fontWeight: 600,
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                padding: "14px 16px",
+                textAlign: "left",
                 cursor: "pointer",
+                background: active ? "var(--accent-bg)" : "var(--surface)",
+                border: `1.5px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                borderRadius: "var(--r-xl)",
+                boxShadow: "var(--sh-xs)",
+                color: "inherit",
                 transition: "background 120ms ease, border-color 120ms ease",
               }}
             >
-              {o.label}
+              <Icons.MapPin
+                style={{ width: "18px", height: "18px", color: active ? "var(--accent-2)" : "var(--ink-4)", flexShrink: 0 }}
+                aria-hidden={true}
+              />
+              <span style={{ fontFamily: "var(--font-sans)", fontSize: "14px", fontWeight: 600, color: "var(--ink)" }}>{r}</span>
             </button>
           );
         })}
       </div>
-    </div>
+      <p style={{ fontSize: "13px", lineHeight: 1.5, color: "var(--ink-4)", margin: "18px 0 0", maxWidth: "560px" }}>
+        En choisissant ta région, tu autorises Feedplug à personnaliser ton feed et tes alertes. Facultatif,
+        supprimable à tout moment — voir la{" "}
+        <Link href="/confidentialite" style={{ color: "var(--accent)", textDecoration: "underline" }}>
+          politique de confidentialité
+        </Link>
+        .
+      </p>
+    </>
   );
 }
 
-function StepDemographics({
-  demo,
-  setDemo,
-  consent,
-  setConsent,
+function RewardScreen({
+  categoriesCount,
+  region,
+  onGo,
 }: {
-  demo: ComparatorDemographicsInput;
-  setDemo: (updater: (d: ComparatorDemographicsInput) => ComparatorDemographicsInput) => void;
-  consent: boolean;
-  setConsent: (v: boolean) => void;
+  categoriesCount: number;
+  region: string | undefined;
+  onGo: () => void;
 }) {
-  const set = (k: keyof ComparatorDemographicsInput) => (v: string | undefined) =>
-    setDemo((d) => ({ ...d, [k]: v }));
-
   return (
-    <>
-      <h1 className="hero-h" style={titleStyle}>
-        Pour mieux vous <em style={emStyle}>recommander.</em>
-      </h1>
-      <p style={subStyle}>
-        Quelques infos, <strong style={{ fontWeight: 600, color: "var(--ink)" }}>facultatives</strong>, pour
-        personnaliser vos recommandations. Vous restez anonyme et pouvez tout passer.
-      </p>
-
-      <ChoiceRow
-        label="Tranche d'âge"
-        options={AGE_OPTIONS.map((a) => ({ value: a, label: a }))}
-        value={demo.agerange}
-        onChange={set("agerange")}
-      />
-      <ChoiceRow label="Genre" options={GENDER_OPTIONS} value={demo.gender} onChange={set("gender")} />
-      <ChoiceRow label="Foyer" options={HOUSEHOLD_OPTIONS} value={demo.household} onChange={set("household")} />
-      <ChoiceRow label="Budget habituel" options={BUDGET_OPTIONS} value={demo.budgetrange} onChange={set("budgetrange")} />
-
-      <div style={{ margin: "26px 0 0", maxWidth: "320px" }}>
-        <p style={{ fontFamily: "var(--font-sans)", fontSize: "14px", fontWeight: 600, color: "var(--ink-2)", margin: "0 0 12px" }}>
-          Région (optionnel)
-        </p>
-        <input
-          type="text"
-          value={demo.region ?? ""}
-          onChange={(e) => set("region")(e.target.value || undefined)}
-          placeholder="Ex. IDF, 75…"
-          className="input-field"
-          style={{ width: "100%", padding: "12px 14px", borderRadius: "var(--r-lg)", fontSize: "15px" }}
-        />
-      </div>
-
-      {/* Consentement RGPD explicite. */}
-      <label
+    <main style={{ maxWidth: "560px", margin: "0 auto", padding: "80px var(--page-padding-x) 96px", textAlign: "center" }}>
+      <span
         style={{
-          display: "flex",
-          alignItems: "flex-start",
-          gap: "12px",
-          margin: "30px 0 0",
-          padding: "16px 18px",
-          borderRadius: "var(--r-xl)",
-          border: "1.5px solid var(--line)",
-          background: "var(--surface)",
-          maxWidth: "560px",
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "64px",
+          height: "64px",
+          borderRadius: "999px",
+          background: "var(--accent-bg)",
+          color: "var(--accent-2)",
+        }}
+      >
+        <Icons.Sparkles style={{ width: "30px", height: "30px" }} aria-hidden={true} />
+      </span>
+      <h1 className="hero-h" style={{ ...titleStyle, margin: "24px 0 0", maxWidth: "none" }}>
+        Ton feed est <em style={emStyle}>prêt.</em>
+      </h1>
+      <p style={{ ...subStyle, margin: "16px auto 0" }}>
+        {categoriesCount > 0
+          ? `On a calé tes recommandations sur ${categoriesCount} catégorie${categoriesCount > 1 ? "s" : ""}${region ? ` en ${region}` : ""}. Plus tu suivras de prix, plus il s'affinera.`
+          : "On te montre les meilleures baisses de prix. Suis des produits pour affiner ton feed."}
+      </p>
+      <button
+        type="button"
+        onClick={onGo}
+        className="cta-btn"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          margin: "32px 0 0",
+          padding: "14px 28px",
+          fontFamily: "var(--font-sans)",
+          fontSize: "15px",
+          fontWeight: 600,
+          borderRadius: "var(--r-lg)",
           cursor: "pointer",
         }}
       >
-        <input
-          type="checkbox"
-          checked={consent}
-          onChange={(e) => setConsent(e.target.checked)}
-          style={{ marginTop: "3px", width: "18px", height: "18px", accentColor: "var(--accent)", flexShrink: 0 }}
-        />
-        <span style={{ fontFamily: "var(--font-sans)", fontSize: "13px", lineHeight: 1.55, color: "var(--ink-2)" }}>
-          J&apos;autorise Feedplug à utiliser ces informations pour personnaliser mes recommandations. Données
-          facultatives, supprimables à tout moment depuis mon compte. Voir la{" "}
-          <Link href="/confidentialite" style={{ color: "var(--accent)", textDecoration: "underline" }}>
-            politique de confidentialité
-          </Link>
-          .
-        </span>
-      </label>
-    </>
+        Voir mon feed
+      </button>
+      <p style={{ margin: "18px 0 0", fontSize: "13px", color: "var(--ink-4)" }}>
+        Tu pourras compléter ton profil quand tu veux depuis{" "}
+        <Link href="/compte/profil" style={{ color: "var(--ink-3)", textDecoration: "underline" }}>
+          Mon profil
+        </Link>
+        .
+      </p>
+    </main>
   );
 }
