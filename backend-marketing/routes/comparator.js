@@ -160,15 +160,29 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
     return { sourceId, feedId };
   }
 
-  /** Met à jour l'URL du flux (et le nom) d'une source AWIN existante. */
+  /**
+   * Met à jour l'URL du flux (et le nom) d'une source AWIN existante, et RÉPARE le
+   * mapping de ses Feeds : le mapping est figé à la création, donc les sources créées
+   * avant l'ajout de rrp_price/base_price n'auraient jamais le signal de baisse et
+   * laisseraient /deals vide. On FUSIONNE les clés manquantes (`||` jsonb) plutôt que
+   * d'écraser, pour préserver d'éventuels overrides de mapping.
+   */
   async function updateAwinSourceCsvUrl(prisma, { sourceId, csvUrl, name }) {
     await prisma.$executeRawUnsafe(`
       UPDATE "FeedSource"
       SET name = $1::text,
-          configjson = jsonb_set(configjson, '{csvUrl}', to_jsonb($2::text), true),
+          configjson = jsonb_set(COALESCE(configjson, '{}'::jsonb), '{csvUrl}', to_jsonb($2::text), true),
           updatedat = NOW()
       WHERE id = $3::text AND accountid = $4::text
     `, name, String(csvUrl), sourceId, COMPARATOR_ACCOUNT_ID);
+
+    const priceKeys = JSON.stringify({ rrp_price: 'rrp_price', base_price: 'base_price' });
+    await prisma.$executeRawUnsafe(`
+      UPDATE "Feed"
+      SET mappingjson = $1::jsonb || COALESCE(mappingjson, '{}'::jsonb),
+          updatedat = NOW()
+      WHERE sourceid = $2::text AND accountid = $3::text
+    `, priceKeys, sourceId, COMPARATOR_ACCOUNT_ID);
   }
 
   /** Sources AWIN déjà déclarées (pour l'idempotence de la sync). */
