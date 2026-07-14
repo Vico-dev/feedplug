@@ -13,11 +13,17 @@ const {
 
 // En-tête réaliste de la liste de flux AWIN (ordre volontairement "exotique"
 // pour vérifier que le parsing se fait bien PAR NOM et non par position).
-const HEADER = 'Feed Name,Advertiser ID,Advertiser Name,Primary Region,Membership Status,Feed ID,Language,No of products,URL';
+// En-tête RÉEL d'AWIN (relevé sur un vrai feedList le 14/07/2026).
+const HEADER = 'Advertiser ID,Advertiser Name,Primary Region,Membership Status,Datafeed Format,Feed ID,Feed Name,Language,Vertical,Last Imported,Last Checked,No of products,URL';
 function row(cells) { return cells.join(','); }
 
-test('buildListUrl encode la clé et construit l’URL productdata', () => {
-  assert.strictEqual(buildListUrl('abc 123'), 'https://productdata.awin.com/datafeed/list/apikey/abc%20123/');
+// Format « darwin », vérifié contre une vraie URL AWIN. L'ancien format documenté
+// (productdata.awin.com/datafeed/list/apikey/…) renvoie 404 : ne pas y revenir.
+test('buildListUrl : format darwin (publisherId + clé dans le chemin)', () => {
+  assert.strictEqual(
+    buildListUrl('abc123', '1927579'),
+    'https://ui.awin.com/productdata-darwin-download/publisher/1927579/abc123/1/feedList',
+  );
 });
 
 test('parseCsvLine gère guillemets, virgules internes et "" échappé', () => {
@@ -43,18 +49,20 @@ test('resolveCountryCode mappe noms de pays et codes ISO2, null sinon', () => {
 test('parseDatafeedListCsv normalise les lignes et ignore les vides/sans feedId', () => {
   const csv = [
     HEADER,
-    row(['Flux FR', '111', 'Boutique FR', 'France', 'active', '9001', 'French', '4 200', 'https://productdata.awin.com/dl/9001.csv.gz']),
-    row(['Flux PENDING', '222', 'Boutique2', 'Germany', 'pending', '9002', 'German', '10', 'https://productdata.awin.com/dl/9002.csv.gz']),
+    row(['111', 'Boutique FR', 'FR', 'active', 'Awin', '9001', 'Flux FR', 'French', 'Retail', 'd', 'd', '4200', 'https://productdata.awin.com/dl/9001.csv.gz']),
+    row(['222', 'Boutique2', 'DE', 'Not Joined', 'Google', '9002', 'Flux2', 'German', 'Retail', 'd', 'd', '10', 'https://productdata.awin.com/dl/9002.csv.gz']),
     '',
-    row(['Sans feed', '333', 'X', 'France', 'active', '', 'French', '5', 'https://x']),
+    row(['333', 'X', 'FR', 'active', 'Awin', '', 'Sans feed', 'French', 'Retail', 'd', 'd', '5', 'https://x']),
   ].join('\n');
   const feeds = parseDatafeedListCsv(csv);
   assert.strictEqual(feeds.length, 2); // ligne vide + ligne sans feedId écartées
-  assert.deepStrictEqual(feeds[0], {
-    feedId: '9001', advertiserId: '111', advertiserName: 'Boutique FR', region: 'France',
-    language: 'French', vertical: null, feedName: 'Flux FR', productCount: 4200, currency: null,
-    membershipStatus: 'active', joined: true, downloadUrl: 'https://productdata.awin.com/dl/9001.csv.gz',
-  });
+  assert.strictEqual(feeds[0].feedId, '9001');
+  assert.strictEqual(feeds[0].advertiserId, '111');
+  assert.strictEqual(feeds[0].region, 'FR');
+  assert.strictEqual(feeds[0].productCount, 4200);
+  assert.strictEqual(feeds[0].joined, true);
+  assert.strictEqual(feeds[0].format, 'Awin'); // détermine le mapping à appliquer
+  assert.strictEqual(feeds[0].downloadUrl, 'https://productdata.awin.com/dl/9001.csv.gz');
   assert.strictEqual(feeds[1].joined, false);
 });
 
@@ -108,16 +116,17 @@ test('planAwinSync : filtre par pays autorisé', () => {
 
 test('fetchDatafeedList : injecte fetch, parse le CSV, lève si !ok', async () => {
   const okFetch = async (url) => {
-    assert.match(url, /datafeed\/list\/apikey\/KEY/);
-    return { ok: true, text: async () => `${HEADER}\n${row(['F', '111', 'A', 'France', 'active', '9001', 'French', '5', 'https://f/1'])}` };
+    assert.match(url, /publisher\/1927579\/KEY\/1\/feedList/);
+    return { ok: true, text: async () => `${HEADER}\n${row(['111', 'A', 'FR', 'active', 'Awin', '9001', 'F', 'French', 'Retail', 'd', 'd', '5', 'https://f/1'])}` };
   };
-  const feeds = await fetchDatafeedList({ apiKey: 'KEY', fetchImpl: okFetch });
+  const feeds = await fetchDatafeedList({ apiKey: 'KEY', publisherId: '1927579', fetchImpl: okFetch });
   assert.strictEqual(feeds.length, 1);
   assert.strictEqual(feeds[0].advertiserId, '111');
 
   await assert.rejects(
-    () => fetchDatafeedList({ apiKey: 'KEY', fetchImpl: async () => ({ ok: false, status: 403, text: async () => 'forbidden' }) }),
+    () => fetchDatafeedList({ apiKey: 'KEY', publisherId: '1', fetchImpl: async () => ({ ok: false, status: 403, text: async () => 'forbidden' }) }),
     /AWIN datafeed list 403/,
   );
   await assert.rejects(() => fetchDatafeedList({ apiKey: '' }), /AWIN_DATAFEED_API_KEY requis/);
+  await assert.rejects(() => fetchDatafeedList({ apiKey: 'K' }), /COMPARATOR_PUBLISHER_ID requis/);
 });

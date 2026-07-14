@@ -5,7 +5,27 @@ const {
   checkSecret,
   normalizeCountryCode,
   isValidApprovalStatus,
+  defaultAwinMapping,
 } = require('../../routes/comparator');
+
+// Garde-fou : sans rrp_price/base_price dans customfields, domains/comparator/deals.js
+// calcule un drop_score toujours nul et la page /deals reste vide À JAMAIS (le signal
+// d'historique 30 j ne suffit pas : il faut 30 jours avant d'exister). Ne pas retirer.
+test('defaultAwinMapping capture le prix de référence (signal de baisse instantané)', () => {
+  const m = defaultAwinMapping();
+  assert.equal(m.rrp_price, 'rrp_price');
+  assert.equal(m.base_price, 'base_price');
+  // Le reste du mapping AWIN reste intact.
+  assert.equal(m.price, 'search_price');
+  assert.equal(m.url, 'aw_deep_link');
+  assert.equal(m.merchant_name, 'merchant_name');
+});
+
+test('defaultAwinMapping accepte des overrides sans perdre les clés de base', () => {
+  const m = defaultAwinMapping({ price: 'store_price' });
+  assert.equal(m.price, 'store_price');
+  assert.equal(m.rrp_price, 'rrp_price');
+});
 
 test('checkSecret accepte deux secrets identiques non vides', () => {
   assert.equal(checkSecret('s3cr3t-token', 's3cr3t-token'), true);

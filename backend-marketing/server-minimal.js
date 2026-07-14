@@ -154,7 +154,14 @@ const bucketName = process.env.GOOGLE_CLOUD_STORAGE_BUCKET || 'feedplug-uploads'
 // Configuration multer pour upload en mémoire
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB max
+  limits: {
+    fileSize: 10 * 1024 * 1024, // 10 MB max
+    files: 1,
+    fields: 4,
+    parts: 5,
+    fieldNameSize: 100,
+    fieldSize: 16 * 1024,
+  },
   fileFilter: (req, file, cb) => {
     const allowedTypes = ['text/csv', 'application/xml', 'text/xml', 'text/plain'];
     const allowedExtensions = ['.csv', '.xml', '.tsv', '.txt'];
@@ -168,6 +175,28 @@ const upload = multer({
     }
   }
 });
+
+function uploadSingleCsv(req, res, next) {
+  upload.single('file')(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      if (error.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ message: 'Fichier trop volumineux. Taille maximale: 10 MB.' });
+      }
+      if (error.code === 'LIMIT_FILE_COUNT' || error.code === 'LIMIT_PART_COUNT') {
+        return res.status(400).json({ message: 'Upload refusé: un seul fichier CSV/XML est autorisé.' });
+      }
+      if (error.code === 'LIMIT_FIELD_KEY' || error.code === 'LIMIT_FIELD_VALUE' || error.code === 'LIMIT_FIELD_COUNT') {
+        return res.status(400).json({ message: 'Upload refusé: métadonnées multipart invalides ou trop volumineuses.' });
+      }
+      return res.status(400).json({ message: 'Upload refusé: requête multipart invalide.' });
+    }
+    const message = error && typeof error.message === 'string' && error.message.trim()
+      ? error.message.trim()
+      : 'Upload refusé.';
+    return res.status(400).json({ message });
+  });
+}
 
 // Protection XXE : vérifie qu'un buffer ne contient pas de déclarations d'entités XML externes
 function hasXxePayload(buffer) {
@@ -706,7 +735,17 @@ const SHOPIFY_API_SECRET = process.env.SHOPIFY_API_SECRET || '';
 // Scopes alignés sur shopify.app.toml (source de vérité pour Shopify Partners).
 // Toute divergence déclenche un re-consent lors de l'install ou un warning App Store.
 const SHOPIFY_SCOPES = process.env.SHOPIFY_SCOPES || DEFAULT_SHOPIFY_SCOPES;
-const SHOPIFY_CALLBACK_URL = process.env.SHOPIFY_CALLBACK_URL || 'https://api.feedplug.com/api/v1/connectors/shopify/callback';
+const SHOPIFY_CALLBACK_URL = (() => {
+  const explicit = String(process.env.SHOPIFY_CALLBACK_URL || '').trim();
+  if (explicit) return explicit;
+  const publicBase = String(
+    process.env.API_PUBLIC_URL || process.env.PUBLIC_BACKEND_URL || process.env.API_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api\/v1$/i, '');
+  return publicBase ? `${publicBase}/api/v1/connectors/shopify/callback` : '';
+})();
 const SHOPIFY_WEBHOOK_PATH = '/api/v1/webhooks/shopify';
 
 // Registre multi-app Shopify. `listed` = app App Store embedded (creds
@@ -6216,7 +6255,7 @@ registerIngestionRoutes(app, {
   storage,
   syncDestinationActivationsForPlatformOverride,
   syncLegacyChannelOverrideForPlatform,
-  upload,
+  uploadSingleCsv,
   upsertEnrichmentStatsSafe,
   verifyEnrichmentSourceAccess,
   verifyFeedAccess,
@@ -6250,6 +6289,7 @@ const { requireComparatorAuth: requireComparatorAuthMw } = registerComparatorAcc
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   sendMagicLinkEmail: sendComparatorMagicLink,
+  smartAuthLimiter,
 });
 
 // Données du compte conso (intérêts, watchlist, feed perso) — réutilise le middleware auth ci-dessus.
@@ -6279,6 +6319,14 @@ registerCashbackAccountRoutes(app, {
 // Poll interne des conversions AWIN (Cloud Scheduler, auth x-scheduler-secret) → ledger cashback.
 const { registerCashbackRoutes } = require('./routes/cashback');
 registerCashbackRoutes(app, {
+  getPrisma: () => prisma,
+  getPrismaReady: () => prismaReady,
+});
+
+// Job Amazon (Cloud Scheduler) : résolution GTIN→ASIN + rafraîchissement des prix + purge 24 h.
+// Remplit le cache lu par la fiche produit (qui, elle, n'appelle jamais Amazon).
+const { registerAmazonRoutes } = require('./routes/amazon');
+registerAmazonRoutes(app, {
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
 });

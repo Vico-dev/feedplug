@@ -162,6 +162,7 @@
   "POST /api/v1/comparator/account/watchlist",
   "POST /api/v1/comparator/assist",
   "POST /api/v1/comparator/internal/ai-enrich",
+  "POST /api/v1/comparator/internal/amazon/sync",
   "POST /api/v1/comparator/internal/cashback/poll",
   "POST /api/v1/comparator/internal/ingest",
   "POST /api/v1/comparator/internal/price-alerts",

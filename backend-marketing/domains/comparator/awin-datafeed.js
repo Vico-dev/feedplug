@@ -17,11 +17,20 @@
  * touche le réseau.
  */
 
-const DATAFEED_BASE = 'https://productdata.awin.com';
+const DATAFEED_BASE = 'https://ui.awin.com';
 
-/** URL de la liste des flux du publisher. PUR. */
-function buildListUrl(apiKey) {
-  return `${DATAFEED_BASE}/datafeed/list/apikey/${encodeURIComponent(String(apiKey || ''))}/`;
+/**
+ * URL de la LISTE des flux du publisher. PUR.
+ * Format « darwin » — VÉRIFIÉ contre une vraie URL AWIN le 14/07/2026 :
+ *   https://ui.awin.com/productdata-darwin-download/publisher/{publisherId}/{apiKey}/1/feedList
+ * ⚠️ Ce n'est PAS `productdata.awin.com/datafeed/list/apikey/…` (format documenté par
+ * de vieux articles, mais qui renvoie 404). Les URLs de TÉLÉCHARGEMENT des flux, elles,
+ * restent bien sur productdata.awin.com — ce sont deux domaines différents.
+ */
+function buildListUrl(apiKey, publisherId) {
+  const key = encodeURIComponent(String(apiKey || ''));
+  const pub = encodeURIComponent(String(publisherId || ''));
+  return `${DATAFEED_BASE}/productdata-darwin-download/publisher/${pub}/${key}/1/feedList`;
 }
 
 /**
@@ -70,6 +79,10 @@ const HEADER_ALIASES = {
   language: ['language', 'lang'],
   vertical: ['vertical', 'sector'],
   productcount: ['noofproducts', 'numberofproducts', 'products', 'productcount'],
+  // CRUCIAL : 'Awin' vs 'Google' — les deux formats n'ont PAS les mêmes colonnes
+  // (GTIN = `ean` en Awin, `gtin` en Google ; prix = `search_price` vs `price`).
+  // Le mapping à appliquer dépend donc de cette valeur.
+  format: ['datafeedformat', 'format'],
   lastimported: ['lastimported', 'lastupdated', 'lastimport'],
   lastchecked: ['lastchecked'],
   currency: ['productdatacurrency', 'currency'],
@@ -122,6 +135,7 @@ function parseDatafeedListCsv(text) {
       feedName: at(f, 'feedname') || null,
       productCount: Number(at(f, 'productcount').replace(/[^0-9]/g, '')) || 0,
       currency: at(f, 'currency') || null,
+      format: at(f, 'format') || null, // 'Awin' | 'Google' -> détermine le mapping
       membershipStatus: membershipStatus || null,
       joined: isJoined(membershipStatus),
       downloadUrl: at(f, 'url') || null,
@@ -134,10 +148,11 @@ function parseDatafeedListCsv(text) {
  * Récupère et parse la liste des flux AWIN du publisher (réseau).
  * `fetchImpl` injectable pour les tests ; défaut = fetch global.
  */
-async function fetchDatafeedList({ apiKey, fetchImpl } = {}) {
+async function fetchDatafeedList({ apiKey, publisherId, fetchImpl } = {}) {
   if (!apiKey) throw new Error('AWIN_DATAFEED_API_KEY requis');
+  if (!publisherId) throw new Error('COMPARATOR_PUBLISHER_ID requis (présent dans l’URL de la liste)');
   const doFetch = fetchImpl || fetch;
-  const res = await doFetch(buildListUrl(apiKey));
+  const res = await doFetch(buildListUrl(apiKey, publisherId));
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`AWIN datafeed list ${res.status}: ${body.slice(0, 200)}`);

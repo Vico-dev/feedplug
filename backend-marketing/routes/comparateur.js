@@ -24,6 +24,7 @@ const crypto = require('crypto');
 const { normalizeTitle } = require('../domains/comparator/matching');
 const { getPriceSignals, getPriceHistory } = require('../domains/comparator/price-history');
 const { getPublicDeals } = require('../domains/comparator/deals');
+const { getAmazonOfferForGtin, mergeAmazonOffer } = require('../domains/amazon-affiliate/offers');
 
 const SORTS = ['relevance', 'price_asc', 'price_desc', 'recent'];
 
@@ -278,14 +279,28 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
       `, req.params.id, COMPARATOR_ACCOUNT_ID, country);
 
       const signals = await getPriceSignals(prisma, req.params.id, country);
-      const mappedOffers = markBestValue(offers.map((o) => ({
+      const feedOffers = offers.map((o) => ({
         offerId: o.offerid,
         merchant: o.merchant,
         price: o.price != null ? Number(o.price) : null,
         currency: o.currency,
         inStock: o.inventory == null || Number(o.inventory) > 0,
         visitUrl: `/api/v1/comparator/visit/${o.offerid}?country=${country}`,
-      })));
+      }));
+
+      // Amazon en SECONDE OFFRE (FR uniquement). Lecture de CACHE seule : aucun appel
+      // à l'API Amazon ici — le quota (8 640 req/jour) ne survivrait pas à un appel par
+      // affichage de fiche, et la page en serait ralentie. Le cache est rempli par le job
+      // budgété. Best-effort : une panne Amazon ne doit jamais casser la fiche produit.
+      let amazonOffer = null;
+      if (country === 'FR' && group.gtin) {
+        try {
+          amazonOffer = await getAmazonOfferForGtin(prisma, group.gtin);
+        } catch (azErr) {
+          console.warn('Offre Amazon non récupérée:', azErr.message);
+        }
+      }
+      const mappedOffers = markBestValue(mergeAmazonOffer(feedOffers, amazonOffer));
 
       res.json({
         product: {

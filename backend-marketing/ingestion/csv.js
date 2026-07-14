@@ -105,6 +105,10 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 	const run = { id: runId, feedId: feed.id, status: 'RUNNING', startedAt: new Date(now) };
 
 	let totalFetched = 0, totalInserted = 0, totalUpdated = 0, totalSkipped = 0;
+	// Identifiants VUS dans le flux — y compris les produits inchangés, que l'ingestion
+	// skippe (donc dont `updatedat` ne bouge pas). C'est le seul marqueur fiable de
+	// « présent dans le flux », et il conditionne la purge des produits délistés.
+	const seenOriginIds = [];
 	/** Diagnostic pour le client : colonnes détectées, raisons des lignes ignorées, échantillon première ligne */
 	const diagnostic = { sampleColumns: [], skipReason: null, skipReasonMessage: null, mappingKeysCount: 0, firstRowSample: null };
 
@@ -261,6 +265,11 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				totalSkipped++;
 				continue;
 			}
+			// Produit présent dans le flux : on le marque VU, quel que soit son sort ensuite
+			// (inséré, mis à jour, ou skippé car inchangé). Tout ce qui n'est pas ici a été
+			// délisté par le marchand.
+			seenOriginIds.push(String(originId));
+
 			if (!item.gtin) item.gtin = getRowValueCaseInsensitive(rowNorm, ['gtin', 'barcode', 'ean', 'ean13', 'upc']);
 			if (!item.mpn) item.mpn = getRowValueCaseInsensitive(rowNorm, ['mpn', 'manufacturer_part_number', 'manufacturer_partnumber']);
 			if (!item.condition) item.condition = getRowValueCaseInsensitive(rowNorm, ['condition', 'item_condition', 'state', 'etat']);
@@ -617,6 +626,24 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			console.warn('⚠️  avg_score_after non mis à jour:', avgErr.message?.substring(0, 80));
 		}
 
+		// Marque VUS tous les produits présents dans ce flux — y compris les inchangés, que
+		// l'ingestion skippe (leur `updatedat` ne bouge pas). C'est ce marqueur, et non
+		// `updatedat`, qui permet ensuite de distinguer « délisté » de « prix stable ».
+		// Défensif : no-op tant que la migration 072 n'est pas appliquée.
+		const runSeenAt = new Date();
+		try {
+			const CHUNK = 5000;
+			for (let s = 0; s < seenOriginIds.length; s += CHUNK) {
+				await prisma.$executeRawUnsafe(
+					`UPDATE "FeedItem" SET lastseenat = $1::timestamptz
+					 WHERE feedid = $2::text AND originid = ANY($3::text[])`,
+					runSeenAt.toISOString(), feed.id, seenOriginIds.slice(s, s + CHUNK),
+				);
+			}
+		} catch (seenErr) {
+			console.warn('⚠️  lastseenat non mis à jour (migration 072 appliquée ?):', seenErr.message);
+		}
+
 		// Comparateur CSS : réconcilier les offres avec leur produit canonique (ProductGroup).
 		// Gardé par compte « comparator » (env COMPARATOR_ACCOUNT_ID) → no-op pour l'ingestion client.
 		try {
@@ -631,6 +658,21 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					const isComparator = meta && meta.accountid === comparatorAccountId;
 					const isOptedInClient = meta && meta.optin === true && !isComparator;
 				if (isComparator || isOptedInClient) {
+					// Purge des produits DÉLISTÉS (retirés du flux par le marchand) : sans elle,
+					// une offre disparue du catalogue marchand reste affichée à vie, figée à son
+					// dernier prix — un prix mort. Garde-fou intégré : si le flux rapporte une
+					// part anormalement faible du catalogue (bug/export partiel), on NE purge PAS.
+					// Fait AVANT le matching et le snapshot, pour que l'historique du jour reflète
+					// le catalogue réellement en vente.
+					try {
+						const { purgeDelistedItems } = require('../domains/comparator/delisted');
+						const del = await purgeDelistedItems(prisma, feed.id, runSeenAt, { itemsSeen: seenOriginIds.length });
+						if (del.purged > 0) console.log(`🧹 Produits délistés purgés: ${del.purged}/${del.checked} — ${del.reason}`);
+						else console.log(`🧹 Purge délistés: aucune suppression — ${del.reason}`);
+					} catch (delErr) {
+						console.warn('⚠️  Purge des produits délistés échouée (non bloquant):', delErr.message);
+					}
+
 					if (isOptedInClient || (isComparator && meta.approvalstatus === 'approved')) {
 						const { reconcileFeed } = require('../domains/comparator/matching');
 						const res = await reconcileFeed(prisma, feed.id, comparatorAccountId);

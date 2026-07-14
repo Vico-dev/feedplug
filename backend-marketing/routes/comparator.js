@@ -77,6 +77,12 @@ function defaultAwinMapping(overrides) {
     // sert à compter les marchands par produit dans le comparateur.
     merchant_id: 'merchant_id',
     merchant_name: 'merchant_name',
+    // Prix de référence AWIN -> customfields. Signal de baisse INSTANTANÉ, lu par
+    // domains/comparator/deals.js (rrpDropPct) et le feed perso : il permet à /deals
+    // de se remplir sans attendre 30 jours d'historique (résout le cold-start).
+    // Sans ces deux clés, drop_score vaut toujours 0 et /deals reste vide à jamais.
+    rrp_price: 'rrp_price',
+    base_price: 'base_price',
   };
   if (overrides && typeof overrides === 'object') {
     return { ...base, ...overrides };
@@ -154,15 +160,29 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
     return { sourceId, feedId };
   }
 
-  /** Met à jour l'URL du flux (et le nom) d'une source AWIN existante. */
+  /**
+   * Met à jour l'URL du flux (et le nom) d'une source AWIN existante, et RÉPARE le
+   * mapping de ses Feeds : le mapping est figé à la création, donc les sources créées
+   * avant l'ajout de rrp_price/base_price n'auraient jamais le signal de baisse et
+   * laisseraient /deals vide. On FUSIONNE les clés manquantes (`||` jsonb) plutôt que
+   * d'écraser, pour préserver d'éventuels overrides de mapping.
+   */
   async function updateAwinSourceCsvUrl(prisma, { sourceId, csvUrl, name }) {
     await prisma.$executeRawUnsafe(`
       UPDATE "FeedSource"
       SET name = $1::text,
-          configjson = jsonb_set(configjson, '{csvUrl}', to_jsonb($2::text), true),
+          configjson = jsonb_set(COALESCE(configjson, '{}'::jsonb), '{csvUrl}', to_jsonb($2::text), true),
           updatedat = NOW()
       WHERE id = $3::text AND accountid = $4::text
     `, name, String(csvUrl), sourceId, COMPARATOR_ACCOUNT_ID);
+
+    const priceKeys = JSON.stringify({ rrp_price: 'rrp_price', base_price: 'base_price' });
+    await prisma.$executeRawUnsafe(`
+      UPDATE "Feed"
+      SET mappingjson = $1::jsonb || COALESCE(mappingjson, '{}'::jsonb),
+          updatedat = NOW()
+      WHERE sourceid = $2::text AND accountid = $3::text
+    `, priceKeys, sourceId, COMPARATOR_ACCOUNT_ID);
   }
 
   /** Sources AWIN déjà déclarées (pour l'idempotence de la sync). */
@@ -310,8 +330,13 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
         return res.status(503).json({ message: 'Prisma non disponible' });
       }
       const apiKey = (process.env.AWIN_DATAFEED_API_KEY || '').trim();
-      if (!apiKey) {
-        return res.status(503).json({ message: 'Onboarding AWIN non configuré (AWIN_DATAFEED_API_KEY manquant)' });
+      // Le publisherId fait partie de l'URL de la liste (format « darwin »), il est donc
+      // indispensable ici — pas seulement pour le cashback.
+      const publisherId = (process.env.COMPARATOR_PUBLISHER_ID || '').trim();
+      if (!apiKey || !publisherId) {
+        return res.status(503).json({
+          message: 'Onboarding AWIN non configuré (AWIN_DATAFEED_API_KEY / COMPARATOR_PUBLISHER_ID manquant)',
+        });
       }
 
       const body = req.body || {};
@@ -322,7 +347,7 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
       };
       const dryRun = body.dryRun === true;
 
-      const feeds = await fetchDatafeedList({ apiKey });
+      const feeds = await fetchDatafeedList({ apiKey, publisherId });
       const existing = await listExistingAwinSources(prisma);
       const plan = planAwinSync(feeds, existing, opts);
 
