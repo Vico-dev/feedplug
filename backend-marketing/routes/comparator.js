@@ -77,6 +77,12 @@ function defaultAwinMapping(overrides) {
     // sert à compter les marchands par produit dans le comparateur.
     merchant_id: 'merchant_id',
     merchant_name: 'merchant_name',
+    // Prix de référence AWIN -> customfields. Signal de baisse INSTANTANÉ, lu par
+    // domains/comparator/deals.js (rrpDropPct) et le feed perso : il permet à /deals
+    // de se remplir sans attendre 30 jours d'historique (résout le cold-start).
+    // Sans ces deux clés, drop_score vaut toujours 0 et /deals reste vide à jamais.
+    rrp_price: 'rrp_price',
+    base_price: 'base_price',
   };
   if (overrides && typeof overrides === 'object') {
     return { ...base, ...overrides };
