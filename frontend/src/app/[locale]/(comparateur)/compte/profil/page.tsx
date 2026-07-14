@@ -407,7 +407,7 @@ export default function ProfilPage() {
               Affiner mes recommandations
             </h2>
             <p style={{ margin: "6px 0 0", fontSize: "13px", lineHeight: 1.55, color: "var(--ink-3)", maxWidth: "520px" }}>
-              Facultatif. Ces infos personnalisent ton feed ; tu restes anonyme et peux tout effacer ici. Voir la{" "}
+              Facultatif. Ces infos personnalisent votre feed ; vous restez anonyme et pouvez tout effacer ici. Voir la{" "}
               <Link href="/confidentialite" style={{ color: "var(--accent)", textDecoration: "underline" }}>
                 politique de confidentialité
               </Link>

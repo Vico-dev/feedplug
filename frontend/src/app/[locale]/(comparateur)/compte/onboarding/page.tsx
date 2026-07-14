@@ -463,11 +463,11 @@ function StepRegion({
   return (
     <>
       <h1 className="hero-h" style={titleStyle}>
-        Tu es <em style={emStyle}>où ?</em>
+        Vous êtes <em style={emStyle}>où ?</em>
       </h1>
       <p style={subStyle}>
-        On calibre tes alertes et fait remonter les bons plans{" "}
-        <strong style={{ fontWeight: 600, color: "var(--ink)" }}>près de chez toi</strong>. Un clic, et c&apos;est réglé.
+        On calibre vos alertes et fait remonter les bons plans{" "}
+        <strong style={{ fontWeight: 600, color: "var(--ink)" }}>près de chez vous</strong>. Un clic, et c&apos;est réglé.
       </p>
       <div
         className="rg3"
@@ -507,7 +507,7 @@ function StepRegion({
         })}
       </div>
       <p style={{ fontSize: "13px", lineHeight: 1.5, color: "var(--ink-4)", margin: "18px 0 0", maxWidth: "560px" }}>
-        En choisissant ta région, tu autorises Feedplug à personnaliser ton feed et tes alertes. Facultatif,
+        En choisissant votre région, vous autorisez Feedplug à personnaliser votre feed et vos alertes. Facultatif,
         supprimable à tout moment — voir la{" "}
         <Link href="/confidentialite" style={{ color: "var(--accent)", textDecoration: "underline" }}>
           politique de confidentialité
@@ -544,12 +544,12 @@ function RewardScreen({
         <Icons.Sparkles style={{ width: "30px", height: "30px" }} aria-hidden={true} />
       </span>
       <h1 className="hero-h" style={{ ...titleStyle, margin: "24px 0 0", maxWidth: "none" }}>
-        Ton feed est <em style={emStyle}>prêt.</em>
+        Votre feed est <em style={emStyle}>prêt.</em>
       </h1>
       <p style={{ ...subStyle, margin: "16px auto 0" }}>
         {categoriesCount > 0
-          ? `On a calé tes recommandations sur ${categoriesCount} catégorie${categoriesCount > 1 ? "s" : ""}${region ? ` en ${region}` : ""}. Plus tu suivras de prix, plus il s'affinera.`
-          : "On te montre les meilleures baisses de prix. Suis des produits pour affiner ton feed."}
+          ? `On a calé vos recommandations sur ${categoriesCount} catégorie${categoriesCount > 1 ? "s" : ""}${region ? ` en ${region}` : ""}. Plus vous suivrez de prix, plus il s'affinera.`
+          : "On vous montre les meilleures baisses de prix. Suivez des produits pour affiner votre feed."}
       </p>
       <button
         type="button"
@@ -570,7 +570,7 @@ function RewardScreen({
         Voir mon feed
       </button>
       <p style={{ margin: "18px 0 0", fontSize: "13px", color: "var(--ink-4)" }}>
-        Tu pourras compléter ton profil quand tu veux depuis{" "}
+        Vous pourrez compléter votre profil quand vous voulez depuis{" "}
         <Link href="/compte/profil" style={{ color: "var(--ink-3)", textDecoration: "underline" }}>
           Mon profil
         </Link>
