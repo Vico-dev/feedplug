@@ -1,4 +1,9 @@
-const DEFAULT_BACKEND_ORIGIN = "https://feedplug-backend-marketing-771607738477.europe-west1.run.app";
+// Domaine BACKEND sur le même site que le front (feedplug.com) — indispensable :
+// le cookie de session conso (cmp_session) doit être FIRST-PARTY, sinon Safari/Firefox
+// le bloquent (cookie tiers) et la session saute à chaque requête → boucle de login.
+// NE PAS remettre l'URL *.run.app ici : c'est ce fallback qu'utilise le NAVIGATEUR
+// (BACKEND_API_URL n'est pas un NEXT_PUBLIC_, donc absent côté client).
+const DEFAULT_BACKEND_ORIGIN = "https://api.feedplug.com";
 
 export const FEEDPLUG_PROXY_PATH = "/feedplug-api";
 export const FEEDPLUG_API_V1_PATH = "/api/v1";

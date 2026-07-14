@@ -50,7 +50,7 @@ steps:
       - '--max-instances'
       - '10'
       - '--set-env-vars'
-      - 'BACKEND_API_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,NEXT_PUBLIC_GOOGLE_CLIENT_ID=771607738477-iam4qts7ch3sn9do88djdkohvpj0f4a9.apps.googleusercontent.com,NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAADTQDHlvHFctmhiJ,NEXT_PUBLIC_SHOPIFY_API_KEY=$_SHOPIFY_API_KEY,NEXT_PUBLIC_SENTRY_DSN=$_SENTRY_DSN,NEXT_PUBLIC_MARKETING_URL=$_MARKETING_URL,GIT_SHA=${_GIT_SHA}'
+      - 'BACKEND_API_URL=https://api.feedplug.com,NEXT_PUBLIC_GOOGLE_CLIENT_ID=771607738477-iam4qts7ch3sn9do88djdkohvpj0f4a9.apps.googleusercontent.com,NEXT_PUBLIC_TURNSTILE_SITE_KEY=0x4AAAAAADTQDHlvHFctmhiJ,NEXT_PUBLIC_SHOPIFY_API_KEY=$_SHOPIFY_API_KEY,NEXT_PUBLIC_SENTRY_DSN=$_SENTRY_DSN,NEXT_PUBLIC_MARKETING_URL=$_MARKETING_URL,GIT_SHA=${_GIT_SHA}'
 
 substitutions:
   _GIT_SHA: 'unknown'   # passé par deploy-frontend.sh : git rev-parse --short HEAD
