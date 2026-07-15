@@ -10,6 +10,10 @@ const SHARED_RATE_LIMIT_SCOPE_MARKETING_FEATURE_IDEA = 'marketing:feature-idea';
 const SHARED_RATE_LIMIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 const LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_FAILURE_MAX_ATTEMPTS = 5;
+// Seuil par email volontairement plus haut que par IP : bloquer le brute-force
+// distribué (rotation d'IP sur UN compte) sans qu'un tiers puisse verrouiller
+// le compte d'une victime en 5 tentatives.
+const LOGIN_FAILURE_EMAIL_MAX_ATTEMPTS = 10;
 
 function createSharedAbuseProtection({
   ensurePrismaReady,
@@ -202,37 +206,82 @@ function createSharedAbuseProtection({
     };
   }
 
-  async function getLoginFailureStatus(clientIp) {
-    const state = await getSharedRateLimitStatus({
-      scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
-      rawKey: clientIp,
-    });
+  // Clé du compteur d'échecs par email — préfixée pour ne pas entrer en
+  // collision avec l'espace de clés IP du même scope.
+  function buildLoginFailureEmailKey(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    return normalized ? `email:${normalized}` : null;
+  }
+
+  function readLoginFailureState(state, maxAttempts) {
     if (!state) {
       return { blocked: false, hitCount: 0, remainingTime: 0, resetAt: null };
     }
     const hitCount = Number(state.hitcount || 0);
     const remainingTime = Math.max(0, Math.ceil((new Date(state.resetat).getTime() - Date.now()) / 1000 / 60));
     return {
-      blocked: hitCount >= LOGIN_FAILURE_MAX_ATTEMPTS,
+      blocked: hitCount >= maxAttempts,
       hitCount,
       remainingTime,
       resetAt: state.resetat,
     };
   }
 
-  async function recordLoginFailure(clientIp) {
-    return incrementSharedRateLimitCounter({
+  async function getLoginFailureStatus(clientIp, email) {
+    const ipState = readLoginFailureState(
+      await getSharedRateLimitStatus({
+        scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
+        rawKey: clientIp,
+      }),
+      LOGIN_FAILURE_MAX_ATTEMPTS
+    );
+    const emailKey = buildLoginFailureEmailKey(email);
+    const emailState = emailKey
+      ? readLoginFailureState(
+          await getSharedRateLimitStatus({
+            scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
+            rawKey: emailKey,
+          }),
+          LOGIN_FAILURE_EMAIL_MAX_ATTEMPTS
+        )
+      : null;
+    // Bloqué si l'UNE des deux clés dépasse son seuil ; le temps restant affiché
+    // est celui de la clé bloquante la plus longue.
+    const blockingStates = [ipState, emailState].filter((s) => s && s.blocked);
+    if (blockingStates.length === 0) return ipState;
+    return blockingStates.reduce((a, b) => (a.remainingTime >= b.remainingTime ? a : b));
+  }
+
+  async function recordLoginFailure(clientIp, email) {
+    const result = await incrementSharedRateLimitCounter({
       scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
       rawKey: clientIp,
       windowMs: LOGIN_FAILURE_WINDOW_MS,
     });
+    const emailKey = buildLoginFailureEmailKey(email);
+    if (emailKey) {
+      await incrementSharedRateLimitCounter({
+        scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
+        rawKey: emailKey,
+        windowMs: LOGIN_FAILURE_WINDOW_MS,
+      });
+    }
+    return result;
   }
 
-  async function recordLoginSuccess(clientIp) {
-    return resetSharedRateLimitCounter({
+  async function recordLoginSuccess(clientIp, email) {
+    const result = await resetSharedRateLimitCounter({
       scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
       rawKey: clientIp,
     });
+    const emailKey = buildLoginFailureEmailKey(email);
+    if (emailKey) {
+      await resetSharedRateLimitCounter({
+        scope: SHARED_RATE_LIMIT_SCOPE_AUTH_FAILURE,
+        rawKey: emailKey,
+      });
+    }
+    return result;
   }
 
   return {

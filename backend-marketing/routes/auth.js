@@ -47,7 +47,7 @@ function registerAuthRoutes(app, {
     try {
       const { email, password } = req.body;
       const clientIp = getClientIp(req);
-      const failureStatus = await getLoginFailureStatus(clientIp);
+      const failureStatus = await getLoginFailureStatus(clientIp, email);
 
       if (failureStatus.blocked) {
         return res.status(429).json({
@@ -58,17 +58,17 @@ function registerAuthRoutes(app, {
       const user = await findUserByEmail(email);
 
       if (!user) {
-        await recordLoginFailure(clientIp);
+        await recordLoginFailure(clientIp, email);
         return res.status(401).json({ message: 'Email ou mot de passe incorrect' });
       }
 
       const isValid = await bcrypt.compare(password, user.password);
       if (!isValid) {
-        await recordLoginFailure(clientIp);
+        await recordLoginFailure(clientIp, email);
         return res.status(401).json({ message: 'Email ou mot de passe incorrect' });
       }
 
-      await recordLoginSuccess(clientIp);
+      await recordLoginSuccess(clientIp, email);
       await markMarketingLeadConverted(user.email).catch((conversionError) => {
         console.warn('Lead marketing non converti après connexion:', conversionError.message);
       });
