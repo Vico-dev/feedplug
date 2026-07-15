@@ -11,6 +11,26 @@
  * l'ordre source. Tous les symboles du scope de run() sont injectés via `deps` ;
  * leurs définitions RESTENT dans server-minimal.js. AUCUN changement de comportement.
  */
+const SHOPIFY_CALLBACK_PATH = '/api/v1/connectors/shopify/callback';
+
+function buildShopifyCallbackUrlFromRequest(req) {
+  const host = typeof req?.get === 'function' ? String(req.get('host') || '').trim() : '';
+  if (!host) return '';
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const protocol = forwardedProto || req?.protocol || 'https';
+  return `${protocol}://${host}${SHOPIFY_CALLBACK_PATH}`;
+}
+
+function resolveShopifyCallbackUrl(req, shopifyApp) {
+  const configured = typeof shopifyApp?.callbackUrl === 'string'
+    ? shopifyApp.callbackUrl.trim()
+    : '';
+  return configured || buildShopifyCallbackUrlFromRequest(req);
+}
+
 function registerConnectorsRoutes(app, {
   getPrisma,
   getPrismaReady,
@@ -63,8 +83,12 @@ app.get('/api/v1/connectors/shopify/install', async (req, res) => {
     const { shop, timestamp, hmac } = req.query;
     // /install = lien Partners de l'app listée (App Store) → app `listed`.
     const shopifyApp = SHOPIFY_APPS.listed;
+    const callbackUrl = resolveShopifyCallbackUrl(req, shopifyApp);
     if (!shopifyApp.apiKey || !shopifyApp.apiSecret) {
       return res.status(500).send('Clés Shopify non configurées');
+    }
+    if (!callbackUrl) {
+      return res.status(500).send('URL de callback Shopify non configurée');
     }
     if (!shop || !hmac) {
       return res.status(400).send('Paramètres shop et hmac requis');
@@ -99,7 +123,7 @@ app.get('/api/v1/connectors/shopify/install', async (req, res) => {
     const authUrl = `https://${normalizedShop}/admin/oauth/authorize?client_id=${encodeURIComponent(
       shopifyApp.apiKey
     )}&scope=${encodeURIComponent(shopifyApp.scopes)}&redirect_uri=${encodeURIComponent(
-      shopifyApp.callbackUrl
+      callbackUrl
     )}&state=${encodeURIComponent(state)}&grant_options[]=`;
     res.redirect(302, authUrl);
   } catch (err) {
@@ -114,11 +138,15 @@ app.post('/api/v1/connectors/shopify/connect', authenticateToken, async (req, re
     const { shop, locale, host } = req.body || {};
     // /connect = marchand authentifié venu de feedplug.com → app `connector`.
     const shopifyApp = resolveShopifyApp('connector');
+    const callbackUrl = resolveShopifyCallbackUrl(req, shopifyApp);
     if (!SHOPIFY_APPS.connector) {
       return res.status(503).json({ message: 'Connecteur Shopify non configuré' });
     }
     if (!shopifyApp.apiKey || !shopifyApp.apiSecret) {
       return res.status(500).json({ message: 'Clés Shopify non configurées côté serveur' });
+    }
+    if (!callbackUrl) {
+      return res.status(500).json({ message: 'URL de callback Shopify non configurée côté serveur' });
     }
     if (!shop) {
       return res.status(400).json({ message: 'Paramètre shop requis' });
@@ -153,7 +181,7 @@ app.post('/api/v1/connectors/shopify/connect', authenticateToken, async (req, re
     const authUrl = `https://${normalizedShop}/admin/oauth/authorize?client_id=${encodeURIComponent(
       shopifyApp.apiKey
     )}&scope=${encodeURIComponent(shopifyApp.scopes)}&redirect_uri=${encodeURIComponent(
-      shopifyApp.callbackUrl
+      callbackUrl
     )}&state=${encodeURIComponent(state)}&grant_options[]=`;
 
     res.json({ url: authUrl });

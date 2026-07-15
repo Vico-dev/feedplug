@@ -71,8 +71,8 @@ export default function ConfidentialitePage() {
       <div style={{ display: "flex", flexDirection: "column", gap: "14px", marginTop: "36px" }}>
         <Block title="1. Qui est responsable">
           <p style={p}>
-            Le responsable du traitement est <strong>Agence Inconnu</strong>, opérateur du service Feedplug, établi en
-            France. Pour toute question ou pour exercer tes droits :{" "}
+            Le responsable du traitement est <strong>FeedPlug SASU</strong>, opérateur du service Feedplug, en cours
+            d&apos;immatriculation en France. Pour toute question ou pour exercer tes droits :{" "}
             <a href="mailto:support@feedplug.com" style={a}>support@feedplug.com</a>.
           </p>
         </Block>

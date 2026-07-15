@@ -30,6 +30,18 @@ test('buildShopifyApps : sans env connecteur → seule l app listée existe', ()
   assert.equal(apps.listed.webhookPath, '/api/v1/webhooks/shopify');
 });
 
+test('buildShopifyApps : callback listed construit depuis API_PUBLIC_URL si non fourni explicitement', () => {
+  const apps = buildShopifyApps({
+    SHOPIFY_API_KEY: 'listed-key',
+    SHOPIFY_API_SECRET: 'listed-secret',
+    API_PUBLIC_URL: 'https://backend.example.run.app/api/v1',
+  });
+  assert.equal(
+    apps.listed.callbackUrl,
+    'https://backend.example.run.app/api/v1/connectors/shopify/callback'
+  );
+});
+
 test('buildShopifyApps : avec env connecteur → app connecteur ajoutée', () => {
   const apps = buildShopifyApps({
     ...LISTED_ENV,
@@ -63,6 +75,20 @@ test('buildShopifyApps : callback connecteur tombe sur celui de listed si non fo
     SHOPIFY_CONNECTOR_API_SECRET: 'conn-secret',
   });
   assert.equal(apps.connector.callbackUrl, 'https://api.feedplug.com/cb');
+});
+
+test('buildShopifyApps : callback connecteur construit depuis API_PUBLIC_URL si aucun callback explicite', () => {
+  const apps = buildShopifyApps({
+    SHOPIFY_API_KEY: 'listed-key',
+    SHOPIFY_API_SECRET: 'listed-secret',
+    SHOPIFY_CONNECTOR_API_KEY: 'conn-key',
+    SHOPIFY_CONNECTOR_API_SECRET: 'conn-secret',
+    API_PUBLIC_URL: 'https://backend.example.run.app',
+  });
+  assert.equal(
+    apps.connector.callbackUrl,
+    'https://backend.example.run.app/api/v1/connectors/shopify/callback'
+  );
 });
 
 // ──────────────────────────────────────────────────────────────────────────

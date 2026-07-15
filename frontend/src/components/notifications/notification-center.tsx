@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { 
   Bell, 
   X, 
@@ -15,6 +16,7 @@ import {
   Settings,
   ExternalLink,
 } from "lucide-react";
+import { getLocalePrefixFromPathname, localizeAppHref } from "@/lib/locale-navigation";
 
 interface Notification {
   id: string;
@@ -126,10 +128,13 @@ const mockNotifications: Notification[] = [
 ];
 
 export function NotificationCenter() {
+  const router = useRouter();
+  const pathname = usePathname();
   const [notifications, setNotifications] = useState<Notification[]>(mockNotifications);
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const [showSettings, setShowSettings] = useState(false);
+  const localePrefix = getLocalePrefixFromPathname(pathname);
   const filterOptions: Array<{ key: NotificationFilter; label: string }> = [
     { key: 'all', label: 'Toutes' },
     { key: 'unread', label: 'Non lues' },
@@ -206,6 +211,12 @@ export function NotificationCenter() {
     if (filter === 'unread') return !notification.read;
     return notification.type === filter;
   });
+
+  const navigateToAction = (actionUrl?: string) => {
+    if (!actionUrl) return;
+    setIsOpen(false);
+    router.push(localizeAppHref(actionUrl, localePrefix));
+  };
 
   return (
     <div style={{ position: 'relative' }}>
@@ -404,8 +415,7 @@ export function NotificationCenter() {
                     onClick={() => {
                       if (!notification.read) markAsRead(notification.id);
                       if (notification.actionUrl) {
-                        // Navigate to action URL
-                        console.log('Navigate to:', notification.actionUrl);
+                        navigateToAction(notification.actionUrl);
                       }
                     }}
                   >
@@ -480,7 +490,7 @@ export function NotificationCenter() {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  console.log('Action clicked:', notification.actionUrl);
+                                  navigateToAction(notification.actionUrl);
                                 }}
                                 style={{
                                   padding: '4px 8px',
@@ -595,4 +605,3 @@ export function NotificationCenter() {
     </div>
   );
 }
-

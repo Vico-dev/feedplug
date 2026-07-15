@@ -1,18 +1,22 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
+import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
 const LAST_UPDATED_ISO = "2026-06-11";
 
 // Entité opérant le service FeedPlug.
-// ⚠️ TODO AVANT SOUMISSION SHOPIFY APP STORE : mettre à jour avec la raison sociale exacte.
-const PROVIDER_NAME = "FeedPlug (Agence Inconnu)";
+// ⚠️ TODO AVANT SOUMISSION SHOPIFY APP STORE : compléter avec les données
+// d'immatriculation définitives dès réception du Kbis.
+const PROVIDER_NAME = "FeedPlug SASU";
 const PROVIDER_COUNTRY = "France";
 
 export default function TermsPage() {
   const locale = useLocale();
   const isEn = locale === "en";
+  const localePrefix = getLocalePrefixForLocale(locale);
 
   return (
     <LegalPageShell
@@ -30,12 +34,12 @@ export default function TermsPage() {
         isEn ? "French law applies, dispute resolution before the competent French court." : "Droit français applicable, juridiction française compétente.",
       ]}
     >
-      <TermsContent isEn={isEn} />
+      <TermsContent isEn={isEn} localePrefix={localePrefix} />
     </LegalPageShell>
   );
 }
 
-function TermsContent({ isEn }: { isEn: boolean }) {
+function TermsContent({ isEn, localePrefix }: { isEn: boolean; localePrefix: string }) {
   return (
     <div className="legal-prose">
       <style
@@ -65,8 +69,8 @@ function TermsContent({ isEn }: { isEn: boolean }) {
       <h2>{isEn ? "1. Service provider" : "1. Prestataire"}</h2>
       <p>
         {isEn
-          ? `FeedPlug is operated by ${PROVIDER_NAME} (registered office: ${PROVIDER_COUNTRY}). Contact: `
-          : `FeedPlug est opéré par ${PROVIDER_NAME} (siège social ${PROVIDER_COUNTRY === "France" ? "en France" : `à ${PROVIDER_COUNTRY}`}). Contact : `}
+          ? `FeedPlug is operated by ${PROVIDER_NAME} (registered office in ${PROVIDER_COUNTRY}, registration pending). Contact: `
+          : `FeedPlug est opéré par ${PROVIDER_NAME} (siège social ${PROVIDER_COUNTRY === "France" ? "en France" : `à ${PROVIDER_COUNTRY}`}, immatriculation en cours). Contact : `}
         <a href="mailto:support@feedplug.com">support@feedplug.com</a>.
       </p>
 
@@ -178,7 +182,7 @@ function TermsContent({ isEn }: { isEn: boolean }) {
       <h2>{isEn ? "14. Personal data and privacy" : "14. Données personnelles et vie privée"}</h2>
       <p>
         {isEn ? "Processing of personal data is governed by our " : "Le traitement des données personnelles est régi par notre "}
-        <a href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</a>
+        <Link href={localizeAppHref("/legal/privacy", localePrefix)}>{isEn ? "Privacy policy" : "Politique de confidentialité"}</Link>
         {isEn ? ", which forms an integral part of these terms." : ", partie intégrante des présentes."}
       </p>
 

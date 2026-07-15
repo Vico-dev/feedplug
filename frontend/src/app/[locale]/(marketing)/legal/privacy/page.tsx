@@ -1,16 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
+import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
 const LAST_UPDATED_ISO = "2026-06-11";
 
 // Données juridiques de l'entité opérant FeedPlug.
 // ⚠️ TODO AVANT SOUMISSION SHOPIFY APP STORE :
-// Remplacer par la raison sociale exacte une fois la société immatriculée
-// (Kbis disponible). Shopify review refuse les Privacy Policies sans entité
-// juridique clairement identifiée.
-const DATA_CONTROLLER_NAME = "FeedPlug (Agence Inconnu)";
+// Compléter avec les données d'immatriculation définitives dès réception du
+// Kbis. Shopify review refuse les Privacy Policies sans entité juridique
+// clairement identifiée.
+const DATA_CONTROLLER_NAME = "FeedPlug SASU";
 const DATA_CONTROLLER_COUNTRY = "France";
 
 export default function PrivacyPage() {
@@ -39,6 +41,9 @@ export default function PrivacyPage() {
 }
 
 function PrivacyContent({ isEn }: { isEn: boolean }) {
+  const locale = useLocale();
+  const localePrefix = getLocalePrefixForLocale(locale);
+
   return (
     <div className="legal-prose">
       <style
@@ -73,12 +78,12 @@ function PrivacyContent({ isEn }: { isEn: boolean }) {
         {isEn ? (
           <>
             The data controller is <strong>{DATA_CONTROLLER_NAME}</strong>, operating the FeedPlug service,
-            registered office: {DATA_CONTROLLER_COUNTRY}. Contact: <a href="mailto:support@feedplug.com">support@feedplug.com</a>.
+            registered office in {DATA_CONTROLLER_COUNTRY}, registration pending. Contact: <a href="mailto:support@feedplug.com">support@feedplug.com</a>.
           </>
         ) : (
           <>
             Le responsable du traitement est <strong>{DATA_CONTROLLER_NAME}</strong>, opérateur du service FeedPlug,
-            siège social {DATA_CONTROLLER_COUNTRY === "France" ? "en France" : `à ${DATA_CONTROLLER_COUNTRY}`}. Contact : <a href="mailto:support@feedplug.com">support@feedplug.com</a>.
+            siège social {DATA_CONTROLLER_COUNTRY === "France" ? "en France" : `à ${DATA_CONTROLLER_COUNTRY}`}, immatriculation en cours. Contact : <a href="mailto:support@feedplug.com">support@feedplug.com</a>.
           </>
         )}
       </p>
@@ -131,7 +136,7 @@ function PrivacyContent({ isEn }: { isEn: boolean }) {
             <td>{isEn ? "Display which Google account is linked to your FeedPlug workspace." : "Afficher quel compte Google est lié à votre espace FeedPlug."}</td>
           </tr>
           <tr>
-            <td>{isEn ? "Merchant Center accounts list and identifiers (Content API for Shopping)" : "Liste et identifiants de vos comptes Merchant Center (Content API for Shopping)"}</td>
+            <td>{isEn ? "Merchant Center accounts list and identifiers (Google Merchant API)" : "Liste et identifiants de vos comptes Merchant Center (Google Merchant API)"}</td>
             <td>{isEn ? "Let you pick the destination account, then create and update your product offers in Google Merchant Center." : "Vous laisser choisir le compte de destination, puis créer et mettre à jour vos fiches produits dans Google Merchant Center."}</td>
           </tr>
           <tr>
@@ -294,7 +299,7 @@ function PrivacyContent({ isEn }: { isEn: boolean }) {
           ? "FeedPlug uses strictly necessary cookies (session, CSRF) and a minimal analytics cookie aggregated and anonymised. No third-party advertising cookies are set."
           : "FeedPlug utilise des cookies strictement nécessaires (session, CSRF) et un cookie d'analyse minimal agrégé et anonymisé. Aucun cookie publicitaire tiers n'est déposé."}{" "}
         {isEn ? "Details: " : "Détails : "}
-        <a href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</a>.
+        <Link href={localizeAppHref("/legal/cookies", localePrefix)}>{isEn ? "Cookie policy" : "Politique cookies"}</Link>.
       </p>
 
       {/* === 11. Updates === */}

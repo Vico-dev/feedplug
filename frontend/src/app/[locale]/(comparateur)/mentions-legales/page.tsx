@@ -71,13 +71,13 @@ export default function MentionsLegalesPage() {
 
       <div style={{ display: "flex", flexDirection: "column", gap: "14px", marginTop: "36px" }}>
         <Block title="1. Éditeur du site">
-          {/* TODO: figer la raison sociale définitive (forme juridique, capital, SIREN/RCS,
-              adresse du siège) avant lancement — même chantier que la politique de confidentialité. */}
+          {/* TODO: compléter les données d'immatriculation définitives (capital,
+              SIREN/RCS, adresse du siège) dès réception du Kbis. */}
           <p style={p}>
-            Le site feedplug.com est édité par <strong>Agence Inconnu</strong>, établie en France.
+            Le site feedplug.com est édité par <strong>FeedPlug SASU</strong>, société en cours d&apos;immatriculation en France.
           </p>
           <p style={{ ...p, margin: 0 }}>
-            Contact : <a href="mailto:victor@agence-inconnu.fr" style={a}>victor@agence-inconnu.fr</a>
+            Contact : <a href="mailto:support@feedplug.com" style={a}>support@feedplug.com</a>
           </p>
         </Block>
 
@@ -123,7 +123,7 @@ export default function MentionsLegalesPage() {
         <Block title="6. Nous contacter">
           <p style={{ ...p, margin: 0 }}>
             Pour toute question sur le site, ses contenus ou tes données personnelles :{" "}
-            <a href="mailto:victor@agence-inconnu.fr" style={a}>victor@agence-inconnu.fr</a>. Voir aussi la{" "}
+            <a href="mailto:support@feedplug.com" style={a}>support@feedplug.com</a>. Voir aussi la{" "}
             <Link href="/confidentialite" style={a}>politique de confidentialité</Link> et les{" "}
             <Link href="/cgu" style={a}>conditions générales d&apos;utilisation</Link>.
           </p>

@@ -152,7 +152,7 @@ export default function CguPage() {
           <p style={{ ...p, margin: 0 }}>
             Ces conditions sont soumises au <strong>droit français</strong>. En cas de litige, une solution amiable
             sera recherchée en priorité (écris-nous à{" "}
-            <a href="mailto:victor@agence-inconnu.fr" style={a}>victor@agence-inconnu.fr</a>) ; à défaut, les
+            <a href="mailto:support@feedplug.com" style={a}>support@feedplug.com</a>) ; à défaut, les
             tribunaux français seront compétents. En tant que consommateur, tu conserves l&apos;ensemble des droits
             que la loi t&apos;accorde.
           </p>

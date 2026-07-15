@@ -3,9 +3,9 @@
  * Amazon Seller Central, Google Ads). Mutualise les appels API entre la page
  * Flux et la page Channels du dashboard.
  *
- * Note routing : seul le flux Amazon renvoie l'OAuth vers le `returnTo` fourni
- * (ex. /channels). GMC et Google Ads redirigent côté backend vers /flux après
- * connexion — comportement existant inchangé.
+ * Note routing : les flows OAuth conservent un `returnTo` dashboard/embedded
+ * fourni par le caller (ex. /channels ou /performance). Le backend applique un
+ * fallback métier si `returnTo` est absent ou invalide.
  */
 import { apiClient } from "@/lib/api";
 import { AMAZON_EXPORT_CHANNELS } from "@/lib/services/flux.service";

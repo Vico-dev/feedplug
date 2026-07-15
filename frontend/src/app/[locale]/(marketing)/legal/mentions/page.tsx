@@ -1,20 +1,22 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
+import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
 const LAST_UPDATED_ISO = "2026-06-11";
 
 // ⚠️ TODO AVANT SOUMISSION SHOPIFY APP STORE :
-// Remplacer ces champs par les données de l'entité juridique réelle
-// (Kbis, RCS, capital, TVA, adresse postale).
+// Compléter ces champs avec les données d'immatriculation définitives
+// dès réception du Kbis (RCS, capital, TVA, adresse postale).
 const PUBLISHER = {
-  legalName: "FeedPlug (Agence Inconnu)",
-  legalForm: "—",
-  capital: "—",
-  address: "—",
-  rcs: "—",
-  vat: "—",
+  legalName: "FeedPlug SASU",
+  legalForm: "SASU",
+  capital: null,
+  address: null,
+  rcs: null,
+  vat: null,
   representative: "Victor Soldet",
   contactEmail: "support@feedplug.com",
 };
@@ -31,6 +33,7 @@ const HOST = {
 export default function MentionsLegalesPage() {
   const locale = useLocale();
   const isEn = locale === "en";
+  const localePrefix = getLocalePrefixForLocale(locale);
 
   return (
     <LegalPageShell
@@ -48,12 +51,13 @@ export default function MentionsLegalesPage() {
         isEn ? "Links to the privacy, terms and cookie policies." : "Liens vers la confidentialité, les CGU et la politique cookies.",
       ]}
     >
-      <MentionsContent isEn={isEn} />
+      <MentionsContent isEn={isEn} localePrefix={localePrefix} />
     </LegalPageShell>
   );
 }
 
-function MentionsContent({ isEn }: { isEn: boolean }) {
+function MentionsContent({ isEn, localePrefix }: { isEn: boolean; localePrefix: string }) {
+  const pendingRegistration = isEn ? "Pending registration" : "Immatriculation en cours";
   return (
     <div className="legal-prose">
       <style
@@ -88,13 +92,13 @@ function MentionsContent({ isEn }: { isEn: boolean }) {
         <dt>{isEn ? "Legal form" : "Forme juridique"}</dt>
         <dd>{PUBLISHER.legalForm}</dd>
         <dt>{isEn ? "Share capital" : "Capital social"}</dt>
-        <dd>{PUBLISHER.capital}</dd>
+        <dd>{PUBLISHER.capital || pendingRegistration}</dd>
         <dt>{isEn ? "Registered office" : "Siège social"}</dt>
-        <dd>{PUBLISHER.address}</dd>
+        <dd>{PUBLISHER.address || (isEn ? "France — pending registration" : "France — immatriculation en cours")}</dd>
         <dt>RCS</dt>
-        <dd>{PUBLISHER.rcs}</dd>
+        <dd>{PUBLISHER.rcs || pendingRegistration}</dd>
         <dt>{isEn ? "VAT" : "TVA intracommunautaire"}</dt>
-        <dd>{PUBLISHER.vat}</dd>
+        <dd>{PUBLISHER.vat || pendingRegistration}</dd>
         <dt>{isEn ? "Publication director" : "Directeur de la publication"}</dt>
         <dd>{PUBLISHER.representative}</dd>
         <dt>{isEn ? "Contact" : "Contact"}</dt>
@@ -150,13 +154,13 @@ function MentionsContent({ isEn }: { isEn: boolean }) {
       <h2>{isEn ? "6. Related policies" : "6. Politiques associées"}</h2>
       <ul>
         <li>
-          <a href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</a>
+          <Link href={localizeAppHref("/legal/privacy", localePrefix)}>{isEn ? "Privacy policy" : "Politique de confidentialité"}</Link>
         </li>
         <li>
-          <a href="/legal/terms">{isEn ? "Terms of service" : "Conditions générales d'utilisation"}</a>
+          <Link href={localizeAppHref("/legal/terms", localePrefix)}>{isEn ? "Terms of service" : "Conditions générales d'utilisation"}</Link>
         </li>
         <li>
-          <a href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</a>
+          <Link href={localizeAppHref("/legal/cookies", localePrefix)}>{isEn ? "Cookie policy" : "Politique cookies"}</Link>
         </li>
       </ul>
 

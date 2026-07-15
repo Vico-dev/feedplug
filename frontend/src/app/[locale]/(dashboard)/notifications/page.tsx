@@ -1,6 +1,6 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import Link from "next/link";
 import {
@@ -31,6 +31,7 @@ import {
   PageLayout,
   StatusBadge,
 } from "@/components/layout";
+import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
 type FilterKey = "all" | "unread" | "error" | "ab_test" | "performance";
 
@@ -107,10 +108,12 @@ function formatTimestamp(timestamp: Date) {
 }
 
 export default function NotificationsPage() {
+  const locale = useLocale();
   const t = useTranslations("dashboard");
   const { notifications, unreadCount, markAsRead, markAllAsRead, deleteNotification, clearAll } = useNotifications();
   const [filter, setFilter] = useState<FilterKey>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const localePrefix = getLocalePrefixForLocale(locale);
 
   const filteredNotifications = notifications.filter((notification) => {
     const matchesFilter =
@@ -345,7 +348,7 @@ export default function NotificationsPage() {
                             </PageButtonSecondary>
                           )}
                           {notification.actionLabel && notification.actionUrl && (
-                            <Link href={notification.actionUrl} prefetch={false}>
+                            <Link href={localizeAppHref(notification.actionUrl, localePrefix)} prefetch={false}>
                               <span
                                 style={{
                                   display: "inline-flex",

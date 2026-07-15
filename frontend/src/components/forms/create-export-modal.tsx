@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useLocale } from "next-intl";
 import { X, Search, Facebook, ShoppingCart, Zap, Globe, TrendingUp, Check, Sparkles, Camera, MapPin, type LucideIcon } from "lucide-react";
+import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
 /** Canaux pour lesquels l'export fichier est déjà disponible (page Flux). */
 const EXPORT_READY_IDS = ['gmc', 'lia', 'meta', 'amazon', 'cdiscount', 'rakuten', 'chatgpt', 'bing', 'pinterest', 'tiktok', 'snapchat', 'yandex', 'baidu', 'perplexity', 'gemini'];
@@ -208,9 +210,11 @@ interface CreateExportModalProps {
 
 export function CreateExportModal({ isOpen, onClose }: CreateExportModalProps) {
   const router = useRouter();
+  const locale = useLocale();
   const [selectedPlatform, setSelectedPlatform] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const isExportReady = selectedPlatform ? EXPORT_READY_IDS.includes(selectedPlatform) : false;
+  const localePrefix = getLocalePrefixForLocale(locale);
 
   const filteredCategories = EXPORT_CATEGORIES.map(cat => ({
     ...cat,
@@ -553,7 +557,7 @@ export function CreateExportModal({ isOpen, onClose }: CreateExportModalProps) {
               onClick={() => {
                 if (selectedPlatform && isExportReady) {
                   onClose();
-                  router.push('/flux');
+                  router.push(localizeAppHref('/flux', localePrefix));
                 }
               }}
             >

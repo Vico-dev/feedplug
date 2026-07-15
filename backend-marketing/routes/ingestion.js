@@ -94,7 +94,7 @@ function registerIngestionRoutes(app, {
   storage,
   syncDestinationActivationsForPlatformOverride,
   syncLegacyChannelOverrideForPlatform,
-  upload,
+  uploadSingleCsv,
   upsertEnrichmentStatsSafe,
   verifyEnrichmentSourceAccess,
   verifyFeedAccess,
@@ -3842,7 +3842,7 @@ function registerIngestionRoutes(app, {
     }
   });
 
-  app.post('/api/v1/ingestion/upload-csv', upload.single('file'), async (req, res) => {
+  app.post('/api/v1/ingestion/upload-csv', uploadSingleCsv, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       if (!req.file) {

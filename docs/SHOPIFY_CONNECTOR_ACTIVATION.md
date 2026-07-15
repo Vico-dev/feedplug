@@ -91,11 +91,15 @@ shopify app deploy --config connector
 ## Étape 6 — ⚠️ Piège redirect_uri (finding #4 de la revue)
 
 Le code construit la `redirect_uri` du connecteur depuis `SHOPIFY_CONNECTOR_CALLBACK_URL`
-(défaut → `SHOPIFY_CALLBACK_URL` → `api.feedplug.com`). Shopify **rejette** l'OAuth si
+(défaut → `SHOPIFY_CALLBACK_URL` → `API_PUBLIC_URL` → origin backend courant). Shopify **rejette** l'OAuth si
 cette URL n'est pas dans les *Allowed redirection URLs* de l'app B.
 
 ➡️ Garde l'**URL Cloud Run** identique partout : Partners (étape 1), `SHOPIFY_CONNECTOR_CALLBACK_URL`
 (étape 4), et le toml. Ne mélange pas `api.feedplug.com` et `*.run.app`.
+
+Le fallback runtime est plus robuste qu'avant, mais il ne remplace pas une
+config explicite en production : si Shopify Partners autorise `*.run.app`, il
+faut garder cette même URL dans les variables d'env et dans le toml.
 
 ---
 

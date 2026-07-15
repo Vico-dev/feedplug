@@ -302,6 +302,8 @@ function getTransporter() {
       port: parseInt(process.env.SMTP_PORT || '587', 10),
       secure: process.env.SMTP_SECURE === 'true',
       auth: { user: smtpUser, pass: smtpPass },
+      disableFileAccess: true,
+      disableUrlAccess: true,
     });
   } else {
     transporter = {

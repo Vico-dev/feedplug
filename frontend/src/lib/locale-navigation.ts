@@ -27,3 +27,10 @@ export function buildLocalizedPath(path: string, localePrefix = ""): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   return localePrefix ? `${localePrefix}${normalizedPath}` : normalizedPath;
 }
+
+export function localizeAppHref(href: string, localePrefix = ""): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("//") || href.startsWith("#")) {
+    return href;
+  }
+  return buildLocalizedPath(href, localePrefix);
+}
