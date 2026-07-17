@@ -191,8 +191,8 @@ async function getRecommendations(prisma, accountId, userId, { country, limit = 
              min(fi.price) AS lowestprice,
              (array_agg(fi.currency ORDER BY fi.price ASC NULLS LAST) FILTER (WHERE fi.currency IS NOT NULL))[1] AS currency,
              count(DISTINCT COALESCE(fi.customfields->>'merchant_id', f.sourceid)) AS merchant_count,
-             max((NULLIF(fi.customfields->>'rrp_price',''))::numeric)  AS rrp_price,
-             max((NULLIF(fi.customfields->>'base_price',''))::numeric) AS base_price
+             max(feedplug_safe_numeric(fi.customfields->>'rrp_price'))  AS rrp_price,
+             max(feedplug_safe_numeric(fi.customfields->>'base_price')) AS base_price
       FROM "FeedItem" fi
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
