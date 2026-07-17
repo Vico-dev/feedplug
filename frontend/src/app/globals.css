@@ -232,10 +232,14 @@
   box-shadow: 0 0 0 3px var(--accent-bg);
 }
 
+@media (max-width: 1024px) {
+  .rg6 { grid-template-columns: repeat(3, 1fr) !important; }
+}
 @media (max-width: 768px) {
   .rg2 { grid-template-columns: 1fr !important; }
   .rg3 { grid-template-columns: 1fr !important; }
   .rg4 { grid-template-columns: 1fr 1fr !important; }
+  .rg6 { grid-template-columns: 1fr 1fr !important; }
   .rpad { padding: 60px 24px !important; }
   .rh { padding: 100px 24px 72px !important; }
   .rtxt { font-size: clamp(32px, 8vw, 56px) !important; }

@@ -91,6 +91,15 @@ export function searchProducts(params: {
   return apiGet<SearchResponse>(`/products/search?${qs.toString()}`);
 }
 
+export interface CategoryChild {
+  id: string;
+  slug: string;
+  labelfr: string;
+  labelen: string | null;
+  icon: string | null;
+  productcount: number;
+}
+
 export interface CategoryPageResponse {
   category: { id: string; slug: string; labelfr: string; labelen: string | null; icon: string | null };
   items: SearchItem[];
@@ -98,6 +107,10 @@ export interface CategoryPageResponse {
   limit: number;
   offset: number;
   country: string;
+  // Home d'univers — absents des réponses d'un backend antérieur : toujours
+  // lire avec des défauts ([] / 0) côté pages.
+  children?: CategoryChild[];
+  merchants?: number;
 }
 
 // Page rayon (catégorie) : produits d'une catégorie de la taxonomie. Public (sans auth).
@@ -138,6 +151,7 @@ export function getPublicDeals(params: {
   country?: string;
   limit?: number;
   offset?: number;
+  category?: string;
 } = {}): Promise<DealsResponse | null> {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {

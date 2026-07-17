@@ -211,7 +211,35 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
       const { items, total } = await getCategoryProducts(prisma, COMPARATOR_ACCOUNT_ID, {
         country, categoryId: slug, limit, offset, minMerchants: MIN_MERCHANTS,
       });
-      res.json({ category: cat[0], items, total, limit, offset, country });
+      // Home d'univers : sous-rayons (taxonomie 2 niveaux, parentid) avec
+      // compteur de produits classés (ProductGroup.subcategory, migration 073).
+      // Tant que la reclassification n'a pas tourné, productcount = 0 et le
+      // front masque les tuiles — additif, aucune rupture mobile.
+      const children = await prisma.$queryRawUnsafe(
+        `SELECT c.id, c.slug, c.labelfr, c.labelen, c.icon,
+                (SELECT COUNT(*)::int FROM "ProductGroup" pg
+                  WHERE pg.accountid = $2::text AND pg.subcategory = c.id) AS productcount
+         FROM "ComparatorCategory" c
+         WHERE c.parentid = $1::text AND c.active = true
+         ORDER BY c.position ASC`,
+        slug, COMPARATOR_ACCOUNT_ID,
+      );
+      // Nombre de marchands distincts du rayon (hero « X produits chez Y marchands »).
+      const merchantRows = await prisma.$queryRawUnsafe(
+        `SELECT COUNT(DISTINCT COALESCE(fi.customfields->>'merchant_id', f.sourceid))::int AS merchants
+         FROM "FeedItem" fi
+         JOIN "Feed" f        ON f.id = fi.feedid
+         JOIN "FeedSource" fs ON fs.id = f.sourceid
+         JOIN "ProductGroup" pg ON pg.id = fi.groupid
+         WHERE pg.accountid = $1::text AND pg.category = $2::text
+           AND fs.approvalstatus = 'approved'
+           AND COALESCE(fs.countrycode, '') = $3::text`,
+        COMPARATOR_ACCOUNT_ID, slug, country,
+      );
+      res.json({
+        category: cat[0], items, total, limit, offset, country,
+        children, merchants: merchantRows[0]?.merchants ?? 0,
+      });
     } catch (e) {
       console.error('Comparator category error:', e.message);
       res.status(500).json({ message: 'Erreur' });
@@ -225,8 +253,13 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
     try {
       const country = parseCountry(req.query.country);
       const { limit, offset } = parsePaging(req.query);
-      const { items, total } = await getPublicDeals(prisma, COMPARATOR_ACCOUNT_ID, { country, limit, offset });
-      res.json({ items, total, limit, offset, country });
+      // Filtre univers optionnel (pages rayon « home d'univers ») — même
+      // assainissement que les slugs de /category/:slug.
+      const category = req.query.category
+        ? String(req.query.category).toLowerCase().slice(0, 64)
+        : null;
+      const { items, total } = await getPublicDeals(prisma, COMPARATOR_ACCOUNT_ID, { country, limit, offset, category });
+      res.json({ items, total, limit, offset, country, category });
     } catch (e) {
       console.error('comparator deals error:', e);
       res.status(500).json({ message: 'Erreur bons plans' });

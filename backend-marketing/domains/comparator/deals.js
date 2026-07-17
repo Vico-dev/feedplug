@@ -52,8 +52,11 @@ function mapDealRow(r) {
  * Construit le feed public des plus fortes baisses du catalogue comparateur.
  * Retourne { items, total }. NON filtré par intérêts utilisateur.
  * @param {string} country pays ISO-2 (déjà normalisé en amont)
+ * @param {string|null} [category] univers (ProductGroup.category) — les pages
+ *   rayon « home d'univers » n'affichent que les baisses de LEUR rayon.
+ *   null/undefined = tout le catalogue (page /deals globale, inchangée).
  */
-async function getPublicDeals(prisma, accountId, { country, limit, offset }) {
+async function getPublicDeals(prisma, accountId, { country, limit, offset, category = null }) {
   const rows = await prisma.$queryRawUnsafe(`
     WITH lowest AS (
       SELECT fi.groupid,
@@ -95,13 +98,14 @@ async function getPublicDeals(prisma, accountId, { country, limit, offset }) {
       JOIN lowest l ON l.groupid = pg.id
       LEFT JOIN past p ON p.groupid = pg.id
       WHERE pg.accountid = $1::text
+        AND ($5::text IS NULL OR pg.category = $5::text)
     )
     SELECT s.*, count(*) OVER()::int AS total
     FROM scored s
     WHERE s.drop_score < 0
     ORDER BY s.drop_score ASC, s.updatedat DESC
     LIMIT $3::int OFFSET $4::int
-  `, accountId, country, limit, offset);
+  `, accountId, country, limit, offset, category || null);
 
   const total = rows[0]?.total ?? 0;
   const items = rows.map(mapDealRow);

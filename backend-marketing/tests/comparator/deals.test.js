@@ -71,13 +71,27 @@ test('getPublicDeals passe accountId/country/limit/offset et expose total + item
   assert.equal(items[0].id, 'a');
   assert.equal(items[0].dropScore, -33.3);
   assert.equal(items[1].dropScore, -10);
-  // params dans l'ordre attendu : accountId, country, limit, offset
-  assert.deepEqual(captured.params, ['comparator', 'FR', 24, 0]);
+  // params dans l'ordre attendu : accountId, country, limit, offset, category (null = global)
+  assert.deepEqual(captured.params, ['comparator', 'FR', 24, 0, null]);
   // pas de join d'intérêts utilisateur (acquisition publique)
   assert.ok(!/ComparatorInterest/.test(captured.sql));
   // gating AWIN conservé + scope au compte comparateur
   assert.ok(/comparatoroptin = true/.test(captured.sql));
   assert.ok(/pg\.accountid = \$1::text/.test(captured.sql));
+});
+
+test('getPublicDeals : le filtre catégorie (pages rayon) est passé en 5e param et gardé null-safe', async () => {
+  let captured = null;
+  const prisma = { $queryRawUnsafe: async (sql, ...params) => { captured = { sql, params }; return []; } };
+
+  await getPublicDeals(prisma, 'comparator', { country: 'FR', limit: 6, offset: 0, category: 'mode' });
+  assert.deepEqual(captured.params, ['comparator', 'FR', 6, 0, 'mode']);
+  // filtre null-safe : sans catégorie, la clause doit laisser passer tout le catalogue
+  assert.ok(/\$5::text IS NULL OR pg\.category = \$5::text/.test(captured.sql));
+
+  // chaîne vide ou absente -> null (page /deals globale inchangée)
+  await getPublicDeals(prisma, 'comparator', { country: 'FR', limit: 6, offset: 0, category: '' });
+  assert.equal(captured.params[4], null);
 });
 
 test('getPublicDeals : catalogue vide -> total 0, items []', async () => {

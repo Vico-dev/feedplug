@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import type { CSSProperties } from "react";
-import { getCategory, formatPrice, type SearchItem } from "@/lib/comparator-api";
+import { getCategory, getPublicDeals, formatPrice, type SearchItem, type DealItem, type CategoryChild } from "@/lib/comparator-api";
 import WatchButton from "@/components/comparateur/watch-button";
 import { seo } from "@/lib/seo";
 
@@ -29,7 +29,39 @@ function merchantLabel(count: number): string {
   return count <= 1 ? "1 marchand" : `${count} marchands`;
 }
 
+// La page rayon est une « home d'univers » : bons plans du rayon + tuiles
+// sous-rayons + grille. Chaque section s'active quand ses données existent
+// (≥ MIN_DEALS vraies baisses ; sous-rayons classés) — pas de section vide.
+const MIN_DEALS = 3;
+const DEALS_LIMIT = 6;
+
 const clamp2: CSSProperties = { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" };
+const sectionTitleStyle: CSSProperties = {
+  fontFamily: "var(--font-display)",
+  fontSize: "clamp(20px, 2.4vw, 26px)",
+  fontWeight: 700,
+  letterSpacing: "-0.025em",
+  color: "var(--ink)",
+  margin: 0,
+};
+const serifItalic: CSSProperties = {
+  fontFamily: "var(--font-serif)",
+  fontStyle: "italic",
+  fontWeight: 400,
+  color: "var(--ink-2)",
+  letterSpacing: "-0.02em",
+};
+const dropPill: CSSProperties = {
+  position: "absolute",
+  left: "12px",
+  top: "12px",
+  padding: "4px 10px",
+  borderRadius: "var(--r-pill)",
+  background: "var(--success-bg)",
+  color: "var(--success)",
+  fontSize: "12px",
+  fontWeight: 600,
+};
 const pageLinkStyle: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
@@ -96,15 +128,75 @@ function ProductCard({ item, country }: { item: SearchItem; country: string }) {
   );
 }
 
+/** Meilleure (plus négative) des deux baisses disponibles, sinon null. */
+function bestDrop(it: DealItem): number | null {
+  const vals = [it.pctVs30d, it.rrpDropPct].filter(
+    (v): v is number => typeof v === "number" && v < 0,
+  );
+  if (vals.length === 0) return null;
+  return Math.min(...vals);
+}
+
+function RayonDealCard({ item, country }: { item: DealItem; country: string }) {
+  const drop = bestDrop(item);
+  return (
+    <Link href={`/comparateur/produit/${item.id}?country=${country}`} className="card-hover" style={{ display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--surface)", borderRadius: "var(--r-xl)", boxShadow: "var(--sh-sm)", textDecoration: "none", color: "inherit" }}>
+      <div style={{ position: "relative", height: "132px", display: "flex", alignItems: "center", justifyContent: "center", background: "var(--paper-2)" }}>
+        {item.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={item.imageUrl} alt={item.title} loading="lazy" style={{ height: "100%", width: "100%", objectFit: "contain", padding: "12px" }} />
+        ) : (
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", color: "var(--ink-4)" }}>sans visuel</span>
+        )}
+        {drop != null && <span style={dropPill}>{drop}%</span>}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", flex: 1, padding: "12px 14px 14px" }}>
+        <p style={{ ...clamp2, margin: 0, fontFamily: "var(--font-sans)", fontSize: "14px", fontWeight: 500, lineHeight: 1.35, color: "var(--ink)" }}>{item.title}</p>
+        <p style={{ margin: "auto 0 0", paddingTop: "10px", fontFamily: "var(--font-display)", fontSize: "19px", fontWeight: 700, letterSpacing: "-0.02em", color: "var(--ink)" }}>{formatPrice(item.lowestPrice, item.currency)}</p>
+      </div>
+    </Link>
+  );
+}
+
+function SousRayonTile({ child }: { child: CategoryChild }) {
+  // URL provisoire /rayon/{feuille} (id == slug, résolue par la route actuelle).
+  // La migration vers /{univers}/{sous-rayon} (spec SEO §1.1) se fera avec des
+  // 301 au moment du chantier taxonomie.
+  return (
+    <Link href={`/rayon/${child.slug}`} className="card-hover" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "16px 18px", background: "var(--surface)", border: "1px solid var(--line)", borderRadius: "var(--r-xl)", boxShadow: "var(--sh-xs)", textDecoration: "none", color: "inherit" }}>
+      <span style={{ fontFamily: "var(--font-sans)", fontSize: "15px", fontWeight: 600, color: "var(--ink)" }}>{child.labelfr}</span>
+      <span style={{ fontFamily: "var(--font-mono)", fontSize: "12px", color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+        {child.productcount} produit{child.productcount > 1 ? "s" : ""}
+      </span>
+    </Link>
+  );
+}
+
 export default async function RayonPage({ params, searchParams }: { params: Params; searchParams: Search }) {
   const { slug } = await params;
   const sp = await searchParams;
   const country = normCountry(sp.country);
   const offset = normOffset(sp.offset);
-  const data = await getCategory(slug, country, { limit: PAGE_SIZE, offset });
+  // Deals du rayon en parallèle du rayon lui-même ; un échec des deals ne doit
+  // jamais faire tomber la page (section simplement absente).
+  const [data, dealsData] = await Promise.all([
+    getCategory(slug, country, { limit: PAGE_SIZE, offset }),
+    getPublicDeals({ country, category: slug, limit: DEALS_LIMIT }).catch(() => null),
+  ]);
   if (!data) notFound();
 
   const { category, items, total } = data;
+  const merchants = data.merchants ?? 0;
+  // Tuiles : uniquement les sous-rayons qui ont des produits classés (le
+  // compteur vaut 0 tant que la reclassification n'a pas tourné → section masquée).
+  const children = (data.children ?? []).filter((c) => c.productcount > 0);
+  // Bandeau bons plans : seulement de VRAIES baisses, et assez pour une rangée.
+  // Sur les rayons récents l'historique de prix n'a que quelques jours : la
+  // section s'activera toute seule quand les données existeront.
+  const deals = (dealsData?.items ?? []).filter((d) => bestDrop(d) != null).slice(0, DEALS_LIMIT);
+  const showDeals = deals.length >= MIN_DEALS;
+  // N'afficher les bons plans qu'en page 1 : les pages 2+ restent des listings.
+  const isFirstPage = offset === 0;
 
   // Pagination crawlable : liens <a> classiques (?offset=) rendus côté serveur
   // pour que les robots atteignent les pages 2+ sans JavaScript.
@@ -144,11 +236,46 @@ export default async function RayonPage({ params, searchParams }: { params: Para
       </h1>
       <p style={{ margin: "12px 0 0", fontSize: "15px", color: "var(--ink-3)" }}>
         <span style={{ fontWeight: 600, color: "var(--ink)" }}>{total}</span> produit{total > 1 ? "s" : ""} comparé{total > 1 ? "s" : ""}
+        {merchants > 1 && (
+          <> chez <span style={{ fontWeight: 600, color: "var(--ink)" }}>{merchants}</span> marchands</>
+        )}
       </p>
+
+      {isFirstPage && showDeals && (
+        <section aria-label={`Bons plans ${category.labelfr}`} style={{ marginTop: "36px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: "10px" }}>
+            <h2 style={sectionTitleStyle}>
+              Les vraies <em style={serifItalic}>baisses</em> du rayon
+            </h2>
+            <Link href="/deals" style={{ fontSize: "14px", fontWeight: 600, color: "var(--accent)", textDecoration: "none" }}>
+              Tous les bons plans <span aria-hidden="true">&rarr;</span>
+            </Link>
+          </div>
+          <div className="rg6" style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: "12px", marginTop: "16px" }}>
+            {deals.map((d) => <RayonDealCard key={d.id} item={d} country={country} />)}
+          </div>
+        </section>
+      )}
+
+      {isFirstPage && children.length > 0 && (
+        <section aria-label={`Sous-rayons ${category.labelfr}`} style={{ marginTop: "36px" }}>
+          <h2 style={sectionTitleStyle}>
+            Explorer par <em style={serifItalic}>sous-rayon</em>
+          </h2>
+          <div className="rg4" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "12px", marginTop: "16px" }}>
+            {children.map((c) => <SousRayonTile key={c.id} child={c} />)}
+          </div>
+        </section>
+      )}
 
       {items.length > 0 ? (
         <>
-          <div className="rg4" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "16px", marginTop: "28px" }}>
+          {isFirstPage && (showDeals || children.length > 0) && (
+            <h2 style={{ ...sectionTitleStyle, marginTop: "44px" }}>
+              Tous les <em style={serifItalic}>produits</em>
+            </h2>
+          )}
+          <div className="rg4" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "16px", marginTop: isFirstPage && (showDeals || children.length > 0) ? "16px" : "28px" }}>
             {items.map((it) => <ProductCard key={it.id} item={it} country={country} />)}
           </div>
           {pageCount > 1 && (
