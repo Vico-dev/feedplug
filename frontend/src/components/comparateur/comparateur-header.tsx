@@ -29,6 +29,19 @@ export default function ComparateurHeader() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const megaRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Fermeture au survol avec délai de grâce : sortir d'un pixel du panneau (ou
+  // traverser l'interstice trigger→panneau) ne doit pas tout refermer.
+  const cancelClose = () => {
+    if (closeTimer.current) { clearTimeout(closeTimer.current); closeTimer.current = null; }
+  };
+  const scheduleClose = () => {
+    cancelClose();
+    closeTimer.current = setTimeout(() => setMegaOpen(false), 160);
+  };
+  useEffect(() => cancelClose, []);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 40);
@@ -39,10 +52,22 @@ export default function ComparateurHeader() {
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
-      if (megaRef.current && !megaRef.current.contains(e.target as Node)) setMegaOpen(false);
+      const t = e.target as Node;
+      // Le panneau N'EST PAS dans megaRef (c'est un sibling) : sans ce second
+      // test, un mousedown sur une catégorie démonte le panneau avant la fin du
+      // clic et la navigation est avalée.
+      if (megaRef.current?.contains(t) || panelRef.current?.contains(t)) return;
+      setMegaOpen(false);
+    }
+    function onEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") setMegaOpen(false);
     }
     document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      document.removeEventListener("keydown", onEscape);
+    };
   }, []);
 
   useEffect(() => {
@@ -97,7 +122,8 @@ export default function ComparateurHeader() {
             className="cmp-rayon-trigger"
             aria-expanded={megaOpen}
             onClick={() => setMegaOpen((v) => !v)}
-            onMouseEnter={() => setMegaOpen(true)}
+            onMouseEnter={() => { cancelClose(); setMegaOpen(true); }}
+            onMouseLeave={scheduleClose}
           >
             <Menu size={16} /> Rayons
             <ChevronDown size={15} style={{ transform: megaOpen ? "rotate(180deg)" : "none", transition: "transform var(--d-fast)" }} />
@@ -140,7 +166,7 @@ export default function ComparateurHeader() {
 
       {/* Mega-menu panel (desktop) */}
       {megaOpen && (
-        <div className="cmp-mega" onMouseLeave={() => setMegaOpen(false)}>
+        <div className="cmp-mega" ref={panelRef} onMouseEnter={cancelClose} onMouseLeave={scheduleClose}>
           <div className="cmp-mega-panel">
             <Link href="/deals" onClick={() => setMegaOpen(false)} className="cmp-mega-item" style={{ background: "var(--accent-bg)", marginBottom: "12px" }}>
               <Flame size={20} style={{ color: "var(--accent-2)" }} />
