@@ -10,15 +10,18 @@ function strip(s) {
 // Ordre = priorité (premier match gagne). Catégories = ids de ComparatorCategory.
 const KEYWORDS = [
   ['jeux-video', /\b(nintendo|switch|playstation|ps5|ps4|xbox|console|manette|gamepad|jeu video|jeux video|steam deck)\b/],
-  ['informatique', /\b(ordinateurs?|laptops?|pc portable|macbook|claviers?|souris|ecrans?|moniteurs?|ssd|disques? durs?|webcams?|imprimantes?|routeurs?|cle usb|computing|acer|asus|lenovo|nvidia|processeurs?)\b/],
+  // « souris » : homonyme piégeux (peluche souris, manche chauve-souris) →
+  // exclu après « chauve- » et exigé nu (le contexte informatique réel est
+  // couvert par les autres mots-clés du titre : sans fil, gamer, usb…).
+  ['informatique', /\b(ordinateurs?|laptops?|pc portable|macbook|claviers?|(?<!chauve-)souris (sans fil|gamer|optique|ergonomique|verticale|filaire|bluetooth|usb)|ecrans?|moniteurs?|ssd|disques? durs?|webcams?|imprimantes?|routeurs?|cle usb|computing|acer|asus|lenovo|nvidia|processeurs?)\b/],
   ['telephonie', /\b(smartphone|telephone|iphone|galaxy|coque|ecouteurs|airpods|tablette|ipad|chargeur)\b/],
   ['tv-son', /\b(televiseur|television|barre de son|enceinte|casque audio|home cinema|videoprojecteur|hifi|soundbar)\b/],
   ['electromenager', /\b(refrigerateur|frigo|lave-linge|lave linge|lave-vaisselle|micro-ondes|four|aspirateur|cafetiere|seche-linge|robot cuiseur)\b/],
   ['beaute-parfums', /\b(parfum|eau de parfum|eau de toilette|cosmetique|maquillage|soin visage|shampoing|creme)\b/],
-  ['mode', /\b(chaussure|basket|sneaker|t-shirt|tee-shirt|robe|pantalon|jean|veste|manteau|sac a main|maroquinerie|sac|montre|bijou|collier|bracelet|bague|lunettes)\b/],
+  ['mode', /\b(chaussure|basket|sneaker|t-shirt|tee-shirt|robe|pantalon|jean|veste|manteau|blouses?|jupes?|chemisiers?|sac a main|maroquinerie|sac|montre|bijou|collier|bracelet|bague|lunettes)\b/],
   ['maison-deco', /\b(canape|meuble|table|chaise|lampe|rideau|tapis|matelas|coussin|deco|jardin|outillage|perceuse|bricolage)\b/],
   ['sport', /\b(velo|fitness|musculation|halter|yoga|running|tennis|football|randonnee|camping|trottinette)\b/],
-  ['jouets', /\b(jouet|lego|playmobil|poupee|peluche|puzzle)\b/],
+  ['jouets', /\b(jouets?|lego|playmobil|poupees?|peluches?|puzzles?)\b/],
 ];
 
 /** Catégorie AWIN brute → catégorie maison (mot-clé sur la chaîne AWIN). */
