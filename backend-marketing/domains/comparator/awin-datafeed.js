@@ -245,6 +245,85 @@ function planAwinSync(feeds, existing, opts = {}) {
   return { toCreate, toUpdate, skipped };
 }
 
+/* ------------------------------------------------------------------ *
+ * Mapping par en-têtes RÉELS du flux (incident du 17-18/07/2026).
+ *
+ * Chaque flux AWIN sert un SOUS-ENSEMBLE de colonnes qui lui est propre
+ * (config par flux côté AWIN) : un mapping par défaut unique ne peut pas
+ * convenir à tous. Quand le mapping ne correspond à aucune colonne, la
+ * chaîne d'ingestion se replie sur la première colonne (data_feed_id,
+ * constante par flux) → tout le flux s'écrase dans UN item, que la purge
+ * des délistés supprime ensuite. Le mapping doit donc être construit
+ * depuis les colonnes effectivement servies, téléchargées au moment de
+ * la création de la source.
+ * ------------------------------------------------------------------ */
+
+// Par clé cible : colonnes candidates par ordre de préférence, couvrant les
+// deux dialectes AWIN (productdata « awin » : product_name/search_price/ean ;
+// « google » : title/price/gtin).
+// ⚠️ PAS sale_price comme rrp : c'est un prix promo, pas une référence — le
+// prendre comme prix barré fausserait le signal de baisse des bons plans.
+const MAPPING_CANDIDATES = {
+  title:         ['product_name', 'title'],
+  price:         ['search_price', 'price', 'price_num'],
+  url:           ['aw_deep_link', 'link'],
+  imageUrl:      ['merchant_image_url', 'image_link', 'aw_image_url'],
+  brand:         ['brand_name', 'brand'],
+  sku:           ['merchant_product_id', 'id'],
+  gtin:          ['ean', 'gtin', 'product_GTIN', 'upc'],
+  mpn:           ['mpn', 'model_number'],
+  currency:      ['currency'],
+  inventory:     ['in_stock', 'availability', 'stock_quantity'],
+  rrp_price:     ['rrp_price', 'product_price_old', 'store_price'],
+  base_price:    ['base_price'],
+  merchant_id:   ['merchant_id', 'advertiser_id'],
+  merchant_name: ['merchant_name', 'advertiser_name'],
+};
+
+/** Délimiteur le plus plausible d'une ligne d'en-tête. PUR. */
+function detectDelimiter(headerLine) {
+  const line = String(headerLine || '');
+  let best = ',', max = 0;
+  for (const d of [',', ';', '\t', '|']) {
+    const n = line.split(d).length;
+    if (n > max) { max = n; best = d; }
+  }
+  return best;
+}
+
+/**
+ * Construit le mapping cible→colonne depuis les en-têtes réels du flux. PUR.
+ * Ne retient que les clés dont une colonne candidate existe : pas de mapping
+ * « aveugle » vers une colonne absente (c'est précisément le bug d'origine).
+ */
+function buildMappingFromHeaders(headers) {
+  const set = new Set((headers || []).map((h) => String(h).trim()));
+  const mapping = {};
+  for (const [target, candidates] of Object.entries(MAPPING_CANDIDATES)) {
+    const hit = candidates.find((c) => set.has(c));
+    if (hit) mapping[target] = hit;
+  }
+  return mapping;
+}
+
+/**
+ * Télécharge la 1re ligne d'un flux (gzip ou non) et retourne ses en-têtes.
+ * Réseau. `fetchImpl` injectable pour les tests.
+ */
+async function fetchFeedHeaders({ csvUrl, fetchImpl } = {}) {
+  if (!csvUrl) throw new Error('csvUrl requis');
+  const doFetch = fetchImpl || fetch;
+  const res = await doFetch(csvUrl, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`Flux AWIN injoignable (HTTP ${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = (buf[0] === 0x1f && buf[1] === 0x8b)
+    ? require('zlib').gunzipSync(buf).toString('utf8')
+    : buf.toString('utf8');
+  const firstLine = text.split(/\r?\n/)[0].replace(/^﻿/, '');
+  const delim = detectDelimiter(firstLine);
+  return firstLine.split(delim).map((h) => h.trim().replace(/^"|"$/g, ''));
+}
+
 module.exports = {
   DATAFEED_BASE,
   buildListUrl,
@@ -256,4 +335,8 @@ module.exports = {
   fetchDatafeedList,
   resolveCountryCode,
   planAwinSync,
+  MAPPING_CANDIDATES,
+  detectDelimiter,
+  buildMappingFromHeaders,
+  fetchFeedHeaders,
 };
