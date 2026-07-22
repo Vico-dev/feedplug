@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+// Logs d'ingestion coupés : émis depuis des contextes async (streaming), ils
+// déclenchent un bug d'entrelacement du canal de report du test-runner Node
+// (« Unable to deserialize cloned data ») quand les fichiers tournent en parallèle.
+console.log = () => {};
+
 // B-STOP2 — plafond d'ingestion synchrone (MAX_INGEST_PRODUCTS).
 // On fixe le plafond à 3 AVANT de require() le module : la constante est lue
 // au runtime (Number(process.env.MAX_INGEST_PRODUCTS || 5000)) dans le handler,

@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+// Logs d'ingestion coupés : émis depuis des contextes async (streaming), ils
+// déclenchent un bug d'entrelacement du canal de report du test-runner Node
+// (« Unable to deserialize cloned data ») quand les fichiers tournent en parallèle.
+console.log = () => {};
+
 // Sprint 2 (B-PROPER) — idempotence du worker de jobs.
 // Le worker dispatche vers des handlers idempotents. Pour l'ingestion, la
 // garantie d'idempotence repose sur l'upsert par (feedid, originid) : ré-exécuter
@@ -20,12 +25,16 @@ function createInMemoryPrisma() {
   const stats = { inserts: 0, updates: 0 };
   return {
     items, stats,
-    async $queryRawUnsafe(sql, p1) {
+    async $queryRawUnsafe(sql, p1, p2) {
       const s = String(sql).trim();
-      if (/SELECT \* FROM "FeedItem" WHERE feedid = \$1::text$/.test(s)) {
-        // Préchargement : renvoie toutes les lignes du feed.
+      if (/FROM "FeedItem" WHERE feedid = \$1::text AND originid = ANY\(\$2::text\[\]\)/.test(s)) {
+        // Préchargement batché borné à la tranche (fix OOM 18/07/2026) :
+        // renvoie les lignes du feed dont l'originid est demandé.
+        const wanted = new Set((p2 || []).map(String));
         const out = [];
-        for (const [k, row] of items) if (row.feedid === p1) out.push(row);
+        for (const [, row] of items) {
+          if (row.feedid === p1 && wanted.has(String(row.originid))) out.push(row);
+        }
         return out;
       }
       if (/originid = \$2::text LIMIT 1/.test(s)) {

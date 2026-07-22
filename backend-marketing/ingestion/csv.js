@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { analyzeProduct, enrichProduct } = require('../enrichment/auto-enrichment');
 const { DEFAULT_FETCH_TIMEOUT_MS } = require('../lib/resilience');
 const { safeFetch } = require('../lib/safe-url');
+const { preloadExistingByOriginId } = require('../lib/ingest-batch');
 
 // Plafonds de sécurité pour le pull de flux distant : borne la taille téléchargée
 // et la sortie de décompression pour empêcher un OOM (bombe gzip : quelques Ko
@@ -45,6 +46,24 @@ const {
 // lignes. 500 lignes × 21 colonnes = 10 500 paramètres, loin de la limite
 // protocole PostgreSQL (65 535). Réduit ~4 requêtes/produit à ~4 requêtes/lot.
 const INGEST_WRITE_BATCH = Math.max(1, Number(process.env.INGEST_WRITE_BATCH || 500));
+
+// Traitement par TRANCHES (fix segfault flux 70k+, incident 18/07/2026) : le CSV
+// n'est plus parsé intégralement en mémoire (records[]) — il est streamé et les
+// lignes sont traitées par paquets de INGEST_ROW_CHUNK. Les lignes existantes ne
+// sont plus préchargées en un `SELECT *` du feed entier : lookup batché
+// (originid = ANY) borné à la tranche. Le pic mémoire devient ~O(texte brut,
+// plafonné 300 Mo) + O(tranche), au lieu de O(catalogue entier).
+function readRowChunkSize() {
+	return Math.max(1, Number(process.env.INGEST_ROW_CHUNK || 2000));
+}
+
+// Colonnes préchargées par tranche : celles dont le pipeline a réellement besoin
+// (comparaison contenthash/customfields + snapshot de révision du chemin
+// « customFields seuls »). Pas de SELECT * : descriptions comprises, la tranche
+// reste bornée.
+const EXISTING_PRELOAD_COLUMNS = 'id, originid, contenthash, customfields, title, ' +
+	'descriptionhtml, descriptiontext, imageurl, brand, sku, price, currency, ' +
+	'inventory, url, gtin, mpn, condition';
 
 // Colonnes (et casts) du INSERT batché FeedItem — même liste que l'INSERT
 // unitaire historique, l'ordre des paramètres par ligne doit la suivre.
@@ -176,6 +195,11 @@ function computeHash(obj) {
 	return crypto.createHash('sha256').update(s).digest('hex');
 }
 
+/** Découpe une grande chaîne en tranches pour alimenter le parser en streaming. */
+function* stringChunks(s, size) {
+	for (let i = 0; i < s.length; i += size) yield s.slice(i, i + size);
+}
+
 module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed, csvUrl, csvText, background = false }) {
 	// csvUrl OU csvText requis (csvText = contenu déjà récupéré, ex. depuis GCS)
 	// `background` : appel depuis le worker de jobs (Cloud Tasks) — hors requête
@@ -186,28 +210,31 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 	// Créer l'IngestionRun avec une requête raw
 	const runId = require('crypto').randomUUID();
 	const now = new Date().toISOString();
-	
+
 	await prisma.$executeRawUnsafe(`
 		INSERT INTO "IngestionRun" (id, feedid, status, startedat)
 		VALUES ($1::text, $2::text, $3::text, $4::timestamptz)
 	`, runId, feed.id, 'RUNNING', now);
-	
+
 	const run = { id: runId, feedId: feed.id, status: 'RUNNING', startedAt: new Date(now) };
 
 	let totalFetched = 0, totalInserted = 0, totalUpdated = 0, totalSkipped = 0;
 	// Identifiants VUS dans le flux — y compris les produits inchangés, que l'ingestion
 	// skippe (donc dont `updatedat` ne bouge pas). C'est le seul marqueur fiable de
 	// « présent dans le flux », et il conditionne la purge des produits délistés.
-	const seenOriginIds = [];
+	// Set de strings : dédupliqué, peu coûteux même sur un flux 70k+.
+	const seenOriginIds = new Set();
 	/** Diagnostic pour le client : colonnes détectées, raisons des lignes ignorées, échantillon première ligne */
 	const diagnostic = { sampleColumns: [], skipReason: null, skipReasonMessage: null, mappingKeysCount: 0, firstRowSample: null };
 
 	try {
 		let text = csvText != null ? csvText : await fetchText(csvUrl);
-		const { parse } = require('csv-parse/sync');
-		
-		// Détecter le délimiteur : celui qui donne le plus de colonnes sur la 1ère ligne (header)
-		const firstLine = text.split(/\r?\n/)[0] || '';
+
+		// Détecter le délimiteur : celui qui donne le plus de colonnes sur la 1ère
+		// ligne (header). indexOf plutôt que split(/\r?\n/) : ne pas matérialiser
+		// un tableau de toutes les lignes d'un texte de plusieurs centaines de Mo.
+		const eol = text.indexOf('\n');
+		const firstLine = (eol === -1 ? text : text.slice(0, eol)).replace(/\r$/, '');
 		const countCols = (del) => firstLine.split(del).length;
 		const byTab = countCols('\t');
 		const byComma = countCols(',');
@@ -220,46 +247,19 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		if (bySemicolon > maxCols) { delimiter = ';'; maxCols = bySemicolon; }
 		const delimNames = { '\t': 'TSV (tab)', ',': 'CSV (virgule)', '|': 'pipe', ';': 'point-virgule' };
 		console.log(`📄 Délimiteur détecté: ${delimNames[delimiter]} (${maxCols} colonnes sur la 1ère ligne)`);
-		
-		const records = parse(text, { 
-			columns: true, 
-			skip_empty_lines: true, 
-			bom: true, 
-			trim: true,
-			delimiter: delimiter,
-			quote: '"',
-			escape: '"',
-			relax_quotes: true,
-			relax_column_count: true
-		});
-		totalFetched = records.length;
-		// Libère le CSV brut : sur un flux 70k+ (AWIN), `text` pèse plusieurs
-		// centaines de Mo et n'est plus utilisé après le parse — le garder
-		// jusqu'au bout doublait le pic mémoire (segfault à 2Gi constaté en prod).
-		text = null;
-		diagnostic.sampleColumns = records.length > 0 ? Object.keys(records[0]) : [];
-		console.log(`📊 ${totalFetched} lignes parsées`);
 
 		// B5 — plafond d'ingestion synchrone : au-delà, l'import dépasserait le
-		// timeout Cloud Run (300 s) ou la mémoire (2 Gi). En background (worker
-		// Cloud Tasks, cf. PLAN_REMEDIATION_BLOQUANTS.md), le plafond passe à
-		// MAX_INGEST_PRODUCTS_BACKGROUND : garde-fou mémoire, pas garde-fou temps.
+		// timeout Cloud Run (300 s) ou la mémoire. En background (worker Cloud
+		// Tasks, cf. PLAN_REMEDIATION_BLOQUANTS.md), le plafond passe à
+		// MAX_INGEST_PRODUCTS_BACKGROUND : garde-fou volume, pas garde-fou temps.
 		const MAX_INGEST_PRODUCTS = Number(process.env.MAX_INGEST_PRODUCTS || 5000);
 		const MAX_INGEST_PRODUCTS_BACKGROUND = Number(process.env.MAX_INGEST_PRODUCTS_BACKGROUND || 200000);
 		const ingestCap = background ? MAX_INGEST_PRODUCTS_BACKGROUND : MAX_INGEST_PRODUCTS;
-		if (records.length > ingestCap) {
-			const err = new Error(background
-				? `Catalogue trop volumineux même pour l'import par lots : ${records.length} produits (max ${MAX_INGEST_PRODUCTS_BACKGROUND}).`
-				: `Catalogue trop volumineux pour l'import synchrone : ${records.length} produits (max ${MAX_INGEST_PRODUCTS}). Contactez-nous pour activer l'import par lots.`);
-			err.statusCode = 413;
-			err.code = 'INGEST_TOO_LARGE';
-			throw err;
-		}
 
 		// Récupérer le mapping (peut être dans mappingJson ou mappingjson)
 		// PostgreSQL peut retourner mappingjson comme string JSON ou comme objet
 		let rawMapping = feed.mappingJson || feed.mappingjson || null;
-		
+
 		// Parser le mapping si c'est une chaîne JSON
 		let mapping = {};
 		if (rawMapping) {
@@ -276,37 +276,10 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				console.log('✅ Mapping déjà un objet');
 			}
 		}
-		
+
 		diagnostic.mappingKeysCount = Object.keys(mapping).length;
 		console.log('📋 Mapping utilisé:', JSON.stringify(mapping));
 		console.log('📋 Nombre de champs dans le mapping:', diagnostic.mappingKeysCount);
-		
-		// Afficher les premières clés du premier row pour debug
-		if (records.length > 0) {
-			console.log('🔍 Premières clés du premier row:', Object.keys(records[0]).slice(0, 10).join(', '));
-			console.log('🔍 Premier row (échantillon):', JSON.stringify(Object.fromEntries(Object.entries(records[0]).slice(0, 5))));
-		}
-
-		// Sprint 2 (B-PROPER) — fix N+1 : on précharge en UNE requête toutes les
-		// lignes existantes de ce feed, indexées par originid. Avant, chaque
-		// produit déclenchait un SELECT ... WHERE feedid AND originid LIMIT 1
-		// (N requêtes). On remplace ces N SELECT par un lookup O(1) en mémoire.
-		// Même approche que l'ingestion Shopify (existingRows préchargés).
-		const existingByOriginId = new Map();
-		let preloadFailed = false;
-		try {
-			const existingRows = await prisma.$queryRawUnsafe(
-				`SELECT * FROM \"FeedItem\" WHERE feedid = $1::text`,
-				feed.id
-			);
-			for (const row of existingRows || []) {
-				if (row && row.originid != null) existingByOriginId.set(String(row.originid), row);
-			}
-			console.log(`📦 Préchargement: ${existingByOriginId.size} produit(s) existant(s) (1 requête, N+1 supprimé)`);
-		} catch (preErr) {
-			preloadFailed = true;
-			console.warn('⚠️ Préchargement existants échoué, fallback SELECT par produit:', preErr.message);
-		}
 
 		// Tampons d'écriture par lots (flushés toutes les INGEST_WRITE_BATCH lignes
 		// et en fin de boucle). L'ordre du flush garantit les FK : les FeedItem
@@ -324,343 +297,474 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			await flushRevisionInserts(prisma, pendingRevisions.splice(0));
 		}
 
-		for (let i = 0; i < records.length; i++) {
-			const row = records[i];
-			// Row normalisé : toutes les clés en minuscules, sans BOM ni espaces, pour matcher mapping et replis
-			const rowNorm = buildNormalizedRow(row);
-			const item = mapRowToItem(rowNorm, mapping);
-			
-			// Debug pour les premiers produits : afficher ce qui a été mappé
-			if (i < 3) {
-				const mappedFields = Object.keys(item).filter(k => item[k] !== undefined && item[k] !== null && item[k] !== '');
-				console.log(`📦 Produit ${i+1}: ${mappedFields.length} champs mappés:`, mappedFields.slice(0, 10).join(', '));
-				console.log(`📦 Produit ${i+1} - Exemple de valeurs mappées:`, JSON.stringify(Object.fromEntries(Object.entries(item).filter(([k, v]) => v !== undefined && v !== null && v !== '').slice(0, 5))));
-				console.log(`📦 Produit ${i+1} - Colonnes normalisées:`, Object.keys(rowNorm).slice(0, 10).join(', '));
-			}
-			
-			// Compléter item depuis le row normalisé (insensible à la casse) pour supporter les CSV GMC (Title, ID, Link, etc.)
-			if (!item.title) item.title = getRowValueCaseInsensitive(rowNorm, ['title', 'name', 'product_title', 'item_title', 'titre']);
-			if (!item.url) item.url = getRowValueCaseInsensitive(rowNorm, ['link', 'url', 'product_url', 'item_link']);
-			if (!item.sku) item.sku = getRowValueCaseInsensitive(rowNorm, ['id', 'sku', 'item_id', 'product_id', 'reference', 'ref']);
-			if (!item.price) item.price = getRowValueCaseInsensitive(rowNorm, ['price', 'prix']);
-			if (!item.imageUrl) item.imageUrl = getRowValueCaseInsensitive(rowNorm, ['image_link', 'image', 'image_url', 'imageurl', 'photo']);
-			if (!item.brand) item.brand = getRowValueCaseInsensitive(rowNorm, ['brand', 'marque', 'vendor']);
-			if (!item.description) item.description = getRowValueCaseInsensitive(rowNorm, ['description', 'desc', 'product_description']);
+		// Compteur global de lignes traitées (remplace le `i` de l'ancienne boucle
+		// sur records[] — les logs de debug des 3 premières lignes en dépendent).
+		let rowCounter = 0;
 
-			if (!item.sku && item.id) item.sku = item.id;
-			let originId = item.sku || item.url || item.title ||
-				getRowValueCaseInsensitive(rowNorm, ['id', 'sku', 'link', 'url', 'title', 'name']);
-			// Dernier recours : toute valeur non vide de la ligne (gère 1ère ligne vide ou colonnes décalées)
-			if (!originId) originId = getFirstNonEmptyValue(rowNorm);
-			if (!originId) {
-				if (!diagnostic.skipReason) {
-					diagnostic.skipReason = 'no_identifier';
-					diagnostic.skipReasonMessage = 'Chaque ligne doit avoir au moins un identifiant (ID, SKU, Titre ou URL). Aucune de ces colonnes n\'a été trouvée ou n\'avait de valeur pour les lignes analysées.';
-					// Échantillon première ligne (colonnes absentes = null, vides = "(vide)")
-					const toSample = (v) => {
-						if (v === undefined || v === null) return null;
-						const s = String(v).trim();
-						return s === '' ? '(vide)' : s.substring(0, 80);
-					};
-					diagnostic.firstRowSample = {
-						id: toSample(rowNorm.id),
-						title: toSample(rowNorm.title),
-						link: toSample(rowNorm.link),
-						url: toSample(rowNorm.url),
-						sku: toSample(rowNorm.sku)
-					};
-					// Si toutes null, vérifier si les clés existent (rowNorm a-t-il id, title, link ?)
-					if (Object.keys(rowNorm).length > 0 && !diagnostic.firstRowSample.id && !diagnostic.firstRowSample.title && !diagnostic.firstRowSample.link) {
-						diagnostic.firstRowSample._keys = Object.keys(rowNorm).slice(0, 15).join(',');
-					}
-				}
-				if (i < 3) {
-					console.log(`⚠️  Produit ${i+1} ignoré (pas d'originId):`, JSON.stringify(item).substring(0, 300));
-					console.log(`   Row normalisé (clés):`, Object.keys(rowNorm).slice(0, 15).join(', '));
-					console.log(`   Row normalisé (id/title/link):`, rowNorm.id, rowNorm.title, rowNorm.link);
-				}
-				totalSkipped++;
-				continue;
-			}
-			// Produit présent dans le flux : on le marque VU, quel que soit son sort ensuite
-			// (inséré, mis à jour, ou skippé car inchangé). Tout ce qui n'est pas ici a été
-			// délisté par le marchand.
-			seenOriginIds.push(String(originId));
+		// Logs de debug par produit (3 premières lignes) : sur demande uniquement
+		// (INGEST_DEBUG=1). Émis depuis le contexte async du streaming, ils
+		// pollueraient les logs prod et déclenchent un bug d'entrelacement du
+		// test-runner Node (corruption du canal de report).
+		const DEBUG_ROWS = process.env.INGEST_DEBUG === '1' ? 3 : 0;
 
-			if (!item.gtin) item.gtin = getRowValueCaseInsensitive(rowNorm, ['gtin', 'barcode', 'ean', 'ean13', 'upc']);
-			if (!item.mpn) item.mpn = getRowValueCaseInsensitive(rowNorm, ['mpn', 'manufacturer_part_number', 'manufacturer_partnumber']);
-			if (!item.condition) item.condition = getRowValueCaseInsensitive(rowNorm, ['condition', 'item_condition', 'state', 'etat']);
+		/**
+		 * Traite UNE tranche de lignes parsées :
+		 *   phase 1 — normalisation/mapping en mémoire (aucune DB) ;
+		 *   phase 2 — préchargement des lignes existantes BORNÉ à la tranche
+		 *             (originid = ANY, colonnes utiles seulement — plus de SELECT *
+		 *             du feed entier) ;
+		 *   phase 3 — upsert par produit, écritures accumulées dans les tampons.
+		 */
+		async function processBatch(rows) {
+			if (!rows.length) return;
 
-			// Normaliser link -> url pour la colonne dédiée
-			if (item.link && !item.url) {
-				item.url = item.link;
-			}
-			if (item.image_link && !item.imageUrl) {
-				item.imageUrl = item.image_link;
-			}
-			
-			// Séparer les champs standards des champs personnalisés
-			// Champs standards qui ont des colonnes dédiées dans FeedItem
-			// Note: url stocke aussi 'link', imageUrl stocke aussi 'image_link'
-			const standardFieldsWithColumns = ['title', 'description', 'descriptionHtml', 'descriptionText', 'url', 
-				'imageUrl', 'brand', 'sku', 'price', 'currency', 'inventory', 
-				'gtin', 'mpn', 'condition', 'publishedAt', 'updatedAt'];
-			
-			// Extraire TOUS les champs mappés dans customFields
-			// On stocke TOUS les champs du mapping dans customFields pour faciliter l'accès
-			const customFields = {};
-			
-			// D'abord, parcourir TOUS les champs du mapping et les ajouter à customFields
-			// IMPORTANT: Stocker TOUS les champs mappés, même s'ils sont vides, pour que le frontend puisse les afficher
-			for (const [targetField, sourceColumn] of Object.entries(mapping)) {
-				if (sourceColumn) {
-					// Vérifier si le champ existe dans item
-					if (item[targetField] !== undefined) {
-						// Toujours stocker le champ dans customFields, même si la valeur est vide/null
-						// Cela permet au frontend de savoir quels champs sont mappés
-						customFields[targetField] = item[targetField] !== null && item[targetField] !== '' ? item[targetField] : null;
-						if ((item[targetField] === null || item[targetField] === '') && i < 3) {
-							console.log(`⚠️  Produit ${i+1} - Champ "${targetField}" mappé depuis "${sourceColumn}" mais valeur vide/null (stocké comme null)`);
-						}
-					} else {
-						// Si le champ n'existe pas dans item, le stocker comme null pour indiquer qu'il est mappé mais sans valeur
-						customFields[targetField] = null;
-						if (i < 3) {
-							console.log(`⚠️  Produit ${i+1} - Champ "${targetField}" mappé depuis "${sourceColumn}" mais non trouvé dans item (stocké comme null)`);
-						}
-					}
-				}
-			}
-			
-			// Ensuite, ajouter aussi tous les autres champs de item qui ne sont pas dans les colonnes standards
-			for (const [key, value] of Object.entries(item)) {
-				// Inclure tous les champs qui ont une valeur et qui ne sont pas dans les colonnes standards
-				if (value !== null && value !== undefined && value !== '' && !standardFieldsWithColumns.includes(key)) {
-					// Si le champ n'est pas déjà dans customFields, l'ajouter
-					if (!(key in customFields)) {
-						customFields[key] = value;
-					}
-				}
-			}
-			
-			// Toujours inclure link et image_link même s'ils sont aussi dans url/imageUrl
-			if (item.link && !customFields.link) {
-				customFields.link = item.link;
-			}
-			if (item.image_link && !customFields.image_link) {
-				customFields.image_link = item.image_link;
-			}
-			
-			// Debug pour les premiers produits : afficher les customFields
-			if (i < 3) {
-				console.log(`📋 Produit ${i+1} customFields (${Object.keys(customFields).length}):`, Object.keys(customFields).slice(0, 15).join(', '));
-				console.log(`📋 Produit ${i+1} customFields sample:`, JSON.stringify(Object.fromEntries(Object.entries(customFields).slice(0, 5))));
-				console.log(`📋 Produit ${i+1} - Tous les champs de item:`, Object.keys(item).slice(0, 15).join(', '));
-			}
+			// --- Phase 1 : normalisation + mapping ---
+			const entries = [];
+			for (const row of rows) {
+				const i = rowCounter++;
+				// Row normalisé : toutes les clés en minuscules, sans BOM ni espaces, pour matcher mapping et replis
+				const rowNorm = buildNormalizedRow(row);
+				const item = mapRowToItem(rowNorm, mapping);
 
-			const contentHash = computeHash(item);
+				// Debug pour les premiers produits : afficher ce qui a été mappé
+				if (i < DEBUG_ROWS) {
+					const mappedFields = Object.keys(item).filter(k => item[k] !== undefined && item[k] !== null && item[k] !== '');
+					console.log(`📦 Produit ${i+1}: ${mappedFields.length} champs mappés:`, mappedFields.slice(0, 10).join(', '));
+					console.log(`📦 Produit ${i+1} - Exemple de valeurs mappées:`, JSON.stringify(Object.fromEntries(Object.entries(item).filter(([k, v]) => v !== undefined && v !== null && v !== '').slice(0, 5))));
+					console.log(`📦 Produit ${i+1} - Colonnes normalisées:`, Object.keys(rowNorm).slice(0, 10).join(', '));
+				}
 
-			// upsert par (feedId, originId) — lookup O(1) sur le préchargement
-			// (Sprint 2 : remplace le SELECT par produit). Fallback SELECT unitaire
-			// uniquement si le préchargement a échoué (Map vide alors qu'il y a des items).
-			let existing = existingByOriginId.get(String(originId)) || null;
-			if (!existing && preloadFailed) {
-				const existingResult = await prisma.$queryRawUnsafe(`
-					SELECT * FROM "FeedItem" WHERE feedid = $1::text AND originid = $2::text LIMIT 1
-				`, feed.id, originId).catch(() => []);
-				existing = existingResult && existingResult.length > 0 ? existingResult[0] : null;
-			}
+				// Compléter item depuis le row normalisé (insensible à la casse) pour supporter les CSV GMC (Title, ID, Link, etc.)
+				if (!item.title) item.title = getRowValueCaseInsensitive(rowNorm, ['title', 'name', 'product_title', 'item_title', 'titre']);
+				if (!item.url) item.url = getRowValueCaseInsensitive(rowNorm, ['link', 'url', 'product_url', 'item_link']);
+				if (!item.sku) item.sku = getRowValueCaseInsensitive(rowNorm, ['id', 'sku', 'item_id', 'product_id', 'reference', 'ref']);
+				if (!item.price) item.price = getRowValueCaseInsensitive(rowNorm, ['price', 'prix']);
+				if (!item.imageUrl) item.imageUrl = getRowValueCaseInsensitive(rowNorm, ['image_link', 'image', 'image_url', 'imageurl', 'photo']);
+				if (!item.brand) item.brand = getRowValueCaseInsensitive(rowNorm, ['brand', 'marque', 'vendor']);
+				if (!item.description) item.description = getRowValueCaseInsensitive(rowNorm, ['description', 'desc', 'product_description']);
 
-			if (!existing) {
-				const itemId = require('crypto').randomUUID();
-				const itemNow = new Date().toISOString();
-				
-				// Convertir le prix en nombre si possible
-				let priceValue = null;
-				if (item.price) {
-					const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
-					priceValue = parseFloat(priceStr) || null;
-				}
-				
-				const customFieldsJson = JSON.stringify(customFields);
-				if (i < 3) {
-					console.log(`💾 Produit ${i+1} INSERT customFields JSON (${customFieldsJson.length} chars):`, customFieldsJson.substring(0, 200));
-				}
-				
-				// Enrichissement automatique : analyser et compléter les champs manquants
-				let finalCustomFields = customFields;
-				let enrichedFields = [];
-				try {
-					const itemForAnalysis = {
-						...item,
-						customFields: customFields,
-						descriptionText: item.descriptionText,
-						descriptionHtml: item.descriptionHtml
-					};
-					const analysis = analyzeProduct(itemForAnalysis);
-					
-					if (Object.keys(analysis.enrichments).length > 0) {
-						const enriched = enrichProduct(itemForAnalysis, analysis.enrichments);
-						finalCustomFields = enriched.customFields;
-						enrichedFields = Object.keys(analysis.enrichments);
-						
-						if (i < 3) {
-							console.log(`✨ Produit ${i+1} enrichi automatiquement:`, enrichedFields.join(', '));
-						}
-					}
-				} catch (enrichError) {
-					console.warn(`⚠️ Erreur enrichissement produit ${i+1}:`, enrichError.message);
-					// Continuer avec les customFields originaux en cas d'erreur
-				}
-				
-				const finalCustomFieldsJson = JSON.stringify(finalCustomFields);
-
-				// Ordre = FEEDITEM_INSERT_COLUMNS. Flush par lot en fin de tour.
-				pendingInserts.push([
-					itemId, feed.id, originId, item.url || null, item.title || originId,
-					item.descriptionHtml || null, item.descriptionText || null, item.imageUrl || null,
-					item.brand || null, item.sku || null, item.gtin || null, item.mpn || null, item.condition || null,
-					priceValue, item.currency || null,
-					item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
-					itemNow, contentHash, itemNow, finalCustomFieldsJson
-				]);
-				try {
-					const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
-					snap.title = item.title || originId;
-					pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), itemId, JSON.stringify(snap), 'ingestion']);
-				} catch (revErr) {
-					console.warn('⚠️ Révision ingestion (insert) non créée:', revErr.message);
-				}
-				totalInserted++;
-			} else if (existing.contenthash !== contentHash) {
-				const itemNow = new Date().toISOString();
-				// Convertir le prix en nombre si possible
-				let priceValue = null;
-				if (item.price) {
-					const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
-					priceValue = parseFloat(priceStr) || null;
-				}
-				
-				// Enrichissement automatique : analyser et compléter les champs manquants
-				let finalCustomFields = customFields;
-				let enrichedFields = [];
-				try {
-					const itemForAnalysis = {
-						...item,
-						customFields: customFields,
-						descriptionText: item.descriptionText,
-						descriptionHtml: item.descriptionHtml
-					};
-					const analysis = analyzeProduct(itemForAnalysis);
-					
-					if (Object.keys(analysis.enrichments).length > 0) {
-						const enriched = enrichProduct(itemForAnalysis, analysis.enrichments);
-						finalCustomFields = enriched.customFields;
-						enrichedFields = Object.keys(analysis.enrichments);
-						
-						if (i < 3) {
-							console.log(`✨ Produit ${i+1} mis à jour et enrichi:`, enrichedFields.join(', '));
-						}
-					}
-				} catch (enrichError) {
-					console.warn(`⚠️ Erreur enrichissement produit ${i+1}:`, enrichError.message);
-					// Continuer avec les customFields originaux en cas d'erreur
-				}
-				
-				// Ordre = FEEDITEM_UPDATE_COLUMNS (id en tête). Flush par lot en fin de tour.
-				pendingUpdates.push([
-					existing.id,
-					item.url || null, item.title || originId, item.descriptionHtml || null, item.descriptionText || null,
-					item.imageUrl || null, item.brand || null, item.sku || null, item.gtin || null, item.mpn || null,
-					item.condition || null, priceValue, item.currency || null,
-					item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
-					itemNow, contentHash, JSON.stringify(finalCustomFields)
-				]);
-				try {
-					const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
-					snap.title = item.title || originId;
-					pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), existing.id, JSON.stringify(snap), 'ingestion']);
-				} catch (revErr) {
-					console.warn('⚠️ Révision ingestion (update) non créée:', revErr.message);
-				}
-				totalUpdated++;
-			} else {
-				// Même si le hash n'a pas changé, mettre à jour customfields si nécessaire
-				// (pour s'assurer que les nouveaux champs mappés sont toujours stockés)
-				const existingCustomFields = existing.customfields ? (typeof existing.customfields === 'string' ? JSON.parse(existing.customfields) : existing.customfields) : {};
-				const customFieldsStr = JSON.stringify(customFields);
-				const existingCustomFieldsStr = JSON.stringify(existingCustomFields);
-				
-				// Comparer le nombre de champs mappés pour détecter si le mapping a changé
-				const mappingKeysCount = Object.keys(mapping).length;
-				const existingCustomFieldsCount = Object.keys(existingCustomFields).length;
-				
-				// Forcer la mise à jour si :
-				// 1. Les customFields sont différents
-				// 2. Le nombre de champs mappés a augmenté (nouveau mapping avec plus de champs)
-				// 3. Les customFields existants sont vides mais on a maintenant des champs mappés
-				const shouldUpdate = customFieldsStr !== existingCustomFieldsStr || 
-				                     mappingKeysCount > existingCustomFieldsCount ||
-				                     (existingCustomFieldsCount === 0 && mappingKeysCount > 0);
-				
-				if (shouldUpdate) {
-					const itemNow = new Date().toISOString();
-					if (i < 3) {
-						console.log(`💾 Produit ${i+1} UPDATE customFields:`, Object.keys(customFields).length, 'champs (existant:', existingCustomFieldsCount, ', mapping:', mappingKeysCount, ')');
-					}
-					// Ordre = (id, customfields, updatedat). Flush par lot en fin de tour.
-					pendingCfUpdates.push([existing.id, customFieldsStr, itemNow]);
-					try {
-						const snap = {
-							title: existing.title,
-							descriptionhtml: existing.descriptionhtml,
-							descriptiontext: existing.descriptiontext,
-							imageurl: existing.imageurl,
-							brand: existing.brand,
-							sku: existing.sku,
-							price: existing.price != null ? Number(existing.price) : null,
-							currency: existing.currency,
-							inventory: existing.inventory,
-							url: existing.url,
-							gtin: existing.gtin,
-							mpn: existing.mpn,
-							condition: existing.condition,
-							customfields: typeof customFields === 'object' ? customFields : {}
+				if (!item.sku && item.id) item.sku = item.id;
+				let originId = item.sku || item.url || item.title ||
+					getRowValueCaseInsensitive(rowNorm, ['id', 'sku', 'link', 'url', 'title', 'name']);
+				// Dernier recours : toute valeur non vide de la ligne (gère 1ère ligne vide ou colonnes décalées)
+				if (!originId) originId = getFirstNonEmptyValue(rowNorm);
+				if (!originId) {
+					if (!diagnostic.skipReason) {
+						diagnostic.skipReason = 'no_identifier';
+						diagnostic.skipReasonMessage = 'Chaque ligne doit avoir au moins un identifiant (ID, SKU, Titre ou URL). Aucune de ces colonnes n\'a été trouvée ou n\'avait de valeur pour les lignes analysées.';
+						// Échantillon première ligne (colonnes absentes = null, vides = "(vide)")
+						const toSample = (v) => {
+							if (v === undefined || v === null) return null;
+							const s = String(v).trim();
+							return s === '' ? '(vide)' : s.substring(0, 80);
 						};
+						diagnostic.firstRowSample = {
+							id: toSample(rowNorm.id),
+							title: toSample(rowNorm.title),
+							link: toSample(rowNorm.link),
+							url: toSample(rowNorm.url),
+							sku: toSample(rowNorm.sku)
+						};
+						// Si toutes null, vérifier si les clés existent (rowNorm a-t-il id, title, link ?)
+						if (Object.keys(rowNorm).length > 0 && !diagnostic.firstRowSample.id && !diagnostic.firstRowSample.title && !diagnostic.firstRowSample.link) {
+							diagnostic.firstRowSample._keys = Object.keys(rowNorm).slice(0, 15).join(',');
+						}
+					}
+					if (i < DEBUG_ROWS) {
+						console.log(`⚠️  Produit ${i+1} ignoré (pas d'originId):`, JSON.stringify(item).substring(0, 300));
+						console.log(`   Row normalisé (clés):`, Object.keys(rowNorm).slice(0, 15).join(', '));
+						console.log(`   Row normalisé (id/title/link):`, rowNorm.id, rowNorm.title, rowNorm.link);
+					}
+					totalSkipped++;
+					continue;
+				}
+				// Produit présent dans le flux : on le marque VU, quel que soit son sort ensuite
+				// (inséré, mis à jour, ou skippé car inchangé). Tout ce qui n'est pas ici a été
+				// délisté par le marchand.
+				seenOriginIds.add(String(originId));
+
+				if (!item.gtin) item.gtin = getRowValueCaseInsensitive(rowNorm, ['gtin', 'barcode', 'ean', 'ean13', 'upc']);
+				if (!item.mpn) item.mpn = getRowValueCaseInsensitive(rowNorm, ['mpn', 'manufacturer_part_number', 'manufacturer_partnumber']);
+				if (!item.condition) item.condition = getRowValueCaseInsensitive(rowNorm, ['condition', 'item_condition', 'state', 'etat']);
+
+				// Normaliser link -> url pour la colonne dédiée
+				if (item.link && !item.url) {
+					item.url = item.link;
+				}
+				if (item.image_link && !item.imageUrl) {
+					item.imageUrl = item.image_link;
+				}
+
+				// Séparer les champs standards des champs personnalisés
+				// Champs standards qui ont des colonnes dédiées dans FeedItem
+				// Note: url stocke aussi 'link', imageUrl stocke aussi 'image_link'
+				const standardFieldsWithColumns = ['title', 'description', 'descriptionHtml', 'descriptionText', 'url',
+					'imageUrl', 'brand', 'sku', 'price', 'currency', 'inventory',
+					'gtin', 'mpn', 'condition', 'publishedAt', 'updatedAt'];
+
+				// Extraire TOUS les champs mappés dans customFields
+				// On stocke TOUS les champs du mapping dans customFields pour faciliter l'accès
+				const customFields = {};
+
+				// D'abord, parcourir TOUS les champs du mapping et les ajouter à customFields
+				// IMPORTANT: Stocker TOUS les champs mappés, même s'ils sont vides, pour que le frontend puisse les afficher
+				for (const [targetField, sourceColumn] of Object.entries(mapping)) {
+					if (sourceColumn) {
+						// Vérifier si le champ existe dans item
+						if (item[targetField] !== undefined) {
+							// Toujours stocker le champ dans customFields, même si la valeur est vide/null
+							// Cela permet au frontend de savoir quels champs sont mappés
+							customFields[targetField] = item[targetField] !== null && item[targetField] !== '' ? item[targetField] : null;
+							if ((item[targetField] === null || item[targetField] === '') && i < DEBUG_ROWS) {
+								console.log(`⚠️  Produit ${i+1} - Champ "${targetField}" mappé depuis "${sourceColumn}" mais valeur vide/null (stocké comme null)`);
+							}
+						} else {
+							// Si le champ n'existe pas dans item, le stocker comme null pour indiquer qu'il est mappé mais sans valeur
+							customFields[targetField] = null;
+							if (i < DEBUG_ROWS) {
+								console.log(`⚠️  Produit ${i+1} - Champ "${targetField}" mappé depuis "${sourceColumn}" mais non trouvé dans item (stocké comme null)`);
+							}
+						}
+					}
+				}
+
+				// Ensuite, ajouter aussi tous les autres champs de item qui ne sont pas dans les colonnes standards
+				for (const [key, value] of Object.entries(item)) {
+					// Inclure tous les champs qui ont une valeur et qui ne sont pas dans les colonnes standards
+					if (value !== null && value !== undefined && value !== '' && !standardFieldsWithColumns.includes(key)) {
+						// Si le champ n'est pas déjà dans customFields, l'ajouter
+						if (!(key in customFields)) {
+							customFields[key] = value;
+						}
+					}
+				}
+
+				// Toujours inclure link et image_link même s'ils sont aussi dans url/imageUrl
+				if (item.link && !customFields.link) {
+					customFields.link = item.link;
+				}
+				if (item.image_link && !customFields.image_link) {
+					customFields.image_link = item.image_link;
+				}
+
+				// Debug pour les premiers produits : afficher les customFields
+				if (i < DEBUG_ROWS) {
+					console.log(`📋 Produit ${i+1} customFields (${Object.keys(customFields).length}):`, Object.keys(customFields).slice(0, 15).join(', '));
+					console.log(`📋 Produit ${i+1} customFields sample:`, JSON.stringify(Object.fromEntries(Object.entries(customFields).slice(0, 5))));
+					console.log(`📋 Produit ${i+1} - Tous les champs de item:`, Object.keys(item).slice(0, 15).join(', '));
+				}
+
+				const contentHash = computeHash(item);
+				entries.push({ i, originId: String(originId), item, customFields, contentHash });
+			}
+			if (!entries.length) return;
+
+			// --- Phase 2 : préchargement des existants, BORNÉ à la tranche ---
+			// (fix N+1 conservé : 1 SELECT ... originid = ANY par tranche, lookup O(1)
+			// ensuite ; fallback SELECT unitaire seulement si le préchargement échoue.)
+			let existingByOriginId = new Map();
+			let preloadFailed = false;
+			try {
+				existingByOriginId = await preloadExistingByOriginId(
+					prisma, feed.id, entries.map((e) => e.originId),
+					{ columns: EXISTING_PRELOAD_COLUMNS }
+				);
+			} catch (preErr) {
+				preloadFailed = true;
+				console.warn('⚠️ Préchargement existants échoué, fallback SELECT par produit:', preErr.message);
+			}
+
+			// --- Phase 3 : upsert par produit (écritures accumulées puis flushées) ---
+			for (const entry of entries) {
+				const { i, originId, item, customFields, contentHash } = entry;
+
+				// upsert par (feedId, originId) — lookup O(1) sur le préchargement de la
+				// tranche. Fallback SELECT unitaire uniquement si le préchargement a échoué.
+				let existing = existingByOriginId.get(originId) || null;
+				if (!existing && preloadFailed) {
+					const existingResult = await prisma.$queryRawUnsafe(`
+						SELECT * FROM "FeedItem" WHERE feedid = $1::text AND originid = $2::text LIMIT 1
+					`, feed.id, originId).catch(() => []);
+					existing = existingResult && existingResult.length > 0 ? existingResult[0] : null;
+				}
+
+				if (!existing) {
+					const itemId = require('crypto').randomUUID();
+					const itemNow = new Date().toISOString();
+
+					// Convertir le prix en nombre si possible
+					let priceValue = null;
+					if (item.price) {
+						const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
+						priceValue = parseFloat(priceStr) || null;
+					}
+
+					const customFieldsJson = JSON.stringify(customFields);
+					if (i < DEBUG_ROWS) {
+						console.log(`💾 Produit ${i+1} INSERT customFields JSON (${customFieldsJson.length} chars):`, customFieldsJson.substring(0, 200));
+					}
+
+					// Enrichissement automatique : analyser et compléter les champs manquants
+					let finalCustomFields = customFields;
+					let enrichedFields = [];
+					try {
+						const itemForAnalysis = {
+							...item,
+							customFields: customFields,
+							descriptionText: item.descriptionText,
+							descriptionHtml: item.descriptionHtml
+						};
+						const analysis = analyzeProduct(itemForAnalysis);
+
+						if (Object.keys(analysis.enrichments).length > 0) {
+							const enriched = enrichProduct(itemForAnalysis, analysis.enrichments);
+							finalCustomFields = enriched.customFields;
+							enrichedFields = Object.keys(analysis.enrichments);
+
+							if (i < DEBUG_ROWS) {
+								console.log(`✨ Produit ${i+1} enrichi automatiquement:`, enrichedFields.join(', '));
+							}
+						}
+					} catch (enrichError) {
+						console.warn(`⚠️ Erreur enrichissement produit ${i+1}:`, enrichError.message);
+						// Continuer avec les customFields originaux en cas d'erreur
+					}
+
+					const finalCustomFieldsJson = JSON.stringify(finalCustomFields);
+
+					// Ordre = FEEDITEM_INSERT_COLUMNS. Flush par lot en fin de tour.
+					pendingInserts.push([
+						itemId, feed.id, originId, item.url || null, item.title || originId,
+						item.descriptionHtml || null, item.descriptionText || null, item.imageUrl || null,
+						item.brand || null, item.sku || null, item.gtin || null, item.mpn || null, item.condition || null,
+						priceValue, item.currency || null,
+						item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
+						itemNow, contentHash, itemNow, finalCustomFieldsJson
+					]);
+					try {
+						const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
+						snap.title = item.title || originId;
+						pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), itemId, JSON.stringify(snap), 'ingestion']);
+					} catch (revErr) {
+						console.warn('⚠️ Révision ingestion (insert) non créée:', revErr.message);
+					}
+					totalInserted++;
+				} else if (existing.contenthash !== contentHash) {
+					const itemNow = new Date().toISOString();
+					// Convertir le prix en nombre si possible
+					let priceValue = null;
+					if (item.price) {
+						const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
+						priceValue = parseFloat(priceStr) || null;
+					}
+
+					// Enrichissement automatique : analyser et compléter les champs manquants
+					let finalCustomFields = customFields;
+					let enrichedFields = [];
+					try {
+						const itemForAnalysis = {
+							...item,
+							customFields: customFields,
+							descriptionText: item.descriptionText,
+							descriptionHtml: item.descriptionHtml
+						};
+						const analysis = analyzeProduct(itemForAnalysis);
+
+						if (Object.keys(analysis.enrichments).length > 0) {
+							const enriched = enrichProduct(itemForAnalysis, analysis.enrichments);
+							finalCustomFields = enriched.customFields;
+							enrichedFields = Object.keys(analysis.enrichments);
+
+							if (i < DEBUG_ROWS) {
+								console.log(`✨ Produit ${i+1} mis à jour et enrichi:`, enrichedFields.join(', '));
+							}
+						}
+					} catch (enrichError) {
+						console.warn(`⚠️ Erreur enrichissement produit ${i+1}:`, enrichError.message);
+						// Continuer avec les customFields originaux en cas d'erreur
+					}
+
+					// Ordre = FEEDITEM_UPDATE_COLUMNS (id en tête). Flush par lot en fin de tour.
+					pendingUpdates.push([
+						existing.id,
+						item.url || null, item.title || originId, item.descriptionHtml || null, item.descriptionText || null,
+						item.imageUrl || null, item.brand || null, item.sku || null, item.gtin || null, item.mpn || null,
+						item.condition || null, priceValue, item.currency || null,
+						item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
+						itemNow, contentHash, JSON.stringify(finalCustomFields)
+					]);
+					try {
+						const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
+						snap.title = item.title || originId;
 						pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), existing.id, JSON.stringify(snap), 'ingestion']);
 					} catch (revErr) {
-						console.warn('⚠️ Révision ingestion (customFields) non créée:', revErr.message);
+						console.warn('⚠️ Révision ingestion (update) non créée:', revErr.message);
 					}
 					totalUpdated++;
 				} else {
-					if (i < 3) {
-						console.log(`⏭️  Produit ${i+1} SKIP (customFields identiques, ${existingCustomFieldsCount} champs)`);
+					// Même si le hash n'a pas changé, mettre à jour customfields si nécessaire
+					// (pour s'assurer que les nouveaux champs mappés sont toujours stockés)
+					const existingCustomFields = existing.customfields ? (typeof existing.customfields === 'string' ? JSON.parse(existing.customfields) : existing.customfields) : {};
+					const customFieldsStr = JSON.stringify(customFields);
+					const existingCustomFieldsStr = JSON.stringify(existingCustomFields);
+
+					// Comparer le nombre de champs mappés pour détecter si le mapping a changé
+					const mappingKeysCount = Object.keys(mapping).length;
+					const existingCustomFieldsCount = Object.keys(existingCustomFields).length;
+
+					// Forcer la mise à jour si :
+					// 1. Les customFields sont différents
+					// 2. Le nombre de champs mappés a augmenté (nouveau mapping avec plus de champs)
+					// 3. Les customFields existants sont vides mais on a maintenant des champs mappés
+					const shouldUpdate = customFieldsStr !== existingCustomFieldsStr ||
+					                     mappingKeysCount > existingCustomFieldsCount ||
+					                     (existingCustomFieldsCount === 0 && mappingKeysCount > 0);
+
+					if (shouldUpdate) {
+						const itemNow = new Date().toISOString();
+						if (i < DEBUG_ROWS) {
+							console.log(`💾 Produit ${i+1} UPDATE customFields:`, Object.keys(customFields).length, 'champs (existant:', existingCustomFieldsCount, ', mapping:', mappingKeysCount, ')');
+						}
+						// Ordre = (id, customfields, updatedat). Flush par lot en fin de tour.
+						pendingCfUpdates.push([existing.id, customFieldsStr, itemNow]);
+						try {
+							const snap = {
+								title: existing.title,
+								descriptionhtml: existing.descriptionhtml,
+								descriptiontext: existing.descriptiontext,
+								imageurl: existing.imageurl,
+								brand: existing.brand,
+								sku: existing.sku,
+								price: existing.price != null ? Number(existing.price) : null,
+								currency: existing.currency,
+								inventory: existing.inventory,
+								url: existing.url,
+								gtin: existing.gtin,
+								mpn: existing.mpn,
+								condition: existing.condition,
+								customfields: typeof customFields === 'object' ? customFields : {}
+							};
+							pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), existing.id, JSON.stringify(snap), 'ingestion']);
+						} catch (revErr) {
+							console.warn('⚠️ Révision ingestion (customFields) non créée:', revErr.message);
+						}
+						totalUpdated++;
+					} else {
+						if (i < DEBUG_ROWS) {
+							console.log(`⏭️  Produit ${i+1} SKIP (customFields identiques, ${existingCustomFieldsCount} champs)`);
+						}
+						totalSkipped++;
 					}
-					totalSkipped++;
+				}
+
+				// Flush par lots : borne la mémoire des tampons et garde des requêtes
+				// de taille constante quel que soit le volume du flux.
+				if (pendingCount() >= INGEST_WRITE_BATCH) {
+					await flushPendingWrites();
 				}
 			}
+		}
 
-			// Flush par lots : borne la mémoire des tampons et garde des requêtes
-			// de taille constante quel que soit le volume du flux.
-			if (pendingCount() >= INGEST_WRITE_BATCH) {
-				await flushPendingWrites();
+		// --- Streaming du parse : le CSV n'est jamais matérialisé en records[] ---
+		// Le texte brut (borné à 300 Mo par les plafonds de téléchargement) est
+		// poussé par tranches dans le parser csv-parse (API stream) ; les lignes
+		// sont consommées au fil de l'eau par paquets de INGEST_ROW_CHUNK.
+		const { parse: parseStream } = require('csv-parse');
+		const { once } = require('events');
+		const rowChunk = readRowChunkSize();
+		const parser = parseStream({
+			columns: true,
+			skip_empty_lines: true,
+			bom: true,
+			trim: true,
+			delimiter: delimiter,
+			quote: '"',
+			escape: '"',
+			relax_quotes: true,
+			relax_column_count: true
+		});
+		// Filet : si le parser est détruit après l'abandon du for-await (plafond
+		// dépassé), une erreur tardive sans listener ferait crasher le process.
+		parser.on('error', () => {});
+		// Pompe d'alimentation avec backpressure : le texte est poussé par
+		// tranches de 1 Mo, en attendant 'drain' quand le buffer interne est
+		// plein — le parser ne matérialise jamais tout le flux.
+		(async () => {
+			try {
+				for (const chunk of stringChunks(text, 1 << 20)) {
+					if (parser.destroyed) return;
+					if (!parser.write(chunk)) await once(parser, 'drain');
+				}
+				parser.end();
+			} catch (_) { /* parser détruit pendant l'écriture : rien à faire */ }
+		})();
+		// Libère la référence locale au CSV brut : seule la pompe le retient
+		// encore, et elle est relâchée à la fin du parse.
+		text = null;
+
+		const buildTooLargeError = () => {
+			const err = new Error(background
+				? `Catalogue trop volumineux même pour l'import par lots : plus de ${ingestCap} produits (max ${MAX_INGEST_PRODUCTS_BACKGROUND}).`
+				: `Catalogue trop volumineux pour l'import synchrone : plus de ${ingestCap} produits (max ${MAX_INGEST_PRODUCTS}). Contactez-nous pour activer l'import par lots.`);
+			err.statusCode = 413;
+			err.code = 'INGEST_TOO_LARGE';
+			return err;
+		};
+
+		// Chemin synchrone : le plafond est petit (5k) — on bufferise jusqu'au
+		// plafond AVANT de traiter, pour garantir zéro écriture si le flux est
+		// trop gros (comportement historique du 413). En background, le plafond
+		// (200k) interdit ce buffer : traitement au fil de l'eau, l'abandon en
+		// cours de run est idempotent (contenthash) et le run est marqué FAILED.
+		const syncBuffer = background ? null : [];
+		let batch = [];
+		for await (const record of parser) {
+			totalFetched++;
+			if (totalFetched === 1) {
+				diagnostic.sampleColumns = Object.keys(record);
+				if (DEBUG_ROWS > 0) {
+					console.log('🔍 Premières clés du premier row:', Object.keys(record).slice(0, 10).join(', '));
+					console.log('🔍 Premier row (échantillon):', JSON.stringify(Object.fromEntries(Object.entries(record).slice(0, 5))));
+				}
+			}
+			if (totalFetched > ingestCap) throw buildTooLargeError();
+			if (syncBuffer) {
+				syncBuffer.push(record);
+				continue;
+			}
+			batch.push(record);
+			if (batch.length >= rowChunk) {
+				const rows = batch;
+				batch = [];
+				await processBatch(rows);
 			}
 		}
+		if (syncBuffer) {
+			// Plafond synchrone respecté : traiter le buffer par tranches.
+			for (let s = 0; s < syncBuffer.length; s += rowChunk) {
+				await processBatch(syncBuffer.slice(s, s + rowChunk));
+			}
+			syncBuffer.length = 0;
+		} else {
+			await processBatch(batch);
+			batch = [];
+		}
+		console.log(`📊 ${totalFetched} lignes parsées (streaming, tranches de ${rowChunk})`);
 
 		// Dernier lot (reste < INGEST_WRITE_BATCH).
 		await flushPendingWrites();
 
 		const finishedAt = new Date().toISOString();
 		await prisma.$executeRawUnsafe(`
-			UPDATE "IngestionRun" 
+			UPDATE "IngestionRun"
 			SET status = $1::text, finishedat = $2::timestamptz, totalfetched = $3::int, totalinserted = $4::int, totalupdated = $5::int, totalskipped = $6::int
 			WHERE id = $7::text
 		`, 'SUCCESS', finishedAt, totalFetched, totalInserted, totalUpdated, totalSkipped, run.id);
-		
+
 		// Mettre à jour lastRunAt de la source associée au feed
 		try {
 			await prisma.$executeRawUnsafe(`
-				UPDATE "FeedSource" 
+				UPDATE "FeedSource"
 				SET lastrunat = $1::timestamptz
 				WHERE id = (
 					SELECT sourceid FROM "Feed" WHERE id = $2::text
@@ -679,7 +783,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			const itemsToScore = await prisma.$queryRawUnsafe(`
 				SELECT * FROM "FeedItem" WHERE feedid = $1::text ORDER BY updatedat DESC LIMIT $2::int
 			`, feed.id, limit);
-			
+
 			let scoredCount = 0;
 			for (const item of itemsToScore) {
 				try {
@@ -709,7 +813,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 						createdAt: item.createdat,
 						customFields: item.customfields || {}
 					};
-					
+
 					await updateAdvancedQualityScore(prisma, item.id, normalizedItem, []);
 					scoredCount++;
 				} catch (scoreError) {
@@ -746,13 +850,14 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		// `updatedat`, qui permet ensuite de distinguer « délisté » de « prix stable ».
 		// Défensif : no-op tant que la migration 072 n'est pas appliquée.
 		const runSeenAt = new Date();
+		const seenList = Array.from(seenOriginIds);
 		try {
 			const CHUNK = 5000;
-			for (let s = 0; s < seenOriginIds.length; s += CHUNK) {
+			for (let s = 0; s < seenList.length; s += CHUNK) {
 				await prisma.$executeRawUnsafe(
 					`UPDATE "FeedItem" SET lastseenat = $1::timestamptz
 					 WHERE feedid = $2::text AND originid = ANY($3::text[])`,
-					runSeenAt.toISOString(), feed.id, seenOriginIds.slice(s, s + CHUNK),
+					runSeenAt.toISOString(), feed.id, seenList.slice(s, s + CHUNK),
 				);
 			}
 		} catch (seenErr) {
@@ -781,7 +886,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					// le catalogue réellement en vente.
 					try {
 						const { purgeDelistedItems } = require('../domains/comparator/delisted');
-						const del = await purgeDelistedItems(prisma, feed.id, runSeenAt, { itemsSeen: seenOriginIds.length });
+						const del = await purgeDelistedItems(prisma, feed.id, runSeenAt, { itemsSeen: seenList.length });
 						if (del.purged > 0) console.log(`🧹 Produits délistés purgés: ${del.purged}/${del.checked} — ${del.reason}`);
 						else console.log(`🧹 Purge délistés: aucune suppression — ${del.reason}`);
 					} catch (delErr) {
@@ -839,7 +944,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		return { runId: run.id, totalFetched, totalInserted, totalUpdated, totalSkipped, diagnostic };
 	} catch (e) {
 		await prisma.$executeRawUnsafe(`
-			UPDATE "IngestionRun" 
+			UPDATE "IngestionRun"
 			SET status = $1::text, finishedat = $2::timestamptz, errormessage = $3::text
 			WHERE id = $4::text
 		`, 'FAILED', new Date().toISOString(), (e?.message || String(e)).substring(0, 1000), run.id);

@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+// Logs d'ingestion coupés : émis depuis des contextes async (streaming), ils
+// déclenchent un bug d'entrelacement du canal de report du test-runner Node
+// (« Unable to deserialize cloned data ») quand les fichiers tournent en parallèle.
+console.log = () => {};
+
 // Import par lots (flux >10k) — vérifie que :
 //   1. les écritures FeedItem partent en multi-row VALUES par paquets de
 //      INGEST_WRITE_BATCH (500), donc nb de requêtes = ceil(N/500), pas N ;

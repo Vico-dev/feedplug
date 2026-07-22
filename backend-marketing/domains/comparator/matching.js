@@ -36,6 +36,13 @@ const GROUP_REFRESH_CHUNK = 5000;
 function reconcileDefaultLimit() {
   return Number(process.env.COMPARATOR_RECONCILE_LIMIT || 200000);
 }
+// Taille des TRANCHES de scan de reconcileFeed (fix OOM flux 70k+) : les offres
+// du flux sont paginées par keyset (id > dernier vu) et les index GTIN/MPN/fuzzy
+// sont résolus par lookups SQL batchés PAR TRANCHE — plus aucun préchargement
+// du compte entier en mémoire.
+function reconcileScanChunk() {
+  return Math.max(1, Number(process.env.COMPARATOR_MATCH_SCAN_CHUNK || 2000));
+}
 
 /** Retire les accents d'une chaîne (NFD + suppression des diacritiques). */
 function stripAccents(s) {
@@ -103,12 +110,14 @@ async function loadBrandAliasMap(prisma) {
 }
 
 // ---------------------------------------------------------------------------
-// Fuzzy titre EN MÉMOIRE (réplique pg_trgm) — cœur du reconcileFeed par lots.
+// Fuzzy titre EN MÉMOIRE (réplique pg_trgm) — cœur du reconcileFeed par tranches.
 //
 // Avant : une requête `similarity(normtitle, $x) ... normtitle % $x` PAR offre
 // sans GTIN (~1,3 offre/s sur 12k offres). Maintenant : les candidats (groupes
-// sans GTIN) sont chargés UNE fois et indexés par trigramme inversé ; chaque
-// offre est résolue en mémoire avec la MÊME formule que pg_trgm.
+// sans GTIN, chargés par MARQUE de la tranche + seeds du run) sont indexés par
+// trigramme inversé ; chaque offre est résolue en mémoire avec la MÊME formule
+// que pg_trgm. Les offres SANS marque passent par un lookup SQL batché (le jeu
+// de candidats — tout le compte — n'est pas bornable en mémoire).
 // ---------------------------------------------------------------------------
 
 /**
@@ -181,6 +190,16 @@ class TitleTrigramIndex {
    * (sémantique de la clause `$3::text IS NULL OR brandnorm = $3::text`).
    */
   search(normTitle, brandNorm, threshold) {
+    const best = this.searchBest(normTitle, brandNorm, threshold);
+    return best ? best.id : null;
+  }
+
+  /**
+   * Comme search(), mais retourne `{ id, sim }` — la similarité permet de
+   * départager plusieurs sources de candidats (index de tranche, seeds du run,
+   * lookup SQL) en gardant « meilleure similarité gagne ».
+   */
+  searchBest(normTitle, brandNorm, threshold) {
     const tris = trigramsOf(normTitle);
     if (!tris.size) return null;
     const counts = this._counts;
@@ -212,7 +231,7 @@ class TitleTrigramIndex {
       }
     }
     touched.length = 0;
-    return bestId;
+    return bestId != null ? { id: bestId, sim: bestSim } : null;
   }
 }
 
@@ -505,46 +524,58 @@ function buildMatchValuesPlaceholders(columns, rowCount) {
  * Réconcilie toutes les offres d'un flux (compte comparateur). Appelé en hook
  * post-ingestion.
  *
- * VERSION PAR LOTS (perf ×10+ constatée nécessaire sur les flux AWIN sans GTIN,
- * ~1,3 offre/s avec l'ancienne version unitaire — 5-6 requêtes PAR offre dont le
- * fuzzy pg_trgm et 3 requêtes d'agrégats) :
- *   1. préchargement des index GTIN / MPN+marque / titres (trigrammes) en 3 requêtes ;
- *   2. cascade résolue EN MÉMOIRE, séquentiellement — une offre voit les groupes
- *      créés par les offres précédentes du même run, comme avant ;
- *   3. écritures par lots de MATCH_WRITE_BATCH (création de groupes, attaches) ;
- *   4. agrégats (offercount, prix par pays) recalculés UNE fois par groupe touché,
- *      en set-based, à la fin.
+ * VERSION PAR TRANCHES (fix OOM flux 70k+, incident 18/07/2026 — l'ancienne
+ * version par lots préchargeait TOUS les index du compte en mémoire : GTIN,
+ * MPN, trigrammes de tous les titres — pic mémoire O(catalogue entier)) :
+ *   1. les offres du flux sont paginées par keyset (id > dernier vu), tranche
+ *      de COMPARATOR_MATCH_SCAN_CHUNK (défaut 2000) ;
+ *   2. les index GTIN / MPN+marque / candidats fuzzy sont résolus par lookups
+ *      SQL BATCHÉS bornés à la tranche (gtin = ANY, mpn = ANY, candidats fuzzy
+ *      chargés par MARQUE de la tranche ; offres sans marque : meilleur candidat
+ *      résolu côté SQL en un lookup batché pg_trgm — index de la migration 076) ;
+ *   3. cascade résolue séquentiellement — une offre voit les groupes créés par
+ *      les offres précédentes du run (seeds indexés en mémoire, bornés au FLUX) ;
+ *   4. écritures par lots de MATCH_WRITE_BATCH, flush en fin de tranche ;
+ *   5. agrégats recalculés UNE fois par groupe touché, en set-based, à la fin.
  * La cascade et les stratégies/confiances sont identiques à reconcileItem.
- * Idempotent : mêmes clés (GTIN ON CONFLICT, lookups préchargés) → mêmes groupes.
+ * Idempotent : mêmes clés (GTIN ON CONFLICT, lookups batchés) → mêmes groupes.
+ * Mémoire : O(tranche) + O(groupes créés/touchés par CE flux), plus jamais
+ * O(catalogue du compte).
  */
 async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
   const limit = opts.limit || reconcileDefaultLimit();
-  const items = await prisma.$queryRawUnsafe(`
-    SELECT id, originid, title, brand, gtin, mpn, imageurl, price, currency
-    FROM "FeedItem"
-    WHERE feedid = $1::text
-    ORDER BY updatedat DESC NULLS LAST
-    LIMIT $2::int
-  `, feedId, limit);
-  if (!items || items.length === 0) return { total: 0, matched: 0 };
+  const scanChunk = Math.max(1, Number(opts.scanChunk || reconcileScanChunk()));
 
   // Alias de marques chargés UNE fois pour tout le flux (pas par offre).
   // Tolérant : si la table d'alias n'existe pas encore (migration 068 non appliquée), on
   // retombe sur brandnorm seul plutôt que de faire échouer toute la réconciliation du flux.
   const aliasMap = await loadBrandAliasMap(prisma).catch(() => new Map());
 
-  // ---- Préchargement des index du compte (remplace les requêtes par offre) ----
+  // ---- État du run, borné par la taille du FLUX (pas du compte) ----
   // brandnorm par groupe : nécessaire pour alimenter l'index MPN incrémental avec
   // la marque canonique DU GROUPE (sémantique de la requête unitaire, qui joignait
   // pg.brandnorm et non la marque de l'offre).
   const groupBrandNorm = new Map();
-
-  // 1. GTIN → groupe (équivalent du find de findOrCreateGroupByGtin).
+  // GTIN → groupe : uniquement les GTIN rencontrés dans CE flux (lookups batchés
+  // par tranche + groupes créés pendant le run).
   const gtinMap = new Map();
-  {
+  // (mpn, brandnorm du groupe) → groupe : lookups batchés par tranche + index
+  // incrémental des attaches du run. mpnQueried = cache négatif (un MPN déjà
+  // demandé en DB n'est pas re-demandé aux tranches suivantes).
+  const mpnIndex = new Map();
+  const mpnQueried = new Set();
+  // Seeds créés pendant le run, indexés par trigrammes : ils restent visibles
+  // des offres suivantes (même sémantique intra-run qu'avant), et l'index est
+  // borné par le nombre de seeds du flux.
+  const runTitleIndex = new TitleTrigramIndex();
+
+  // -- Lookup GTIN batché : résout en DB les GTIN de la tranche encore inconnus. --
+  async function lookupGtins(gtins) {
+    const toFetch = gtins.filter((g) => g && !gtinMap.has(g));
+    if (!toFetch.length) return;
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, gtin, brandnorm FROM "ProductGroup" WHERE accountid = $1::text AND gtin IS NOT NULL`,
-      accountId
+      `SELECT id, gtin, brandnorm FROM "ProductGroup" WHERE accountid = $1::text AND gtin = ANY($2::text[])`,
+      accountId, Array.from(new Set(toFetch))
     );
     for (const r of rows || []) {
       gtinMap.set(r.gtin, r.id);
@@ -552,10 +583,11 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
     }
   }
 
-  // 2. (mpn, brandnorm du groupe) → groupe. min(groupid) = même départage que
-  //    l'ORDER BY fi.groupid ASC LIMIT 1 de findGroupByMpnBrand.
-  const mpnIndex = new Map();
-  {
+  // -- Lookup MPN batché. min(groupid) = même départage que l'ORDER BY
+  //    fi.groupid ASC LIMIT 1 de findGroupByMpnBrand. --
+  async function lookupMpns(mpnKeys) {
+    const toFetch = Array.from(new Set(mpnKeys.filter((m) => m && !mpnQueried.has(m))));
+    if (!toFetch.length) return;
     const rows = await prisma.$queryRawUnsafe(`
       SELECT lower(fi.mpn) AS mpn, pg.brandnorm AS brandnorm, min(fi.groupid) AS groupid
       FROM "FeedItem" fi
@@ -563,25 +595,68 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
       JOIN "ProductGroup" pg ON pg.id = fi.groupid
       WHERE f.accountid = $1::text
         AND fi.groupid IS NOT NULL
-        AND fi.mpn IS NOT NULL
+        AND lower(fi.mpn) = ANY($2::text[])
         AND pg.brandnorm IS NOT NULL
       GROUP BY 1, 2
-    `, accountId);
-    for (const r of rows || []) mpnIndex.set(r.mpn + '\u0000' + r.brandnorm, r.groupid);
+    `, accountId, toFetch);
+    for (const r of rows || []) {
+      const k = r.mpn + '\u0000' + r.brandnorm;
+      // L'index incrémental du run garde la priorité (état le plus frais).
+      if (!mpnIndex.has(k)) mpnIndex.set(k, r.groupid);
+    }
+    for (const m of toFetch) mpnQueried.add(m);
   }
 
-  // 3. Index fuzzy : groupes sans GTIN, titres indexés par trigrammes.
-  const titleIndex = new TitleTrigramIndex();
-  {
-    const rows = await prisma.$queryRawUnsafe(
-      `SELECT id, normtitle, brandnorm FROM "ProductGroup"
-       WHERE accountid = $1::text AND gtin IS NULL AND normtitle IS NOT NULL`,
-      accountId
-    );
+  // -- Candidats fuzzy de la tranche, chargés PAR MARQUE (sémantique
+  //    `brandnorm = $3::text` de findGroupByFuzzyTitle) : index trigramme
+  //    JETABLE, reconstruit à chaque tranche — borné aux marques de la tranche. --
+  async function loadFuzzyCandidatesByBrand(brands) {
+    const idx = new TitleTrigramIndex();
+    const list = Array.from(new Set(brands.filter(Boolean)));
+    if (!list.length) return idx;
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT id, normtitle, brandnorm FROM "ProductGroup"
+      WHERE accountid = $1::text AND gtin IS NULL AND normtitle IS NOT NULL
+        AND brandnorm = ANY($2::text[])
+    `, accountId, list);
     for (const r of rows || []) {
-      titleIndex.add(r.id, r.normtitle, r.brandnorm || null);
+      idx.add(r.id, r.normtitle, r.brandnorm || null);
       groupBrandNorm.set(r.id, r.brandnorm || null);
     }
+    return idx;
+  }
+
+  // -- Offres SANS marque : tous les groupes sans GTIN sont éligibles (clause
+  //    `$3::text IS NULL` du SQL unitaire) — non bornable en mémoire. Résolu
+  //    CÔTÉ SQL en un lookup batché pg_trgm (index GIN, migration 076). --
+  async function lookupFuzzyNoBrand(normTitles) {
+    const best = new Map(); // normTitle -> { id, sim }
+    const titles = Array.from(new Set(normTitles.filter(Boolean)));
+    if (!titles.length) return best;
+    try {
+      const rows = await prisma.$queryRawUnsafe(`
+        SELECT q.t AS t, s.id AS id, s.sim AS sim, s.brandnorm AS brandnorm
+        FROM unnest($2::text[]) AS q(t)
+        JOIN LATERAL (
+          SELECT id, brandnorm, similarity(normtitle, q.t) AS sim
+          FROM "ProductGroup"
+          WHERE accountid = $1::text AND gtin IS NULL AND normtitle IS NOT NULL
+            AND normtitle % q.t
+            AND similarity(normtitle, q.t) >= $3::double precision
+          ORDER BY sim DESC
+          LIMIT 1
+        ) s ON TRUE
+      `, accountId, titles, FUZZY_SIM_THRESHOLD);
+      for (const r of rows || []) {
+        best.set(r.t, { id: r.id, sim: Number(r.sim) });
+        groupBrandNorm.set(r.id, r.brandnorm || null);
+      }
+    } catch (e) {
+      // Non bloquant : sans ce lookup (ex. pg_trgm/index indisponible), les
+      // offres sans marque retombent sur les seeds du run puis sur un seed.
+      console.warn('⚠️  Lookup fuzzy batché (offres sans marque) échoué:', e.message);
+    }
+    return best;
   }
 
   // ---- Tampons d'écriture ----
@@ -642,88 +717,137 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
     }
   }
 
-  // ---- Cascade en mémoire, séquentielle (une offre voit les groupes créés
-  // par les offres précédentes du run, comme avec les requêtes unitaires) ----
+  // ---- Boucle par tranches : keyset (id > dernier vu). Cascade séquentielle
+  // dans la tranche — une offre voit les groupes créés par les offres
+  // précédentes du run (index des seeds + résolutions batchées). ----
   const nowIso = new Date().toISOString();
+  let total = 0;
   let matched = 0;
-  for (const it of items) {
-    try {
-      const title = it.title || it.originid || it.id;
-      const bKey = brandKey(it.brand, aliasMap);
-      const mpnKey = it.mpn != null && String(it.mpn) !== '' ? String(it.mpn).toLowerCase() : null;
-      let groupId = null;
-      let strategy = null;
-      let confidence = 0;
+  let lastId = '';
+  while (total < limit) {
+    const take = Math.min(scanChunk, limit - total);
+    const items = await prisma.$queryRawUnsafe(`
+      SELECT id, originid, title, brand, gtin, mpn, imageurl, price, currency
+      FROM "FeedItem"
+      WHERE feedid = $1::text AND id > $2::text
+      ORDER BY id ASC
+      LIMIT $3::int
+    `, feedId, lastId, take);
+    if (!items || items.length === 0) break;
+    lastId = items[items.length - 1].id;
+    total += items.length;
 
-      // 1. GTIN exact — find-or-create sur l'index préchargé.
-      const gtin = normalizeGtin(it.gtin);
-      if (gtin) {
-        groupId = gtinMap.get(gtin) || null;
-        if (!groupId) {
-          groupId = crypto.randomUUID();
-          gtinMap.set(gtin, groupId);
-          groupBrandNorm.set(groupId, bKey || null);
-          pendingGtinGroups.push([groupId, accountId, gtin, title, normalizeTitle(title), it.brand || null, bKey || null, it.imageurl || null, nowIso]);
+    // Clés précalculées de la tranche.
+    const metas = items.map((it) => ({
+      it,
+      gtin: normalizeGtin(it.gtin),
+      bKey: brandKey(it.brand, aliasMap) || null,
+      mpnKey: it.mpn != null && String(it.mpn) !== '' ? String(it.mpn).toLowerCase() : null,
+      normTitle: normalizeTitle(it.title),
+    }));
+
+    // Lookups SQL batchés, bornés à la tranche.
+    await lookupGtins(metas.map((m) => m.gtin));
+    await lookupMpns(metas.filter((m) => !m.gtin && m.mpnKey && m.bKey).map((m) => m.mpnKey));
+    const chunkTitleIndex = await loadFuzzyCandidatesByBrand(
+      metas.filter((m) => !m.gtin && m.normTitle && m.bKey).map((m) => m.bKey)
+    );
+    const noBrandBest = await lookupFuzzyNoBrand(
+      metas.filter((m) => !m.gtin && m.normTitle && !m.bKey).map((m) => m.normTitle)
+    );
+
+    for (const m of metas) {
+      const it = m.it;
+      try {
+        const title = it.title || it.originid || it.id;
+        const bKey = m.bKey;
+        const mpnKey = m.mpnKey;
+        let groupId = null;
+        let strategy = null;
+        let confidence = 0;
+
+        // 1. GTIN exact — find-or-create sur les résolutions batchées.
+        if (m.gtin) {
+          groupId = gtinMap.get(m.gtin) || null;
+          if (!groupId) {
+            groupId = crypto.randomUUID();
+            gtinMap.set(m.gtin, groupId);
+            groupBrandNorm.set(groupId, bKey || null);
+            pendingGtinGroups.push([groupId, accountId, m.gtin, title, normalizeTitle(title), it.brand || null, bKey || null, it.imageurl || null, nowIso]);
+          }
+          strategy = 'gtin';
+          confidence = CONFIDENCE.gtin;
         }
-        strategy = 'gtin';
-        confidence = CONFIDENCE.gtin;
-      }
 
-      // 2. MPN + marque canonique.
-      if (!groupId && mpnKey && bKey) {
-        const found = mpnIndex.get(mpnKey + '\u0000' + bKey);
-        if (found) {
-          groupId = found;
-          strategy = 'mpn_brand';
-          confidence = CONFIDENCE.mpn_brand;
-        }
-      }
-
-      // 3. Titre fuzzy (gardé par marque) — sur le titre BRUT de l'offre,
-      //    comme la version unitaire (pas le titre de repli originid/id).
-      if (!groupId) {
-        const normTitle = normalizeTitle(it.title);
-        if (normTitle) {
-          const found = titleIndex.search(normTitle, bKey || null, FUZZY_SIM_THRESHOLD);
+        // 2. MPN + marque canonique.
+        if (!groupId && mpnKey && bKey) {
+          const found = mpnIndex.get(mpnKey + '\u0000' + bKey);
           if (found) {
             groupId = found;
+            strategy = 'mpn_brand';
+            confidence = CONFIDENCE.mpn_brand;
+          }
+        }
+
+        // 3. Titre fuzzy (gardé par marque) — sur le titre BRUT de l'offre,
+        //    comme la version unitaire (pas le titre de repli originid/id).
+        //    Meilleure similarité parmi : candidats DB de la tranche (par
+        //    marque), seeds du run, lookup SQL batché (offres sans marque).
+        if (!groupId && m.normTitle) {
+          let best = null;
+          const candidates = [
+            chunkTitleIndex.searchBest(m.normTitle, bKey || null, FUZZY_SIM_THRESHOLD),
+            runTitleIndex.searchBest(m.normTitle, bKey || null, FUZZY_SIM_THRESHOLD),
+            !bKey ? (noBrandBest.get(m.normTitle) || null) : null,
+          ];
+          for (const cand of candidates) {
+            if (cand && (!best || cand.sim > best.sim)) best = cand;
+          }
+          if (best) {
+            groupId = best.id;
             strategy = 'fuzzy_title';
             confidence = CONFIDENCE.fuzzy_title;
           }
         }
-      }
 
-      // 4. Seed : l'offre crée son produit canonique, immédiatement visible
-      //    des offres suivantes via l'index fuzzy.
-      if (!groupId) {
-        groupId = crypto.randomUUID();
-        groupBrandNorm.set(groupId, bKey || null);
-        const normTitle = normalizeTitle(title);
-        pendingSeedGroups.push([groupId, accountId, null, title, normTitle, it.brand || null, bKey || null, it.imageurl || null, nowIso]);
-        titleIndex.add(groupId, normTitle, bKey || null);
-        strategy = 'seed';
-        confidence = CONFIDENCE.seed;
-      }
-
-      // Index MPN incrémental : cette offre attachée devient trouvable par les
-      // suivantes, clé = (mpn, brandnorm DU GROUPE) comme la requête unitaire.
-      if (mpnKey) {
-        const gBrand = groupBrandNorm.get(groupId);
-        if (gBrand) {
-          const k = mpnKey + '\u0000' + gBrand;
-          if (!mpnIndex.has(k)) mpnIndex.set(k, groupId);
+        // 4. Seed : l'offre crée son produit canonique, immédiatement visible
+        //    des offres suivantes via l'index des seeds du run.
+        if (!groupId) {
+          groupId = crypto.randomUUID();
+          groupBrandNorm.set(groupId, bKey || null);
+          const normTitle = normalizeTitle(title);
+          pendingSeedGroups.push([groupId, accountId, null, title, normTitle, it.brand || null, bKey || null, it.imageurl || null, nowIso]);
+          runTitleIndex.add(groupId, normTitle, bKey || null);
+          strategy = 'seed';
+          confidence = CONFIDENCE.seed;
         }
+
+        // Index MPN incrémental : cette offre attachée devient trouvable par les
+        // suivantes, clé = (mpn, brandnorm DU GROUPE) comme la requête unitaire.
+        if (mpnKey) {
+          const gBrand = groupBrandNorm.get(groupId);
+          if (gBrand) {
+            const k = mpnKey + '\u0000' + gBrand;
+            if (!mpnIndex.has(k)) mpnIndex.set(k, groupId);
+          }
+        }
+
+        pendingAttaches.push([it.id, groupId, strategy, confidence]);
+        matched++;
+      } catch (e) {
+        console.warn(`⚠️  Matching comparateur échoué pour l'offre ${it.id}:`, e.message);
       }
 
-      pendingAttaches.push([it.id, groupId, strategy, confidence]);
-      matched++;
-    } catch (e) {
-      console.warn(`⚠️  Matching comparateur échoué pour l'offre ${it.id}:`, e.message);
+      if (pendingAttaches.length >= MATCH_WRITE_BATCH) {
+        await flushGroupsAndAttaches();
+      }
     }
 
-    if (pendingAttaches.length >= MATCH_WRITE_BATCH) {
-      await flushGroupsAndAttaches();
-    }
+    // Flush en fin de tranche : les groupes créés (et attaches) deviennent
+    // visibles des lookups SQL des tranches suivantes.
+    await flushGroupsAndAttaches();
+
+    if (items.length < take) break;
   }
   await flushGroupsAndAttaches();
 
@@ -731,7 +855,7 @@ async function reconcileFeed(prisma, feedId, accountId, opts = {}) {
   // par offre — c'était le premier poste de coût de l'ancienne version.
   await refreshGroupAggregatesBatch(prisma, Array.from(touchedGroups));
 
-  return { total: items.length, matched };
+  return { total, matched };
 }
 
 /**
