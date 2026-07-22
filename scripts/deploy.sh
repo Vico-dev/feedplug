@@ -1,4 +1,12 @@
 #!/bin/bash
+# ⛔ SCRIPT LEGACY — NE PLUS UTILISER (22/07/2026).
+# Il référence l'instance SQL `feedplug-production-db`, ARRÊTÉE ce jour :
+# instance fantôme jamais branchée à l'app (~130 €/mois pendant des mois),
+# détectée à l'audit de facturation. La prod réelle = `feedplug-db`, déployée
+# via ./deploy-backend-marketing.sh et ./deploy-frontend.sh exclusivement.
+echo "⛔ scripts/deploy.sh est déprécié (instance SQL legacy arrêtée). Utiliser ./deploy-backend-marketing.sh / ./deploy-frontend.sh" >&2
+exit 1
+
 
 # 🚀 Script de déploiement FeedPlug
 echo "🚀 Déploiement de FeedPlug..."
