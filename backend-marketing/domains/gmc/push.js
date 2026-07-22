@@ -147,11 +147,18 @@ function buildProductInput(item, ctx) {
     feedLabel,
     destinationId = null,
     currencyCode = null,
+    translationApplied = false,
     getOptimizedContentForPlatform,
   } = ctx;
 
   const cf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
-  const { title: optTitle, description: optDesc } = getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationId || null });
+  // Destination traduite → seul le contenu PAR DESTINATION (rédigé pour ce
+  // marché) peut écraser item.title/desc (déjà traduits). L'override par
+  // plateforme, en langue source, court-circuiterait la traduction.
+  const { title: optTitle, description: optDesc } = getOptimizedContentForPlatform(item, 'gmc', {
+    destinationId: destinationId || null,
+    allowPlatformFallback: !translationApplied,
+  });
   const title = (optTitle || item.title || '').substring(0, 150);
   const description = (optDesc || '').replace(/<[^>]*>/g, '').substring(0, 5000);
   const availability = toMerchantAvailability(normalizeAvailabilityForGMC(cf.availability || cf.inventory, item.inventory));
@@ -345,9 +352,14 @@ function createGmcPush(deps) {
     console.log(`[gmc-push] account=${accountId} feed=${feedId} merchantId=${conn.merchantid} itemsAfterSqlFilter=${itemsBeforeDestFilter} itemsAfterDestActivation=${items.length} destinationContext=${destinationContext ? destinationContext.slug || destinationContext.id : 'default'}`);
 
     // Traduction par marché — best-effort.
+    // `translationApplied` conditionne la résolution du contenu optimisé plus
+    // bas : quand la destination est traduite, l'override PAR PLATEFORME
+    // (rédigé en langue source) ne doit pas écraser la traduction.
+    let translationApplied = false;
     try {
       const { items: translated, stats } = await translateItemsForDestination(prisma, items, destinationContext, { prisma, accountId });
       items = translated;
+      translationApplied = Boolean(stats && !stats.skipped && ((stats.translated || 0) + (stats.cached || 0) > 0));
       if (stats.quotaExceeded) {
         console.warn('[market-translation] gmc push : plafond IA texte atteint → contenu source (pas de traduction)');
       } else if (!stats.skipped) {
@@ -392,6 +404,7 @@ function createGmcPush(deps) {
         feedLabel,
         destinationId: destinationContext?.id || null,
         currencyCode: destinationContext?.currencyCode || null,
+        translationApplied,
         getOptimizedContentForPlatform,
       });
       try {

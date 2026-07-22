@@ -359,3 +359,32 @@ test('executeGmcPush returns empty result when no items', async () => {
   assert.equal(res.succeeded, 0);
   assert.equal(res.message, 'Aucun produit à pousser');
 });
+
+test('buildProductInput : destination traduite -> l\'override par-plateforme (langue source) ne l\'écrase pas', () => {
+  const { getOptimizedContentForPlatform } = require('../../utils/platform-content');
+  const item = {
+    id: 'i1',
+    title: 'Chaqueta de cuero', // déjà traduit par le pipeline marché (ES)
+    price: '99',
+    currency: 'EUR',
+    customfields: {
+      optimized: { gmc: { title: 'Veste en cuir premium — optimisée FR' } },
+    },
+  };
+  const ctxBase = {
+    contentLanguage: 'es',
+    feedLabel: 'ES',
+    destinationId: 'dest-es',
+    getOptimizedContentForPlatform,
+  };
+  // Bug historique : sans le flag, l'optimisé FR écrasait la traduction.
+  const before = buildProductInput(item, { ...ctxBase, translationApplied: false });
+  assert.equal(before.productAttributes.title, 'Veste en cuir premium — optimisée FR');
+  // Fix : traduction appliquée -> le par-plateforme est ignoré, item.title (traduit) gagne.
+  const after = buildProductInput(item, { ...ctxBase, translationApplied: true });
+  assert.equal(after.productAttributes.title, 'Chaqueta de cuero');
+  // Le contenu PAR DESTINATION, lui, garde toujours la priorité (rédigé pour ce marché).
+  item.customfields.optimizedDestinations = { 'dest-es': { platform: 'gmc', title: 'Chaqueta de cuero premium — ES' } };
+  const destWins = buildProductInput(item, { ...ctxBase, translationApplied: true });
+  assert.equal(destWins.productAttributes.title, 'Chaqueta de cuero premium — ES');
+});

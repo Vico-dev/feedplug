@@ -126,7 +126,13 @@ function getOptimizedContentForPlatform(item, platform, options = {}) {
   let description = descRaw || (item.title || '').substring(0, 500);
   let highlights = [];
 
-  const storedContent = getStoredOptimizedContent(cf, platformKey, { destinationId: options.destinationId });
+  const storedContent = getStoredOptimizedContent(cf, platformKey, {
+    destinationId: options.destinationId,
+    // Transmis (et pas seulement accepté) : les pushs traduits s'en servent
+    // pour interdire à l'override par-plateforme (langue source) d'écraser
+    // la traduction par marché — seul le par-destination a ce droit.
+    allowPlatformFallback: options.allowPlatformFallback,
+  });
   if (storedContent.title) {
     title = storedContent.title;
   }
