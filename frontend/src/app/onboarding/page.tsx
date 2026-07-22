@@ -2,7 +2,7 @@
 
 import { Suspense } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { apiClient } from "@/lib/api";
 import { SESSION_API_CACHE_KEYS, readSessionApiCache, writeSessionApiCache } from "@/lib/session-api-cache";
@@ -107,14 +107,22 @@ function OnboardingPageContent() {
   // nom de compte, on la pré-provisionne en arrière-plan pour sauter cet écran
   // et passer directement à la connexion de source. Reste un fallback : si le
   // PUT échoue, le formulaire s'affiche normalement.
+  // Garde « une seule fois » par ref, PAS par état : mettre `autoProvisioning`
+  // dans les dépendances de l'effet (bug 22/07/2026) le faisait s'auto-relancer
+  // dès `setAutoProvisioning(true)` → la passe de nettoyage posait cancelled=true
+  // sur la requête en vol → le `finally` gardé par `!cancelled` ne remettait
+  // JAMAIS le drapeau à false → spinner infini pour TOUT nouveau compte.
+  const autoProvisionStartedRef = useRef(false);
   useEffect(() => {
-    if (companyInfoLoading || autoProvisioning) return;
+    if (companyInfoLoading) return;
     if (!companyInfo || companyInfo.hasCompletedCompanyInfo) return;
     const inferredName = (user?.account?.name || "").trim();
     if (!inferredName) return;
+    if (autoProvisionStartedRef.current) return;
+    autoProvisionStartedRef.current = true;
     let cancelled = false;
+    setAutoProvisioning(true);
     (async () => {
-      setAutoProvisioning(true);
       try {
         await apiClient.put("/account/company-info", { companyName: inferredName });
         if (cancelled) return;
@@ -133,13 +141,14 @@ function OnboardingPageContent() {
         });
       } catch {
         // Fallback : on laisse le formulaire s'afficher (pré-rempli ci-dessous).
-        if (!cancelled) setCompanyName(inferredName);
+        setCompanyName(inferredName);
       } finally {
-        if (!cancelled) setAutoProvisioning(false);
+        // TOUJOURS relâcher le drapeau — le laisser à true est précisément le bug.
+        setAutoProvisioning(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [companyInfoLoading, companyInfo, autoProvisioning, user?.account?.name, user?.email]);
+  }, [companyInfoLoading, companyInfo, user?.account?.name, user?.email]);
 
   const handleSubmitCompanyInfo = async (e: React.FormEvent) => {
     e.preventDefault();
