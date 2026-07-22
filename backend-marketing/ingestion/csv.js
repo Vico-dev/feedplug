@@ -1,6 +1,5 @@
 const crypto = require('crypto');
 const { analyzeProduct, enrichProduct } = require('../enrichment/auto-enrichment');
-const { createRevision } = require('../lib/revisions');
 const { DEFAULT_FETCH_TIMEOUT_MS } = require('../lib/resilience');
 const { safeFetch } = require('../lib/safe-url');
 
@@ -40,6 +39,95 @@ const {
 	getRowValueCaseInsensitive,
 	mapRowToItem,
 } = require('./csv-mapping');
+
+// Import par lots (flux >10k) : les écritures FeedItem/FeedItemRevision sont
+// accumulées puis flushées en multi-row VALUES toutes les INGEST_WRITE_BATCH
+// lignes. 500 lignes × 21 colonnes = 10 500 paramètres, loin de la limite
+// protocole PostgreSQL (65 535). Réduit ~4 requêtes/produit à ~4 requêtes/lot.
+const INGEST_WRITE_BATCH = Math.max(1, Number(process.env.INGEST_WRITE_BATCH || 500));
+
+// Colonnes (et casts) du INSERT batché FeedItem — même liste que l'INSERT
+// unitaire historique, l'ordre des paramètres par ligne doit la suivre.
+const FEEDITEM_INSERT_COLUMNS = [
+	['id', 'text'], ['feedid', 'text'], ['originid', 'text'], ['url', 'text'], ['title', 'text'],
+	['descriptionhtml', 'text'], ['descriptiontext', 'text'], ['imageurl', 'text'], ['brand', 'text'],
+	['sku', 'text'], ['gtin', 'text'], ['mpn', 'text'], ['condition', 'text'], ['price', 'numeric'],
+	['currency', 'text'], ['inventory', 'int'], ['publishedat', 'timestamptz'], ['updatedat', 'timestamptz'],
+	['contenthash', 'text'], ['createdat', 'timestamptz'], ['customfields', 'jsonb'],
+];
+
+// Colonnes (et casts) du UPDATE batché (flux : produit existant, hash changé).
+// v.id en tête pour la jointure ; les autres suivent l'UPDATE unitaire historique.
+const FEEDITEM_UPDATE_COLUMNS = [
+	['id', 'text'], ['url', 'text'], ['title', 'text'], ['descriptionhtml', 'text'], ['descriptiontext', 'text'],
+	['imageurl', 'text'], ['brand', 'text'], ['sku', 'text'], ['gtin', 'text'], ['mpn', 'text'],
+	['condition', 'text'], ['price', 'numeric'], ['currency', 'text'], ['inventory', 'int'],
+	['publishedat', 'timestamptz'], ['updatedat', 'timestamptz'], ['contenthash', 'text'], ['customfields', 'jsonb'],
+];
+
+/** Construit la liste `($1::text, $2::text, …), (…)` pour un batch de lignes. */
+function buildValuesPlaceholders(columns, rowCount, startAt = 1) {
+	const groups = [];
+	let p = startAt;
+	for (let r = 0; r < rowCount; r++) {
+		groups.push('(' + columns.map(([, cast]) => `$${p++}::${cast}`).join(', ') + ')');
+	}
+	return groups.join(', ');
+}
+
+/** INSERT multi-row des nouveaux FeedItem (une requête pour tout le lot). */
+async function flushFeedItemInserts(prisma, rows) {
+	if (!rows.length) return;
+	const cols = FEEDITEM_INSERT_COLUMNS.map(([c]) => c).join(', ');
+	await prisma.$executeRawUnsafe(
+		`INSERT INTO "FeedItem" (${cols}) VALUES ${buildValuesPlaceholders(FEEDITEM_INSERT_COLUMNS, rows.length)}`,
+		...rows.flat()
+	);
+}
+
+/** UPDATE multi-row des FeedItem modifiés (jointure sur VALUES). */
+async function flushFeedItemUpdates(prisma, rows) {
+	if (!rows.length) return;
+	const colNames = FEEDITEM_UPDATE_COLUMNS.map(([c]) => c);
+	const setClause = colNames.slice(1).map((c) => `${c} = v.${c}`).join(', ');
+	await prisma.$executeRawUnsafe(
+		`UPDATE "FeedItem" AS fi SET ${setClause}
+		 FROM (VALUES ${buildValuesPlaceholders(FEEDITEM_UPDATE_COLUMNS, rows.length)}) AS v(${colNames.join(', ')})
+		 WHERE fi.id = v.id`,
+		...rows.flat()
+	);
+}
+
+/** UPDATE multi-row customfields seuls (hash inchangé mais mapping/champs modifiés). */
+async function flushCustomFieldsUpdates(prisma, rows) {
+	if (!rows.length) return;
+	const cols = [['id', 'text'], ['customfields', 'jsonb'], ['updatedat', 'timestamptz']];
+	await prisma.$executeRawUnsafe(
+		`UPDATE "FeedItem" AS fi SET customfields = v.customfields, updatedat = v.updatedat
+		 FROM (VALUES ${buildValuesPlaceholders(cols, rows.length)}) AS v(id, customfields, updatedat)
+		 WHERE fi.id = v.id`,
+		...rows.flat()
+	);
+}
+
+/**
+ * INSERT multi-row des révisions d'ingestion. Best-effort comme createRevision :
+ * table absente (migration non appliquée) ou erreur -> warn, jamais bloquant.
+ */
+async function flushRevisionInserts(prisma, rows) {
+	if (!rows.length) return;
+	const cols = [['id', 'text'], ['feeditemid', 'text'], ['snapshotjson', 'jsonb'], ['source', 'text']];
+	try {
+		await prisma.$executeRawUnsafe(
+			`INSERT INTO "FeedItemRevision" (id, feeditemid, snapshotjson, source, operationid, createdat)
+			 SELECT v.id, v.feeditemid, v.snapshotjson, v.source, NULL, NOW()
+			 FROM (VALUES ${buildValuesPlaceholders(cols, rows.length)}) AS v(id, feeditemid, snapshotjson, source)`,
+			...rows.flat()
+		);
+	} catch (revErr) {
+		console.warn('⚠️ Révisions ingestion (lot) non créées:', revErr.message);
+	}
+}
 
 function buildIngestionSnapshot(item, finalCustomFields, priceValue) {
 	return {
@@ -88,8 +176,10 @@ function computeHash(obj) {
 	return crypto.createHash('sha256').update(s).digest('hex');
 }
 
-module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed, csvUrl, csvText }) {
+module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed, csvUrl, csvText, background = false }) {
 	// csvUrl OU csvText requis (csvText = contenu déjà récupéré, ex. depuis GCS)
+	// `background` : appel depuis le worker de jobs (Cloud Tasks) — hors requête
+	// utilisateur, le plafond synchrone est remplacé par le plafond background.
 	if (!csvUrl && !csvText) throw new Error('csvUrl ou csvText requis');
 	if (!feed?.id) throw new Error('feed manquant');
 
@@ -147,11 +237,16 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		console.log(`📊 ${totalFetched} lignes parsées`);
 
 		// B5 — plafond d'ingestion synchrone : au-delà, l'import dépasserait le
-		// timeout Cloud Run (300 s) ou la mémoire (2 Gi). Plafond levé une fois
-		// l'ingestion externalisée en background (cf. PLAN_REMEDIATION_BLOQUANTS.md).
+		// timeout Cloud Run (300 s) ou la mémoire (2 Gi). En background (worker
+		// Cloud Tasks, cf. PLAN_REMEDIATION_BLOQUANTS.md), le plafond passe à
+		// MAX_INGEST_PRODUCTS_BACKGROUND : garde-fou mémoire, pas garde-fou temps.
 		const MAX_INGEST_PRODUCTS = Number(process.env.MAX_INGEST_PRODUCTS || 5000);
-		if (records.length > MAX_INGEST_PRODUCTS) {
-			const err = new Error(`Catalogue trop volumineux pour l'import synchrone : ${records.length} produits (max ${MAX_INGEST_PRODUCTS}). Contactez-nous pour activer l'import par lots.`);
+		const MAX_INGEST_PRODUCTS_BACKGROUND = Number(process.env.MAX_INGEST_PRODUCTS_BACKGROUND || 200000);
+		const ingestCap = background ? MAX_INGEST_PRODUCTS_BACKGROUND : MAX_INGEST_PRODUCTS;
+		if (records.length > ingestCap) {
+			const err = new Error(background
+				? `Catalogue trop volumineux même pour l'import par lots : ${records.length} produits (max ${MAX_INGEST_PRODUCTS_BACKGROUND}).`
+				: `Catalogue trop volumineux pour l'import synchrone : ${records.length} produits (max ${MAX_INGEST_PRODUCTS}). Contactez-nous pour activer l'import par lots.`);
 			err.statusCode = 413;
 			err.code = 'INGEST_TOO_LARGE';
 			throw err;
@@ -194,6 +289,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		// (N requêtes). On remplace ces N SELECT par un lookup O(1) en mémoire.
 		// Même approche que l'ingestion Shopify (existingRows préchargés).
 		const existingByOriginId = new Map();
+		let preloadFailed = false;
 		try {
 			const existingRows = await prisma.$queryRawUnsafe(
 				`SELECT * FROM \"FeedItem\" WHERE feedid = $1::text`,
@@ -204,7 +300,24 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			}
 			console.log(`📦 Préchargement: ${existingByOriginId.size} produit(s) existant(s) (1 requête, N+1 supprimé)`);
 		} catch (preErr) {
+			preloadFailed = true;
 			console.warn('⚠️ Préchargement existants échoué, fallback SELECT par produit:', preErr.message);
+		}
+
+		// Tampons d'écriture par lots (flushés toutes les INGEST_WRITE_BATCH lignes
+		// et en fin de boucle). L'ordre du flush garantit les FK : les FeedItem
+		// (insert puis update) partent AVANT leurs révisions.
+		const pendingInserts = [];
+		const pendingUpdates = [];
+		const pendingCfUpdates = [];
+		const pendingRevisions = [];
+		const pendingCount = () =>
+			pendingInserts.length + pendingUpdates.length + pendingCfUpdates.length;
+		async function flushPendingWrites() {
+			await flushFeedItemInserts(prisma, pendingInserts.splice(0));
+			await flushFeedItemUpdates(prisma, pendingUpdates.splice(0));
+			await flushCustomFieldsUpdates(prisma, pendingCfUpdates.splice(0));
+			await flushRevisionInserts(prisma, pendingRevisions.splice(0));
 		}
 
 		for (let i = 0; i < records.length; i++) {
@@ -347,7 +460,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			// (Sprint 2 : remplace le SELECT par produit). Fallback SELECT unitaire
 			// uniquement si le préchargement a échoué (Map vide alors qu'il y a des items).
 			let existing = existingByOriginId.get(String(originId)) || null;
-			if (!existing && existingByOriginId.size === 0) {
+			if (!existing && preloadFailed) {
 				const existingResult = await prisma.$queryRawUnsafe(`
 					SELECT * FROM "FeedItem" WHERE feedid = $1::text AND originid = $2::text LIMIT 1
 				`, feed.id, originId).catch(() => []);
@@ -397,22 +510,20 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				}
 				
 				const finalCustomFieldsJson = JSON.stringify(finalCustomFields);
-				
-				await prisma.$executeRawUnsafe(`
-					INSERT INTO "FeedItem" (id, feedid, originid, url, title, descriptionhtml, descriptiontext, imageurl, brand, sku, gtin, mpn, condition, price, currency, inventory, publishedat, updatedat, contenthash, createdat, customfields)
-					VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::text, $13::text, $14::numeric, $15::text, $16::int, $17::timestamptz, $18::timestamptz, $19::text, $20::timestamptz, $21::jsonb)
-				`, 
-					itemId, feed.id, originId, item.url || null, item.title || originId, 
+
+				// Ordre = FEEDITEM_INSERT_COLUMNS. Flush par lot en fin de tour.
+				pendingInserts.push([
+					itemId, feed.id, originId, item.url || null, item.title || originId,
 					item.descriptionHtml || null, item.descriptionText || null, item.imageUrl || null,
 					item.brand || null, item.sku || null, item.gtin || null, item.mpn || null, item.condition || null,
 					priceValue, item.currency || null,
 					item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
 					itemNow, contentHash, itemNow, finalCustomFieldsJson
-				);
+				]);
 				try {
 					const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
 					snap.title = item.title || originId;
-					await createRevision(prisma, itemId, snap, 'ingestion');
+					pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), itemId, JSON.stringify(snap), 'ingestion']);
 				} catch (revErr) {
 					console.warn('⚠️ Révision ingestion (insert) non créée:', revErr.message);
 				}
@@ -452,25 +563,19 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					// Continuer avec les customFields originaux en cas d'erreur
 				}
 				
-				await prisma.$executeRawUnsafe(`
-					UPDATE "FeedItem" 
-					SET url = $1::text, title = $2::text, descriptionhtml = $3::text, descriptiontext = $4::text, 
-					    imageurl = $5::text, brand = $6::text, sku = $7::text, gtin = $8::text, mpn = $9::text, condition = $10::text,
-					    price = $11::numeric, currency = $12::text,
-					    inventory = $13::int, publishedat = $14::timestamptz, updatedat = $15::timestamptz, contenthash = $16::text,
-					    customfields = $17::jsonb
-					WHERE id = $18::text
-				`, 
+				// Ordre = FEEDITEM_UPDATE_COLUMNS (id en tête). Flush par lot en fin de tour.
+				pendingUpdates.push([
+					existing.id,
 					item.url || null, item.title || originId, item.descriptionHtml || null, item.descriptionText || null,
-					item.imageUrl || null, item.brand || null, item.sku || null, item.gtin || null, item.mpn || null, item.condition || null,
-					priceValue, item.currency || null,
+					item.imageUrl || null, item.brand || null, item.sku || null, item.gtin || null, item.mpn || null,
+					item.condition || null, priceValue, item.currency || null,
 					item.inventory ? Number(item.inventory) : null, item.publishedAt ? new Date(item.publishedAt).toISOString() : null,
-					itemNow, contentHash, JSON.stringify(finalCustomFields), existing.id
-				);
+					itemNow, contentHash, JSON.stringify(finalCustomFields)
+				]);
 				try {
 					const snap = buildIngestionSnapshot(item, finalCustomFields, priceValue);
 					snap.title = item.title || originId;
-					await createRevision(prisma, existing.id, snap, 'ingestion');
+					pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), existing.id, JSON.stringify(snap), 'ingestion']);
 				} catch (revErr) {
 					console.warn('⚠️ Révision ingestion (update) non créée:', revErr.message);
 				}
@@ -499,11 +604,8 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					if (i < 3) {
 						console.log(`💾 Produit ${i+1} UPDATE customFields:`, Object.keys(customFields).length, 'champs (existant:', existingCustomFieldsCount, ', mapping:', mappingKeysCount, ')');
 					}
-					await prisma.$executeRawUnsafe(`
-						UPDATE "FeedItem" 
-						SET customfields = $1::jsonb, updatedat = $2::timestamptz
-						WHERE id = $3::text
-					`, customFieldsStr, itemNow, existing.id);
+					// Ordre = (id, customfields, updatedat). Flush par lot en fin de tour.
+					pendingCfUpdates.push([existing.id, customFieldsStr, itemNow]);
 					try {
 						const snap = {
 							title: existing.title,
@@ -521,7 +623,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 							condition: existing.condition,
 							customfields: typeof customFields === 'object' ? customFields : {}
 						};
-						await createRevision(prisma, existing.id, snap, 'ingestion');
+						pendingRevisions.push(['rev_' + crypto.randomBytes(12).toString('hex'), existing.id, JSON.stringify(snap), 'ingestion']);
 					} catch (revErr) {
 						console.warn('⚠️ Révision ingestion (customFields) non créée:', revErr.message);
 					}
@@ -533,7 +635,16 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					totalSkipped++;
 				}
 			}
+
+			// Flush par lots : borne la mémoire des tampons et garde des requêtes
+			// de taille constante quel que soit le volume du flux.
+			if (pendingCount() >= INGEST_WRITE_BATCH) {
+				await flushPendingWrites();
+			}
 		}
+
+		// Dernier lot (reste < INGEST_WRITE_BATCH).
+		await flushPendingWrites();
 
 		const finishedAt = new Date().toISOString();
 		await prisma.$executeRawUnsafe(`

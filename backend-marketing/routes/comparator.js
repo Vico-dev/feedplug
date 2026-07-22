@@ -97,7 +97,7 @@ function isValidApprovalStatus(s) {
   return typeof s === 'string' && APPROVAL_STATUSES.includes(s);
 }
 
-function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFromUrl }) {
+function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFromUrl, enqueueBackgroundJob, JOB_TYPES }) {
   const COMPARATOR_ACCOUNT_ID =
     (typeof process.env.COMPARATOR_ACCOUNT_ID === 'string' && process.env.COMPARATOR_ACCOUNT_ID.trim())
       ? process.env.COMPARATOR_ACCOUNT_ID.trim()
@@ -278,6 +278,25 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
       const csvUrl = config && typeof config === 'object' ? config.csvUrl : null;
       if (!csvUrl) {
         return res.status(400).json({ message: 'csvUrl absent de la configuration de la source' });
+      }
+
+      // Flux >10k (import par lots) : avec INGESTION_BACKGROUND=1 on enfile un
+      // job INGESTION_RUN et on répond 202 { ingestionRunId } — même contrat que
+      // POST /api/v1/ingestion/feeds/:id/runs. `body.sync: true` force l'ancien
+      // chemin synchrone (petits flux, scripts qui attendent le résultat).
+      const backgroundOn = String(process.env.INGESTION_BACKGROUND || '').trim() === '1';
+      if (backgroundOn && !(req.body && req.body.sync === true) && typeof enqueueBackgroundJob === 'function' && JOB_TYPES) {
+        const ingestionRunId = require('crypto').randomUUID();
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO "IngestionRun" (id, feedid, status, scheduledat) VALUES ($1::text, $2::text, 'PENDING', NOW())`,
+          ingestionRunId, row.feedid
+        );
+        await enqueueBackgroundJob(
+          JOB_TYPES.INGESTION_RUN,
+          { feedId: row.feedid, accountId: COMPARATOR_ACCOUNT_ID, ingestionRunId },
+          { dedupKey: `ingest:${row.feedid}`, dedupWindowMs: 5000 }
+        );
+        return res.status(202).json({ feedId: row.feedid, ingestionRunId, status: 'PENDING' });
       }
 
       const result = await ingestCsvFromUrl({ prisma, feed: { id: row.feedid }, csvUrl });

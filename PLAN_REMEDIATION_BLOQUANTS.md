@@ -75,6 +75,37 @@ Grille proposée (config-driven, surchargeable env, **à valider business**) :
 - `scheduleAutoX` → Cloud Task nommée `accountId-feedId-window` (dédup native = debounce distribué).
 - Ingestion en background (202 + polling `IngestionRun`), batching `INSERT … ON CONFLICT` + `$transaction` (règle aussi le N+1).
 
+### B-PROPER bis — Import par lots >10k + matching batché — FAIT côté code le 2026-07-17
+Déclencheur : onboarding de 65 programmes AWIN — Voghion FR (~71k) et Pneus FR (~71k)
+inimportables (413 `INGEST_TOO_LARGE`), sources mises en `PAUSED` en prod ; matching
+`reconcileFeed` à ~1,3 offre/s sur les flux sans GTIN (≈2 h 30 pour 12k offres).
+
+**Code livré (branche `feat/matching-brandnorm`)** :
+- `ingestion/csv.js` : écritures FeedItem/révisions par lots de 500 (multi-row VALUES) ;
+  option `background: true` (posée par le worker `runIngestionJob`) qui remplace
+  `MAX_INGEST_PRODUCTS` par `MAX_INGEST_PRODUCTS_BACKGROUND` (défaut 200k).
+- `routes/ingestion.js` (`/scheduled-runs`) et `routes/comparator.js` (`/internal/ingest`) :
+  avec `INGESTION_BACKGROUND=1`, enfilage d'un job `INGESTION_RUN` (IngestionRun
+  PENDING + 202) au lieu de l'ingestion en ligne.
+- `domains/comparator/matching.js` : `reconcileFeed` réécrit par lots — index
+  GTIN / MPN+marque / trigrammes de titres préchargés en 3 requêtes, cascade résolue
+  en mémoire (parité pg_trgm vérifiée à 3e-8 près), écritures groupées, agrégats
+  set-based. Bench local : 12k offres en ~0,6 s et 39 requêtes SQL (avant :
+  ~5 requêtes/offre). Tests d'intégration Cas 1-7 verts sur Postgres + pg_trgm.
+- `lib/jobs.js` : `dispatchDeadline` 1800 s sur les Cloud Tasks (sinon retry à 10 min
+  en plein run) ; `cloudbuild` : `--timeout 900`, `MAX_INGEST_PRODUCTS_BACKGROUND`.
+
+**Runbook d'activation (OPS, dans l'ordre)** :
+1. `gcloud tasks queues create feedplug-jobs --location=europe-west1 --project=feedplug-prod`
+2. IAM : rôle `roles/cloudtasks.enqueuer` au SA runtime Cloud Run (+ OIDC facultatif).
+3. Ajouter à `--set-env-vars` : `CLOUD_TASKS_QUEUE`, `CLOUD_TASKS_WORKER_BASE_URL`,
+   puis `INGESTION_BACKGROUND=1` (voir commentaires cloudbuild). Vérifier le log
+   `[jobs] mode=cloud-tasks` au boot AVANT d'activer `INGESTION_BACKGROUND`.
+4. Dé-pauser les sources : **UNE SEULE** source Voghion FR (garder la plus complète,
+   laisser les 12 quasi-doublons en `PAUSED`) + Pneus FR :
+   `UPDATE "FeedSource" SET status = 'ACTIVE' WHERE id IN ('<voghion-fr-id>', '<pneus-fr-id>');`
+5. Suivre le premier run : `SELECT * FROM "IngestionRun" WHERE feedid = ... ORDER BY startedat DESC LIMIT 5;`
+
 ---
 
 ## EPIC C — B6 : Réparer l'A/B testing

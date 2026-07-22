@@ -196,6 +196,14 @@ async function enqueueCloudTask(type, payload, opts, cfg) {
   const task = {
     name: cfg.queue + '/tasks/' + taskName,
     httpRequest: httpRequest,
+    // Deadline de dispatch : delai que Cloud Tasks accorde au worker avant de
+    // considerer la tentative echouee et de re-enfiler (defaut plateforme :
+    // 10 min). Les ingestions par lots (flux 70k+) peuvent depasser 10 min ;
+    // sans cette deadline elargie, la tache serait retentee EN PLEIN RUN
+    // (double ingestion concurrente). Borne Cloud Tasks : 15 s - 30 min.
+    dispatchDeadline: {
+      seconds: Math.min(1800, Math.max(15, Number(process.env.JOBS_DISPATCH_DEADLINE_S || 1800))),
+    },
   };
   const scheduleDelayMs = opts.scheduleDelayMs || 0;
   if (scheduleDelayMs > 0) {

@@ -1774,6 +1774,33 @@ function registerIngestionRoutes(app, {
           // Exécuter l'ingestion
           console.log(`🔄 Exécution automatique du feed ${feed.feed_name} (${feed.feed_id}) à ${scheduleTime || 'sans horaire (quotidien)'}`);
 
+          // Ingestion externalisée (flux >10k, cf. PLAN_REMEDIATION_BLOQUANTS.md) :
+          // avec INGESTION_BACKGROUND=1, le scheduler n'ingère plus en ligne — il
+          // crée un IngestionRun PENDING et enfile un job INGESTION_RUN (Cloud
+          // Tasks en prod : retries + plein CPU côté worker). lastrunat est avancé
+          // dès l'enqueue (tentative comptée) pour ne pas ré-enfiler au tick
+          // suivant ; runIngestionJob le re-bump à la fin du run réussi.
+          if (String(process.env.INGESTION_BACKGROUND || '').trim() === '1') {
+            const ingestionRunId = require('crypto').randomUUID();
+            await prisma.$executeRawUnsafe(
+              `INSERT INTO "IngestionRun" (id, feedid, status, scheduledat) VALUES ($1::text, $2::text, 'PENDING', NOW())`,
+              ingestionRunId, feed.feed_id
+            );
+            await enqueueBackgroundJob(
+              JOB_TYPES.INGESTION_RUN,
+              { feedId: feed.feed_id, accountId: feed.accountid, ingestionRunId },
+              { dedupKey: `ingest:${feed.feed_id}`, dedupWindowMs: 60000 }
+            );
+            await prisma.$executeRawUnsafe(
+              `UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text`,
+              now.toISOString(), feed.source_id
+            );
+            results.executed++;
+            results.enqueued = (results.enqueued || 0) + 1;
+            console.log(`📤 Feed ${feed.feed_name} (${feed.feed_id}) enfilé en background (run ${ingestionRunId})`);
+            continue;
+          }
+
           const sourceConfig = feed.configjson || {};
           const connector = feed.connector;
 

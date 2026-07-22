@@ -37,19 +37,27 @@ function createInMemoryPrisma() {
     async $executeRawUnsafe(sql, ...args) {
       const s = String(sql).trim();
       if (/^INSERT INTO "FeedItem"/.test(s)) {
-        // args: id, feedid, originid, ... contenthash @ index 18
-        const [id, feedid, originid] = args;
-        const contenthash = args[18];
-        const key = `${feedid}::${originid}`;
-        // Simule la contrainte unique : insert d'une clé existante = erreur.
-        if (items.has(key)) {
-          const e = new Error('duplicate key value violates unique constraint "uniq_feeditem_feed_origin"');
-          e.code = 'P2010';
-          throw e;
+        // Insert par lots (multi-row VALUES) : les paramètres arrivent par
+        // groupes de 21 (FEEDITEM_INSERT_COLUMNS de ingestion/csv.js) —
+        // id, feedid, originid, ... contenthash @ offset 18. On rejoue la
+        // contrainte unique ligne par ligne, comme PostgreSQL.
+        const COLS = 21;
+        for (let o = 0; o < args.length; o += COLS) {
+          const id = args[o];
+          const feedid = args[o + 1];
+          const originid = args[o + 2];
+          const contenthash = args[o + 18];
+          const key = `${feedid}::${originid}`;
+          // Simule la contrainte unique : insert d'une clé existante = erreur.
+          if (items.has(key)) {
+            const e = new Error('duplicate key value violates unique constraint "uniq_feeditem_feed_origin"');
+            e.code = 'P2010';
+            throw e;
+          }
+          items.set(key, { id, feedid, originid, contenthash, customfields: {} });
+          stats.inserts++;
         }
-        items.set(key, { id, feedid, originid, contenthash, customfields: {} });
-        stats.inserts++;
-        return 1;
+        return args.length / COLS;
       }
       return 1; // UPDATE etc. comptés via la 1re passe
     },

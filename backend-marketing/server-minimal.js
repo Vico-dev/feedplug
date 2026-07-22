@@ -3202,7 +3202,9 @@ async function runIngestionJob({ feedId, accountId, ingestionRunId }) {
         }
       }
       if (!csvUrl && !csvText) throw new Error('csvUrl/gcsPath manquant');
-      result = await ingestCsvFromUrl({ prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText });
+      // background: true — hors requête utilisateur (worker Cloud Tasks), le
+      // plafond passe à MAX_INGEST_PRODUCTS_BACKGROUND (flux >10k, import par lots).
+      result = await ingestCsvFromUrl({ prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText, background: true });
     } else {
       throw new Error('Connecteur non supporté en background: ' + connector);
     }
@@ -6274,6 +6276,9 @@ registerComparatorRoutes(app, {
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   ingestCsvFromUrl,
+  // Ingestion background des flux comparateur >10k (INGESTION_BACKGROUND=1).
+  enqueueBackgroundJob,
+  JOB_TYPES,
 });
 
 const { registerComparateurRoutes } = require('./routes/comparateur');
