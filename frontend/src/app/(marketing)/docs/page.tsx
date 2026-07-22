@@ -48,7 +48,7 @@ export default function DocsIndexPage() {
           Documentation FeedPlug
         </h1>
         <p style={{ color: "var(--ink-2)", fontSize: "1.05rem", marginBottom: 16, lineHeight: 1.7 }}>
-          Cette documentation s&apos;adresse aux e-commerçants et équipes qui gèrent leurs flux produits (feed) pour Google Shopping, Google Merchant Center, Meta, Amazon et les marketplaces (Cdiscount, Mirakl, Fnac, Rakuten). Vous y trouverez comment importer vos catalogues, les optimiser avec le score et l&apos;enrichissement IA, et exporter des flux conformes vers chaque canal.
+          Cette documentation s&apos;adresse aux e-commerçants et équipes qui gèrent leurs flux produits (feed) pour Google Shopping, Google Merchant Center, Meta, TikTok et les marketplaces (Cdiscount, Rakuten). Vous y trouverez comment importer vos catalogues, les optimiser avec le score et l&apos;enrichissement IA, et exporter des flux conformes vers chaque canal.
         </p>
         <p style={{ color: "var(--ink-2)", fontSize: "1rem", marginBottom: 0, lineHeight: 1.7 }}>
           FeedPlug centralise un seul catalogue et génère des exports adaptés aux exigences de chaque plateforme — plus besoin de maintenir plusieurs fichiers ou d&apos;intégrer des APIs. Les guides ci-dessous détaillent les sources (Shopify, fichiers), le catalogue et le score qualité, l&apos;enrichissement IA, l&apos;export vers Google Merchant Center et les marketplaces, ainsi que le démarrage pas à pas.
@@ -66,7 +66,7 @@ export default function DocsIndexPage() {
         Export et canaux
       </h2>
       <p style={{ color: "var(--ink-2)", fontSize: 15, marginBottom: 24, lineHeight: 1.6 }}>
-        Une fois votre catalogue importé et optimisé, vous créez des flux d&apos;export vers Google Merchant Center (Google Shopping), Meta, Amazon, Cdiscount, Mirakl ou d&apos;autres marketplaces. Chaque canal reçoit le format attendu (flux XML, CSV, attributs obligatoires). Le guide <Link href="/docs/export" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Export et flux</Link> explique la connexion à Google Merchant Center et la génération des flux. Pour améliorer la conformité et la qualité de vos fiches, consultez le <Link href="/docs/score" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Score FeedPlug</Link> et le <Link href="/docs/glossaire" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Glossaire</Link> (GTIN, MPN, Google Product Category, etc.).
+        Une fois votre catalogue importé et optimisé, vous créez des flux d&apos;export vers Google Merchant Center (Google Shopping), Meta, Cdiscount, Rakuten ou d&apos;autres canaux. Chaque canal reçoit le format attendu (flux CSV, attributs obligatoires). Le guide <Link href="/docs/export" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Export et flux</Link> explique la connexion à Google Merchant Center et la génération des flux. Pour améliorer la conformité et la qualité de vos fiches, consultez le <Link href="/docs/score" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Score FeedPlug</Link> et le <Link href="/docs/glossaire" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Glossaire</Link> (GTIN, MPN, Google Product Category, etc.).
       </p>
 
       <h2 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: 12, marginTop: 32 }}>

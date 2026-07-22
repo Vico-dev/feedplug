@@ -46,8 +46,8 @@ export default function TarifsPage() {
             },
             {
               href: "/feed-produit-amazon-shopify",
-              label: "Amazon + Shopify",
-              body: "Estructura variantes, GTIN y atributos criticos antes de exportar a Seller Central.",
+              label: "Amazon + Shopify (beta)",
+              body: "Prepara variantes, GTIN y atributos criticos para estar listo cuando abra la conexion Amazon.",
             },
             {
               href: "/feed-produit-chatgpt",
@@ -79,8 +79,8 @@ export default function TarifsPage() {
               },
               {
                 href: "/feed-produit-amazon-shopify",
-                label: "Amazon + Shopify",
-                body: "Structure variants, GTINs, and critical attributes before exporting to Seller Central.",
+                label: "Amazon + Shopify (beta)",
+                body: "Structure variants, GTINs, and critical attributes so you are ready when the Amazon connection opens.",
               },
               {
                 href: "/feed-produit-chatgpt",
@@ -111,8 +111,8 @@ export default function TarifsPage() {
               },
               {
                 href: "/feed-produit-amazon-shopify",
-                label: "Amazon + Shopify",
-                body: "Structurez variantes, GTIN et attributs critiques avant export vers Seller Central.",
+                label: "Amazon + Shopify (bêta)",
+                body: "Structurez variantes, GTIN et attributs critiques pour être prêt à l'ouverture de la connexion Amazon.",
               },
               {
                 href: "/feed-produit-chatgpt",
@@ -141,6 +141,8 @@ export default function TarifsPage() {
   }, [productTier, channelCount]);
 
   const togglePlatform = (id: string) => {
+    // Les canaux « Bientôt » (comingSoon) ne sont pas sélectionnables et ne comptent pas.
+    if (CHANNEL_PLATFORMS.find((p) => p.id === id)?.comingSoon) return;
     setSelectedPlatformIds((prev) =>
       prev.includes(id)
         ? prev.filter((p) => p !== id)
@@ -348,14 +350,18 @@ export default function TarifsPage() {
                   }}
                 >
                   {CHANNEL_PLATFORMS.map((platform) => {
-                    const selected = selectedPlatformIds.includes(platform.id);
+                    const comingSoon = Boolean(platform.comingSoon);
+                    const selected = !comingSoon && selectedPlatformIds.includes(platform.id);
                     return (
                       <button
                         key={platform.id}
                         type="button"
                         onClick={() => togglePlatform(platform.id)}
                         title={platform.name}
+                        disabled={comingSoon}
+                        aria-disabled={comingSoon}
                         style={{
+                          position: "relative",
                           display: "flex",
                           flexDirection: "column",
                           alignItems: "center",
@@ -367,17 +373,40 @@ export default function TarifsPage() {
                             ? "2px solid #0a0a0a"
                             : "1px solid var(--line)",
                           backgroundColor: selected ? "#fafafa" : "#fff",
-                          cursor:
-                            selected || selectedPlatformIds.length < MAX_SELECTABLE_CHANNELS
+                          cursor: comingSoon
+                            ? "not-allowed"
+                            : selected || selectedPlatformIds.length < MAX_SELECTABLE_CHANNELS
                               ? "pointer"
                               : "default",
                           transition: "all 0.15s",
-                          opacity:
-                            !selected && selectedPlatformIds.length >= MAX_SELECTABLE_CHANNELS
+                          opacity: comingSoon
+                            ? 0.45
+                            : !selected && selectedPlatformIds.length >= MAX_SELECTABLE_CHANNELS
                               ? 0.5
                               : 1,
                         }}
                       >
+                        {comingSoon && (
+                          <span
+                            style={{
+                              position: "absolute",
+                              top: 4,
+                              right: 4,
+                              fontSize: 8,
+                              fontWeight: 700,
+                              textTransform: "uppercase",
+                              letterSpacing: "0.04em",
+                              padding: "2px 6px",
+                              borderRadius: 999,
+                              backgroundColor: "#f5f5f5",
+                              border: "1px solid var(--line)",
+                              color: "var(--ink-3)",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {t("comingSoon")}
+                          </span>
+                        )}
                         <div
                           style={{
                             width: 36,
@@ -391,6 +420,7 @@ export default function TarifsPage() {
                             fontWeight: 700,
                             color: "#0a0a0a",
                             letterSpacing: "-0.02em",
+                            filter: comingSoon ? "grayscale(1)" : undefined,
                           }}
                         >
                           {platform.initial}

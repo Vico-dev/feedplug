@@ -98,11 +98,11 @@ const config: LPMetaConfig = {
       nameEn: "Compliant export",
       nameEs: "Exportacion compatible",
       textFr:
-        "Exportez un flux XML prêt pour Google Merchant Center. Mise à jour automatique, conformité garantie.",
+        "Exportez un flux CSV prêt pour Google Merchant Center. Mise à jour automatique, conformité garantie.",
       textEn:
-        "Export an XML feed ready for Google Merchant Center. Automatic updates, guaranteed compliance.",
+        "Export a CSV feed ready for Google Merchant Center. Automatic updates, guaranteed compliance.",
       textEs:
-        "Exporta un feed XML listo para Google Merchant Center. Actualizaciones automaticas y cumplimiento garantizado.",
+        "Exporta un feed CSV listo para Google Merchant Center. Actualizaciones automaticas y cumplimiento garantizado.",
     },
   ],
 };

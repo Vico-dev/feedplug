@@ -44,7 +44,7 @@ export default function DocsExportPage() {
           <Download size={20} /> Format des flux
         </h2>
         <p style={{ margin: "0 0 12px", color: "var(--ink-2)", fontSize: 15, lineHeight: 1.6 }}>
-          Les flux destinés à <strong>Google Merchant Center</strong> sont générés au format attendu par Google (structure XML type feed produit Merchant Center), avec les attributs requis et recommandés : <strong>id</strong>, <strong>title</strong>, <strong>description</strong>, <strong>link</strong>, <strong>image_link</strong>, <strong>price</strong>, <strong>availability</strong>, <strong>condition</strong>, etc. La conformité de votre feed XML avec les spécifications Google limite les rejets et améliore l&apos;éligibilité de vos annonces Shopping. Les champs optionnels (brand, gtin, mpn, google_product_category, etc.) sont inclus lorsqu&apos;ils sont renseignés dans votre catalogue.
+          Les flux destinés à <strong>Google Merchant Center</strong> sont générés au format <strong>CSV</strong> conforme aux spécifications du feed produit Merchant Center (23 colonnes Google Shopping), avec les attributs requis et recommandés : <strong>id</strong>, <strong>title</strong>, <strong>description</strong>, <strong>link</strong>, <strong>image_link</strong>, <strong>price</strong>, <strong>availability</strong>, <strong>condition</strong>, etc. La conformité de votre feed CSV avec les spécifications Google limite les rejets et améliore l&apos;éligibilité de vos annonces Shopping. Les champs optionnels (brand, gtin, mpn, google_product_category, etc.) sont inclus lorsqu&apos;ils sont renseignés dans votre catalogue.
         </p>
         <p style={{ margin: 0, color: "var(--ink-2)", fontSize: 15, lineHeight: 1.6 }}>
           Pour les <strong>téléchargements manuels</strong> (autres canaux), FeedPlug peut proposer un export en CSV ou autre format selon les options disponibles. Le contenu reflète votre catalogue à la date de génération.
@@ -56,13 +56,13 @@ export default function DocsExportPage() {
           <Store size={20} /> Export vers les marketplaces
         </h2>
         <p style={{ margin: "0 0 12px", color: "var(--ink-2)", fontSize: 15, lineHeight: 1.6 }}>
-          FeedPlug permet d&apos;exporter votre <strong>catalogue multi-canal</strong> vers les marketplaces (Amazon, Cdiscount, Mirakl, Fnac, Rakuten, etc.) en plus de Google Shopping et Meta. Un même catalogue alimente tous vos canaux : vous centralisez vos données produits une fois, et chaque <strong>flux marketplace</strong> reçoit le format et les attributs attendus par la plateforme (feed Amazon, export Cdiscount, flux Mirakl, etc.).
+          FeedPlug permet d&apos;exporter votre <strong>catalogue multi-canal</strong> vers les marketplaces (Cdiscount, Rakuten) et les canaux publicitaires (TikTok, Microsoft/Bing, Pinterest, Snapchat) en plus de Google Shopping et Meta. Un même catalogue alimente tous vos canaux : vous centralisez vos données produits une fois, et chaque <strong>flux</strong> reçoit le format et les attributs attendus par la plateforme (export Cdiscount, flux Rakuten, catalogue TikTok, etc.).
         </p>
         <p style={{ margin: "0 0 12px", color: "var(--ink-2)", fontSize: 15, lineHeight: 1.6 }}>
-          Les exports vers les marketplaces sont configurés depuis l&apos;interface FeedPlug : choisissez le canal (Amazon, Cdiscount, Fnac…), le flux est généré selon les exigences du canal (EAN, catégorie, référence, descriptifs). Les mises à jour du catalogue (synchros, enrichissement IA) se répercutent automatiquement sur tous les flux, y compris marketplace. Pour les canaux en cours de déploiement, consultez la <Link href="/docs/roadmap" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Roadmap</Link>.
+          Les exports vers les marketplaces sont configurés depuis l&apos;interface FeedPlug : choisissez le canal (Cdiscount, Rakuten…), le flux est généré selon les exigences du canal (EAN, catégorie, référence, descriptifs). Les mises à jour du catalogue (synchros, enrichissement IA) se répercutent automatiquement sur tous les flux, y compris marketplace. L&apos;export <strong>Amazon</strong> est en cours de déploiement (bêta) ; pour les canaux en cours d&apos;ouverture, consultez la <Link href="/docs/roadmap" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Roadmap</Link>.
         </p>
         <p style={{ margin: 0, color: "var(--ink-3)", fontSize: 14, lineHeight: 1.6 }}>
-          Pour un cas Shopify specifique, consultez aussi le guide <Link href="/feed-produit-amazon-shopify" style={{ color: "#0a0a0a", textDecoration: "underline" }}>exporter son catalogue Shopify vers Amazon</Link>.
+          Pour préparer l&apos;arrivée du canal Amazon (bêta), consultez le guide <Link href="/feed-produit-amazon-shopify" style={{ color: "#0a0a0a", textDecoration: "underline" }}>préparer son catalogue Shopify pour Amazon</Link>.
         </p>
         <p style={{ margin: "12px 0 0", color: "var(--ink-3)", fontSize: 14, lineHeight: 1.6 }}>
           Pour une vue plus large, consultez aussi la page <Link href="/gestion-flux-produits-marketplaces" style={{ color: "#0a0a0a", textDecoration: "underline" }}>gestion des flux produits marketplaces</Link>.
@@ -81,7 +81,7 @@ export default function DocsExportPage() {
       <section style={{ marginBottom: 32 }}>
         <h2 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: 16 }}>Téléchargement pour vos autres canaux</h2>
         <p style={{ margin: "0 0 16px", color: "var(--ink-2)", fontSize: 15, lineHeight: 1.6 }}>
-          Vous pouvez télécharger un fichier depuis FeedPlug pour alimenter vos autres canaux : comparateurs, marketplaces, campagnes sur les réseaux sociaux, etc. Le format et les champs disponibles dépendent des options de l&apos;application. Pour Meta, Amazon et les marketplaces, voir la section <strong>Export vers les marketplaces</strong> ci-dessus et la <Link href="/docs/roadmap" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Roadmap</Link> pour les canaux en cours.
+          Vous pouvez télécharger un fichier depuis FeedPlug pour alimenter vos autres canaux : comparateurs, marketplaces, campagnes sur les réseaux sociaux, assistants IA (ChatGPT), etc. Le format et les champs disponibles dépendent des options de l&apos;application. Pour Meta et les marketplaces, voir la section <strong>Export vers les marketplaces</strong> ci-dessus et la <Link href="/docs/roadmap" style={{ color: "#0a0a0a", textDecoration: "underline" }}>Roadmap</Link> pour les canaux en cours.
         </p>
       </section>
 

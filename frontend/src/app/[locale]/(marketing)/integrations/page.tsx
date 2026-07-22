@@ -8,12 +8,12 @@ import { Link } from "@/i18n/routing";
 const CHANNEL_KEYS = [
   "googleShopping",
   "meta",
-  "amazon",
   "cdiscount",
-  "mirakl",
-  "fnac",
   "rakuten",
+  "tiktok",
+  "bing",
   "shopify",
+  "amazon",
 ] as const;
 
 export default function IntegrationsPage() {
@@ -181,13 +181,13 @@ export default function IntegrationsPage() {
                   },
                   {
                     href: "/feed-produit-amazon-shopify",
-                    title: "Shopify vers Amazon",
-                    body: "Prioriser GTIN, variations et préparation Seller Central sans tableurs.",
+                    title: "Shopify vers Amazon (bêta)",
+                    body: "Préparer GTIN, variations et attributs Seller Central en avance de l'ouverture du canal.",
                   },
                   {
                     href: "/gestion-flux-produits-marketplaces",
                     title: "Marketplaces",
-                    body: "Adapter un catalogue unique à Amazon, Rakuten, Fnac, Mirakl ou Cdiscount.",
+                    body: "Adapter un catalogue unique à Cdiscount, Rakuten, Google Shopping ou TikTok.",
                   },
                   {
                     href: "/comparatif-outils-feed-produits",

@@ -11,9 +11,10 @@ export const NAV_SOLUTIONS = [
   },
   {
     id: "amazon",
+    // Connexion Amazon codée mais gelée (décision business) — affichée « Bientôt » dans la nav.
     label: "Amazon",
     href: "/optimiser-flux-amazon",
-    available: true,
+    available: false,
   },
   {
     id: "cdiscount",

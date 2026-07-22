@@ -27,6 +27,11 @@ const RAYON_SLUGS = [
 const PAGE_SIZE = 48; // taille de page de l'API catégorie (alignée sur la page rayon)
 const MAX_PRODUCT_URLS = 8000; // plafond fiches : reste sous les 10 000 URLs / sitemap
 const MAX_PAGES_PER_RAYON = 60; // garde-fou anti-boucle si l'API renvoie un total incohérent
+// Budget temps total pour l'énumération catalogue : les fetchs n'ont pas de
+// timeout propre et Next coupe la génération statique à 60 s — si l'API est
+// injoignable (build hors réseau), on dégrade vers le sitemap statique au lieu
+// de faire échouer le build.
+const CATALOG_TIME_BUDGET_MS = 25_000;
 
 function xmlEscape(value: string): string {
   return value
@@ -107,7 +112,11 @@ export async function GET() {
   let rayonEntries: Entry[] = [];
   let productEntries: Entry[] = [];
   try {
-    ({ rayonEntries, productEntries } = await collectCatalogEntries());
+    const timeout = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), CATALOG_TIME_BUDGET_MS)
+    );
+    const collected = await Promise.race([collectCatalogEntries(), timeout]);
+    if (collected) ({ rayonEntries, productEntries } = collected);
   } catch {
     // API injoignable au build : on dégrade proprement vers le sitemap statique.
     rayonEntries = [];

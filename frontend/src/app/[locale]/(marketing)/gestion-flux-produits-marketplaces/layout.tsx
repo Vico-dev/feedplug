@@ -11,7 +11,7 @@ const config: LPMetaConfig = {
   fr: {
     title: "Gestion flux produits marketplaces | FeedPlug",
     description:
-      "Centralisez votre catalogue et diffusez vos flux produits vers Amazon, Cdiscount, Rakuten, Fnac ou Mirakl. Scorez les fiches et adaptez chaque export par marketplace.",
+      "Centralisez votre catalogue et diffusez vos flux produits vers Cdiscount, Rakuten, Google Shopping, Meta ou TikTok. Scorez les fiches et adaptez chaque export par marketplace.",
     keywords: [
       "gestion flux produits marketplaces",
       "feed management marketplace",
@@ -24,7 +24,7 @@ const config: LPMetaConfig = {
   en: {
     title: "Marketplace product feed management | FeedPlug",
     description:
-      "Centralize your catalog and distribute product feeds to Amazon, Cdiscount, Rakuten, Fnac, or Mirakl. Score listings and adapt each export per marketplace.",
+      "Centralize your catalog and distribute product feeds to Cdiscount, Rakuten, Google Shopping, Meta, or TikTok. Score listings and adapt each export per marketplace.",
     keywords: [
       "marketplace product feed management",
       "feed management marketplace",
@@ -37,7 +37,7 @@ const config: LPMetaConfig = {
   es: {
     title: "Gestion de feeds de productos para marketplaces | FeedPlug",
     description:
-      "Centraliza tu catalogo y distribuye feeds de productos a Amazon, Cdiscount, Rakuten, Fnac o Mirakl. Puntua fichas y adapta cada exportacion por marketplace.",
+      "Centraliza tu catalogo y distribuye feeds de productos a Cdiscount, Rakuten, Google Shopping, Meta o TikTok. Puntua fichas y adapta cada exportacion por marketplace.",
     keywords: [
       "gestion feeds productos marketplaces",
       "feed management marketplace",
@@ -54,11 +54,11 @@ const config: LPMetaConfig = {
   howToNameEn: "How to manage product feeds for marketplaces",
   howToNameEs: "Como gestionar feeds de productos para marketplaces",
   howToDescFr:
-    "Centralisez le catalogue, scorez vos fiches, adaptez les attributs par marketplace et diffusez des exports plus propres vers Amazon, Cdiscount, Rakuten ou Mirakl.",
+    "Centralisez le catalogue, scorez vos fiches, adaptez les attributs par marketplace et diffusez des exports plus propres vers Cdiscount, Rakuten, Google Shopping ou TikTok.",
   howToDescEn:
-    "Centralize the catalog, score listings, adapt attributes per marketplace, and distribute cleaner exports to Amazon, Cdiscount, Rakuten, or Mirakl.",
+    "Centralize the catalog, score listings, adapt attributes per marketplace, and distribute cleaner exports to Cdiscount, Rakuten, Google Shopping, or TikTok.",
   howToDescEs:
-    "Centraliza el catalogo, puntua fichas, adapta atributos por marketplace y distribuye exportaciones mas limpias a Amazon, Cdiscount, Rakuten o Mirakl.",
+    "Centraliza el catalogo, puntua fichas, adapta atributos por marketplace y distribuye exportaciones mas limpias a Cdiscount, Rakuten, Google Shopping o TikTok.",
   steps: [
     {
       nameFr: "Centraliser le catalogue",
@@ -87,11 +87,11 @@ const config: LPMetaConfig = {
       nameEn: "Adapt attributes per marketplace",
       nameEs: "Adaptar atributos por marketplace",
       textFr:
-        "Renforcez les champs utiles a Amazon, Cdiscount, Rakuten, Fnac ou Mirakl sans dupliquer tout le catalogue.",
+        "Renforcez les champs utiles a Cdiscount, Rakuten, Google Shopping, Meta ou TikTok sans dupliquer tout le catalogue.",
       textEn:
-        "Strengthen attributes for Amazon, Cdiscount, Rakuten, Fnac, or Mirakl without duplicating the whole catalog.",
+        "Strengthen attributes for Cdiscount, Rakuten, Google Shopping, Meta, or TikTok without duplicating the whole catalog.",
       textEs:
-        "Refuerza atributos para Amazon, Cdiscount, Rakuten, Fnac o Mirakl sin duplicar todo el catalogo.",
+        "Refuerza atributos para Cdiscount, Rakuten, Google Shopping, Meta o TikTok sin duplicar todo el catalogo.",
     },
     {
       nameFr: "Diffuser des exports plus propres",

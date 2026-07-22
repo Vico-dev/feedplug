@@ -692,12 +692,12 @@ export default function MarketingLandingPage() {
               {
                 icon: <Rocket style={{ width: '24px', height: '24px', color: '#0a0a0a' }} />,
                 title: 'Nouveaux canaux en minutes',
-                description: 'Diffusez vos produits sur un nouveau canal (Amazon, Cdiscount, Fnac...) en moins de 5 minutes. Aucun développement nécessaire.'
+                description: 'Diffusez vos produits sur un nouveau canal (Cdiscount, Rakuten, TikTok...) en moins de 5 minutes. Aucun développement nécessaire.'
               },
               {
                 icon: <TrendingUp style={{ width: '24px', height: '24px', color: '#0a0a0a' }} />,
                 title: '+250% de couverture produits',
-                description: 'Augmentez automatiquement votre visibilité sur Amazon, Google Shopping, Facebook et 50+ canaux.'
+                description: 'Augmentez automatiquement votre visibilité sur Google Shopping, Meta, TikTok et tous vos canaux.'
               },
               {
                 icon: <MapPin style={{ width: '24px', height: '24px', color: '#0a0a0a' }} />,
@@ -716,8 +716,8 @@ export default function MarketingLandingPage() {
               },
               {
                 icon: <Globe style={{ width: '24px', height: '24px', color: '#0a0a0a' }} />,
-                title: '50+ intégrations natives',
-                description: 'Connecteurs pré-construits pour Amazon, Cdiscount, Fnac, Leroy Merlin, Meta, Google et bien plus.'
+                title: '10 intégrations natives',
+                description: 'Connecteurs pré-construits pour Google, Meta, Cdiscount, Rakuten, TikTok, Pinterest et bien plus.'
               }
             ].map((feature, index) => {
               const delayClass = index === 0 ? '' : index === 1 ? 'delay-100' : index === 2 ? 'delay-200' : index === 3 ? 'delay-300' : 'delay-400';
@@ -834,7 +834,7 @@ export default function MarketingLandingPage() {
                 marginBottom: '32px',
                 fontWeight: '300'
               }}>
-                Vous souhaitez tester Amazon, Cdiscount ou Fnac ? Configurez votre diffusion en quelques clics. Pas besoin de développer ni d&apos;intégrer des APIs complexes.
+                Vous souhaitez tester Cdiscount, Rakuten ou TikTok ? Configurez votre diffusion en quelques clics. Pas besoin de développer ni d&apos;intégrer des APIs complexes.
               </p>
               <div style={{
                 display: 'flex',

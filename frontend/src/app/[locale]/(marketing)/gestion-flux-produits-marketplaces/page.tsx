@@ -64,14 +64,14 @@ const COPY: Record<Locale, PageCopy> = {
     heroEyebrow: "Marketplaces",
     heroTitle: "Gerez vos flux produits pour les marketplaces",
     heroSubtitle:
-      "Centralisez votre catalogue, scorez chaque fiche produit et diffusez des exports adaptes a Amazon, Cdiscount, Rakuten, Fnac ou Mirakl sans multiplier les fichiers.",
+      "Centralisez votre catalogue, scorez chaque fiche produit et diffusez des exports adaptes a Cdiscount, Rakuten, Google Shopping, Meta ou TikTok sans multiplier les fichiers.",
     primaryCta: "Demander une demo",
     secondaryCta: "Voir les integrations",
     trust: ["Un catalogue central", "Scoring produit 0-100", "Exports par marketplace"],
     painTitle: "Pourquoi la gestion multi-marketplaces devient vite chaotique",
     pains: [
       "Chaque marketplace attend ses propres attributs, variantes, categories et formats d'export.",
-      "Sans catalogue central, les corrections se dupliquent entre Amazon, Cdiscount, Rakuten, Fnac ou Mirakl.",
+      "Sans catalogue central, les corrections se dupliquent entre Cdiscount, Rakuten, Google Shopping, Meta ou TikTok.",
       "Sans scoring produit, il est difficile de savoir quelles fiches doivent etre traitees avant diffusion multi-canal.",
       "Plus le nombre de canaux augmente, plus les exports manuels deviennent fragiles et couteux a maintenir.",
     ],
@@ -89,7 +89,7 @@ const COPY: Record<Locale, PageCopy> = {
       },
       {
         title: "Adaptez les attributs par canal",
-        body: "Chaque export est ajuste selon les attentes d'Amazon, Cdiscount, Rakuten, Fnac ou Mirakl sans recopier tout le catalogue.",
+        body: "Chaque export est ajuste selon les attentes de Cdiscount, Rakuten, Google Shopping, Meta ou TikTok sans recopier tout le catalogue.",
       },
       {
         title: "Publiez des flux plus stables",
@@ -110,13 +110,13 @@ const COPY: Record<Locale, PageCopy> = {
       "Une source catalogue unique pour produits, variantes, prix, images et stock",
       "Un scoring produit pour prioriser les fiches les plus faibles avant diffusion",
       "Des attributs adaptes par marketplace sans dupliquer tout le catalogue",
-      "Des exports reutilisables vers Amazon, Cdiscount, Rakuten, Fnac ou Mirakl",
+      "Des exports reutilisables vers Cdiscount, Rakuten, Google Shopping, Meta ou TikTok",
       "Une logique de mise a jour qui suit les changements source sans bricolage manuel",
       "Un maillage clair entre catalogue, score, export et integrations",
     ],
     linksTitle: "Pour aller plus loin",
     linksIntro:
-      "Retrouvez les pages utiles pour vos integrations, votre export Amazon Shopify et les canaux en cours d'ouverture.",
+      "Retrouvez les pages utiles pour vos integrations, la preparation de l'export Amazon Shopify (beta) et les canaux en cours d'ouverture.",
     ctaTitle: "Besoin d'une gestion plus propre de vos flux marketplaces ?",
     ctaBody:
       "Demandez une demo FeedPlug ou parcourez les integrations pour voir comment centraliser votre catalogue avant diffusion multi-marketplaces.",
@@ -128,14 +128,14 @@ const COPY: Record<Locale, PageCopy> = {
     heroEyebrow: "Marketplaces",
     heroTitle: "Manage your product feeds for marketplaces",
     heroSubtitle:
-      "Centralize your catalog, score every product listing, and distribute exports adapted to Amazon, Cdiscount, Rakuten, Fnac, or Mirakl without multiplying files.",
+      "Centralize your catalog, score every product listing, and distribute exports adapted to Cdiscount, Rakuten, Google Shopping, Meta, or TikTok without multiplying files.",
     primaryCta: "Request a demo",
     secondaryCta: "View integrations",
     trust: ["One central catalog", "Product scoring 0-100", "Per-marketplace exports"],
     painTitle: "Why multi-marketplace management quickly becomes chaotic",
     pains: [
       "Each marketplace expects its own attributes, variants, categories, and export format.",
-      "Without a central catalog, fixes get duplicated across Amazon, Cdiscount, Rakuten, Fnac, or Mirakl.",
+      "Without a central catalog, fixes get duplicated across Cdiscount, Rakuten, Google Shopping, Meta, or TikTok.",
       "Without product scoring, it is hard to know which listings must be improved before multi-channel distribution.",
       "The more channels you add, the more fragile and costly manual exports become.",
     ],
@@ -153,7 +153,7 @@ const COPY: Record<Locale, PageCopy> = {
       },
       {
         title: "Adapt attributes per channel",
-        body: "Each export is adjusted to Amazon, Cdiscount, Rakuten, Fnac, or Mirakl without copying the whole catalog.",
+        body: "Each export is adjusted to Cdiscount, Rakuten, Google Shopping, Meta, or TikTok without copying the whole catalog.",
       },
       {
         title: "Publish more stable feeds",
@@ -174,13 +174,13 @@ const COPY: Record<Locale, PageCopy> = {
       "A single catalog source for products, variants, prices, images, and stock",
       "Product scoring to prioritize weak listings before distribution",
       "Marketplace-specific attributes without duplicating the whole catalog",
-      "Reusable exports to Amazon, Cdiscount, Rakuten, Fnac, or Mirakl",
+      "Reusable exports to Cdiscount, Rakuten, Google Shopping, Meta, or TikTok",
       "An update flow that follows source changes without manual patchwork",
       "Clear links between catalog, score, export, and integrations",
     ],
     linksTitle: "Explore related pages",
     linksIntro:
-      "Use these pages for integrations, Amazon Shopify export workflows, and new channel expansion.",
+      "Use these pages for integrations, Amazon Shopify export preparation (beta), and new channel expansion.",
     ctaTitle: "Need cleaner marketplace feed management?",
     ctaBody:
       "Request a FeedPlug demo or browse integrations to see how to centralize your catalog before multi-marketplace distribution.",
@@ -192,14 +192,14 @@ const COPY: Record<Locale, PageCopy> = {
     heroEyebrow: "Marketplaces",
     heroTitle: "Gestiona tus feeds de productos para marketplaces",
     heroSubtitle:
-      "Centraliza tu catalogo, puntua cada ficha de producto y distribuye exportaciones adaptadas a Amazon, Cdiscount, Rakuten, Fnac o Mirakl sin multiplicar archivos.",
+      "Centraliza tu catalogo, puntua cada ficha de producto y distribuye exportaciones adaptadas a Cdiscount, Rakuten, Google Shopping, Meta o TikTok sin multiplicar archivos.",
     primaryCta: "Solicitar una demo",
     secondaryCta: "Ver integraciones",
     trust: ["Un catalogo central", "Scoring de producto 0-100", "Exportaciones por marketplace"],
     painTitle: "Por que la gestion multi-marketplace se vuelve caotica muy rapido",
     pains: [
       "Cada marketplace exige sus propios atributos, variantes, categorias y formato de exportacion.",
-      "Sin un catalogo central, las correcciones se duplican entre Amazon, Cdiscount, Rakuten, Fnac o Mirakl.",
+      "Sin un catalogo central, las correcciones se duplican entre Cdiscount, Rakuten, Google Shopping, Meta o TikTok.",
       "Sin scoring de producto es dificil saber que fichas deben mejorarse antes de distribuir en varios canales.",
       "Cuantos mas canales anades, mas fragiles y costosas se vuelven las exportaciones manuales.",
     ],
@@ -217,7 +217,7 @@ const COPY: Record<Locale, PageCopy> = {
       },
       {
         title: "Adapta atributos por canal",
-        body: "Cada exportacion se ajusta a Amazon, Cdiscount, Rakuten, Fnac o Mirakl sin copiar todo el catalogo.",
+        body: "Cada exportacion se ajusta a Cdiscount, Rakuten, Google Shopping, Meta o TikTok sin copiar todo el catalogo.",
       },
       {
         title: "Publica feeds mas estables",
@@ -238,13 +238,13 @@ const COPY: Record<Locale, PageCopy> = {
       "Una fuente catalogo unica para productos, variantes, precios, imagenes y stock",
       "Scoring de producto para priorizar fichas debiles antes de publicar",
       "Atributos adaptados por marketplace sin duplicar todo el catalogo",
-      "Exportaciones reutilizables a Amazon, Cdiscount, Rakuten, Fnac o Mirakl",
+      "Exportaciones reutilizables a Cdiscount, Rakuten, Google Shopping, Meta o TikTok",
       "Un flujo de actualizacion que siga los cambios de la fuente sin bricolaje manual",
       "Enlaces claros entre catalogo, score, exportacion e integraciones",
     ],
     linksTitle: "Para seguir avanzando",
     linksIntro:
-      "Usa estas paginas para integraciones, exportacion Amazon Shopify y apertura de nuevos canales.",
+      "Usa estas paginas para integraciones, preparacion de la exportacion Amazon Shopify (beta) y apertura de nuevos canales.",
     ctaTitle: "Necesitas una gestion mas limpia de tus feeds marketplace?",
     ctaBody:
       "Solicita una demo de FeedPlug o consulta las integraciones para ver como centralizar tu catalogo antes de distribuir en varios marketplaces.",
@@ -262,11 +262,11 @@ const SCREEN_COPY: Record<Locale, ScreenCopy> = {
     stageScore: "Scoring produit",
     stageScoreMeta: "Les fiches faibles remontent avant diffusion multi-marketplaces.",
     stageExport: "Exports marketplace adaptes",
-    stageExportMeta: "Amazon, Cdiscount, Rakuten, Fnac ou Mirakl a partir de la meme base.",
+    stageExportMeta: "Cdiscount, Rakuten, Google Shopping, Meta ou TikTok a partir de la meme base.",
     scoreLabel: "Scoring produit",
     scoreMeta: "80 / 100 sur la gamme prioritaire",
     channelsLabel: "Canaux diffuses",
-    channels: ["Amazon", "Cdiscount", "Rakuten", "Mirakl"],
+    channels: ["Cdiscount", "Rakuten", "Google Shopping", "TikTok"],
     resultTitle: "Ce que l'equipe voit tout de suite",
     resultBody: "Les fiches a renforcer avant diffusion et les canaux qui seront alimentes a partir de la meme base.",
     answerTitle: "Pret pour plusieurs marketplaces",
@@ -279,11 +279,11 @@ const SCREEN_COPY: Record<Locale, ScreenCopy> = {
     stageScore: "Product scoring",
     stageScoreMeta: "Weak listings surface before multi-marketplace distribution.",
     stageExport: "Adapted marketplace exports",
-    stageExportMeta: "Amazon, Cdiscount, Rakuten, Fnac, or Mirakl from the same base.",
+    stageExportMeta: "Cdiscount, Rakuten, Google Shopping, Meta, or TikTok from the same base.",
     scoreLabel: "Product scoring",
     scoreMeta: "80 / 100 on the priority range",
     channelsLabel: "Distributed channels",
-    channels: ["Amazon", "Cdiscount", "Rakuten", "Mirakl"],
+    channels: ["Cdiscount", "Rakuten", "Google Shopping", "TikTok"],
     resultTitle: "What the team sees immediately",
     resultBody: "Which listings must be strengthened before distribution and which channels will be fed from the same base.",
     answerTitle: "Ready for multiple marketplaces",
@@ -296,11 +296,11 @@ const SCREEN_COPY: Record<Locale, ScreenCopy> = {
     stageScore: "Scoring de producto",
     stageScoreMeta: "Las fichas debiles aparecen antes de la distribucion multi-marketplace.",
     stageExport: "Exportaciones adaptadas por marketplace",
-    stageExportMeta: "Amazon, Cdiscount, Rakuten, Fnac o Mirakl desde la misma base.",
+    stageExportMeta: "Cdiscount, Rakuten, Google Shopping, Meta o TikTok desde la misma base.",
     scoreLabel: "Scoring de producto",
     scoreMeta: "80 / 100 en la gama prioritaria",
     channelsLabel: "Canales distribuidos",
-    channels: ["Amazon", "Cdiscount", "Rakuten", "Mirakl"],
+    channels: ["Cdiscount", "Rakuten", "Google Shopping", "TikTok"],
     resultTitle: "Lo que el equipo ve de inmediato",
     resultBody: "Que fichas reforzar antes de publicar y que canales se alimentaran desde la misma base.",
     answerTitle: "Listo para varios marketplaces",
@@ -520,7 +520,7 @@ export default async function MarketplacesFeedPage({
               </Link>
               <Link href="/feed-produit-amazon-shopify" style={linkCardStyle}>
                 <span style={linkCardLabelStyle}>/feed-produit-amazon-shopify</span>
-                <span style={linkCardTextStyle}>Consulter le cas Shopify vers Amazon avec scoring produit et Seller Central.</span>
+                <span style={linkCardTextStyle}>Preparer le cas Shopify vers Amazon (canal en beta) avec scoring produit et attributs Seller Central.</span>
               </Link>
               <Link href="/diffusion-nouveaux-canaux" style={linkCardStyle}>
                 <span style={linkCardLabelStyle}>/diffusion-nouveaux-canaux</span>

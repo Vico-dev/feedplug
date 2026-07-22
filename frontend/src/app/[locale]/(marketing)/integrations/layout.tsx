@@ -18,15 +18,15 @@ export async function generateMetadata({
   const isFr = lang === "fr";
   const isEs = lang === "es";
   const title = isFr
-    ? "Intégrations et canaux | FeedPlug — Google Shopping, Amazon, Cdiscount, Meta"
+    ? "Intégrations et canaux | FeedPlug — Google Shopping, Meta, Cdiscount, TikTok"
     : isEs
-    ? "Integraciones y canales | FeedPlug — Google Shopping, Amazon, Cdiscount, Meta"
-    : "Integrations and channels | FeedPlug — Google Shopping, Amazon, Cdiscount, Meta";
+    ? "Integraciones y canales | FeedPlug — Google Shopping, Meta, Cdiscount, TikTok"
+    : "Integrations and channels | FeedPlug — Google Shopping, Meta, Cdiscount, TikTok";
   const description = isFr
-    ? "FeedPlug connecte votre catalogue à Google Shopping, Google Merchant Center, Meta, Amazon, Cdiscount, Mirakl, Fnac, Rakuten, Shopify. Un flux, des exports conformes."
+    ? "FeedPlug connecte votre catalogue à Google Shopping, Google Merchant Center, Meta, Cdiscount, Rakuten, TikTok, Microsoft/Bing, Shopify. Un flux, des exports conformes."
     : isEs
-    ? "FeedPlug conecta tu catálogo a Google Shopping, Google Merchant Center, Meta, Amazon, Cdiscount, Mirakl, Fnac, Rakuten, Shopify. Un feed, exportaciones conformes."
-    : "FeedPlug connects your catalog to Google Shopping, Google Merchant Center, Meta, Amazon, Cdiscount, Mirakl, Fnac, Rakuten, Shopify. One feed, compliant exports.";
+    ? "FeedPlug conecta tu catálogo a Google Shopping, Google Merchant Center, Meta, Cdiscount, Rakuten, TikTok, Microsoft/Bing, Shopify. Un feed, exportaciones conformes."
+    : "FeedPlug connects your catalog to Google Shopping, Google Merchant Center, Meta, Cdiscount, Rakuten, TikTok, Microsoft/Bing, Shopify. One feed, compliant exports.";
   const path = lang === "fr" ? "/integrations" : lang === "es" ? "/es/integrations" : "/en/integrations";
   const canonicalUrl = `${siteUrl}${path}`;
 

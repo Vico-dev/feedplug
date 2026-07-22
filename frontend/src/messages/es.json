@@ -31,7 +31,7 @@
         },
         {
           "title": "Exportación conforme",
-          "desc": "Feed XML listo para Google Merchant Center. Actualizaciones automáticas, conformidad con las especificaciones de Google — sin más rechazos por campos faltantes o inválidos."
+          "desc": "Feed CSV listo para Google Merchant Center. Actualizaciones automáticas, conformidad con las especificaciones de Google — sin más rechazos por campos faltantes o inválidos."
         }
       ]
     },
@@ -294,15 +294,15 @@
   "lpDiffusionCanaux": {
     "hero": {
       "title": "Distribución en nuevos canales y mercados",
-      "subtitle": "Prueba Amazon, Cdiscount, Fnac… o lánzate en Italia, España, Alemania. Configuración en 5 minutos, sin desarrollo."
+      "subtitle": "Prueba Cdiscount, Rakuten, TikTok… o lánzate en Italia, España, Alemania. Configuración en 5 minutos, sin desarrollo."
     },
     "channels": {
       "title": "Nuevos canales en 5 minutos",
-      "description": "¿Quieres probar Amazon, Cdiscount o Fnac? Configura tu distribución en unos clics. No hace falta desarrollar ni integrar APIs complejas.",
+      "description": "¿Quieres probar Cdiscount, Rakuten o TikTok? Configura tu distribución en unos clics. No hace falta desarrollar ni integrar APIs complejas.",
       "features": [
         {
           "title": "Configuración en 5 minutos",
-          "desc": "Conecta un nuevo canal (Amazon, Cdiscount, Fnac…) en unos clics. Sin API que integrar."
+          "desc": "Conecta un nuevo canal (Cdiscount, Rakuten, TikTok…) en unos clics. Sin API que integrar."
         },
         {
           "title": "Puesta en marcha automática",
@@ -336,7 +336,7 @@
       "title": "Ejemplo real",
       "intro": "Un e-commerce francés vendía en 3 canales. Con FeedPlug, en 2 semanas:",
       "results": [
-        "De 3 a 15 canales (Amazon, Cdiscount, Rakuten, Fnac, etc.)",
+        "De 3 a 8 canales (Cdiscount, Rakuten, TikTok, Pinterest, etc.)",
         "Despliegue completo en el mercado italiano en 48h (traducción + adaptación)",
         "Reducción del 70% en costes de desarrollo de integración"
       ]
@@ -346,7 +346,7 @@
       "items": [
         {
           "q": "¿Cuántos canales puedo añadir?",
-          "a": "FeedPlug soporta Google Shopping, Amazon, Cdiscount, Rakuten, Fnac, Mirakl y más. Cada canal se configura en unos clics. Sin límite técnico por parte de FeedPlug."
+          "a": "FeedPlug soporta Google Shopping, Meta, Cdiscount, Rakuten, TikTok, Bing, Pinterest, Snapchat y ChatGPT — y próximamente Amazon (beta). Cada canal se configura en unos clics. Sin límite técnico por parte de FeedPlug."
         },
         {
           "q": "¿La traducción es automática?",
@@ -459,11 +459,11 @@
     "title": "Tus productos están",
     "titleHighlight": "rechazados por Google Merchant Center",
     "titleEnd": "e invisibles en Shopping",
-    "description": "FeedPlug detecta las fichas bloqueadas, corrige los errores de conformidad y publica un feed limpio en Google Shopping, Amazon, Meta y 10+ marketplaces — para volver a poner tus productos delante de los compradores, no para hacerte perder el tiempo.",
+    "description": "FeedPlug detecta las fichas bloqueadas, corrige los errores de conformidad y publica un feed limpio en Google Shopping, Meta y una decena de canales (Cdiscount, Rakuten, TikTok…) — para volver a poner tus productos delante de los compradores, no para hacerte perder el tiempo.",
     "ctaButton": "Comenzar mi prueba gratuita",
     "ctaSub": "14 días de prueba gratuita · Sin tarjeta de crédito",
     "logosLabel": "Compatible con tus canales de venta",
-    "channels": "Google Shopping · Amazon · Meta · Cdiscount · Rakuten · Fnac · Mirakl · ChatGPT"
+    "channels": "Google Shopping · Meta · Cdiscount · Rakuten · TikTok · Bing · Pinterest · ChatGPT"
   },
   "howItWorks": {
     "title": "Cómo funciona",
@@ -478,7 +478,7 @@
     },
     "step3": {
       "title": "Distribuye",
-      "description": "Exporta a Google, Amazon, Meta, Cdiscount, Fnac en un clic. Actualización automática, sin API."
+      "description": "Exporta a Google, Meta, Cdiscount, Rakuten, TikTok en un clic. Actualización automática, sin API."
     }
   },
   "resources": {
@@ -531,10 +531,11 @@
     "title": "Feeds de productos conformes, sin complicaciones",
     "subtitle": "Elige el número de productos y de canales. Tu plan se adapta — y tú mantienes el control.",
     "badge1": "Ahorro de tiempo en la preparación de feeds",
-    "badge2": "Conformidad GMC, Meta, Amazon",
+    "badge2": "Conformidad GMC, Meta, Cdiscount",
     "badge3": "Prueba 14 días, sin tarjeta",
     "configureTitle": "Configura tu plan",
     "mostPopular": "El más elegido",
+    "comingSoon": "Próximamente",
     "productCountLabel": "Número de productos",
     "upTo": "Hasta {value}",
     "over50k": "¿Más de 50 000 productos?",
@@ -567,28 +568,28 @@
   },
   "integrations": {
     "title": "Integraciones y canales",
-    "description": "FeedPlug conecta tu catálogo a todos tus canales de venta: Google Shopping, Meta, Amazon y marketplaces. Un feed de productos, exportaciones conformes para cada plataforma.",
+    "description": "FeedPlug conecta tu catálogo a todos tus canales de venta: Google Shopping, Meta, Cdiscount, Rakuten, TikTok y Microsoft/Bing. Un feed de productos, exportaciones conformes para cada plataforma.",
     "backToHome": "Volver al inicio",
     "seeExportGuide": "Ver guía de exportación y feeds",
     "channelLabels": {
       "googleShopping": "Google Shopping y Google Merchant Center",
       "meta": "Meta (Facebook e Instagram)",
-      "amazon": "Amazon Seller Central",
       "cdiscount": "Cdiscount Pro Seller",
-      "mirakl": "Mirakl",
-      "fnac": "Fnac",
       "rakuten": "Rakuten Seller Space",
-      "shopify": "Shopify"
+      "tiktok": "TikTok",
+      "bing": "Microsoft / Bing Shopping",
+      "shopify": "Shopify",
+      "amazon": "Amazon (próximamente)"
     },
     "channels": {
-      "googleShopping": "Google Shopping y Google Merchant Center. Feed XML conforme a las especificaciones de Google para tus anuncios Shopping. Conexión por URL, actualizaciones automáticas.",
+      "googleShopping": "Google Shopping y Google Merchant Center. Feed CSV conforme a las especificaciones de Google para tus anuncios Shopping. Conexión por URL, actualizaciones automáticas.",
       "meta": "Meta (Facebook e Instagram). Catálogos de productos para campañas dinámicas y tiendas. Formato y atributos adaptados a los requisitos de Meta.",
-      "amazon": "Amazon Seller Central. Exportación de feed Amazon con atributos obligatorios (EAN, marca, categoría), variantes y bullet points optimizados para el algoritmo A9.",
       "cdiscount": "Cdiscount Pro Seller. Feed conforme Pro Seller para distribuir tu catálogo en Cdiscount. Atributos y categorías mapeados automáticamente.",
-      "mirakl": "Mirakl. Exportación a marketplaces que usan Mirakl. Un catálogo, múltiples mercados.",
-      "fnac": "Fnac. Distribución de tu catálogo en el marketplace Fnac. Formato y referencias adaptados.",
       "rakuten": "Rakuten Seller Space. Feed conforme para vender en Rakuten. Sincronización de catálogo y actualizaciones automáticas.",
-      "shopify": "Shopify. Conexión OAuth en un clic para importar tus productos desde tu tienda Shopify. Una fuente ideal para alimentar todos tus canales."
+      "tiktok": "TikTok. Feed de catálogo para TikTok Shopping y campañas de producto. Títulos, imágenes y atributos adaptados al formato de TikTok.",
+      "bing": "Microsoft / Bing Shopping. Feed conforme para Microsoft Merchant Center y campañas Shopping en Bing. Atributos mapeados automáticamente.",
+      "shopify": "Shopify. Conexión OAuth en un clic para importar tus productos desde tu tienda Shopify. Una fuente ideal para alimentar todos tus canales.",
+      "amazon": "Amazon Seller Central. Conexión en despliegue (beta): prepara desde ahora EAN, marca, categorías y variantes para estar listo cuando abra el canal."
     }
   },
   "footer": {
@@ -617,7 +618,7 @@
       },
       {
         "q": "¿Qué canales son compatibles?",
-        "a": "Google Shopping (Merchant Center), Amazon, Meta (Facebook/Instagram), Cdiscount, Rakuten, Fnac, Mirakl y ChatGPT. Cada canal recibe un feed adaptado a sus requisitos."
+        "a": "Google Shopping (Merchant Center), Meta (Facebook/Instagram), Cdiscount, Rakuten, TikTok, Microsoft/Bing, Pinterest, Snapchat y ChatGPT — y próximamente Amazon (beta). Cada canal recibe un feed adaptado a sus requisitos."
       },
       {
         "q": "¿Necesito un desarrollador o conocimientos técnicos?",
@@ -1090,7 +1091,7 @@
     },
     "multichannel": {
       "title": "Multi-canal desde una fuente única",
-      "description": "Un solo catálogo alimenta Google Shopping, Amazon, Cdiscount, Rakuten, Fnac, Mirakl, Meta y ChatGPT."
+      "description": "Un solo catálogo alimenta Google Shopping, Meta, Cdiscount, Rakuten, TikTok, Bing, Pinterest y ChatGPT."
     },
     "nodev": {
       "title": "Cero desarrollo requerido",

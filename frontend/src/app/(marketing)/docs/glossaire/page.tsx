@@ -14,7 +14,7 @@ const terms = [
   },
   {
     term: "Flux produit (product feed)",
-    def: "Fichier (souvent XML ou CSV) contenant la liste de vos produits et leurs attributs, utilisé pour alimenter Google Merchant Center, les comparateurs ou les campagnes. FeedPlug génère des flux conformes aux exigences de chaque canal.",
+    def: "Fichier (souvent CSV ou XML) contenant la liste de vos produits et leurs attributs, utilisé pour alimenter Google Merchant Center, les comparateurs ou les campagnes. FeedPlug génère des flux conformes aux exigences de chaque canal.",
   },
   {
     term: "Google Merchant Center (GMC)",

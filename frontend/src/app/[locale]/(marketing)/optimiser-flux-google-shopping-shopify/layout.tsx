@@ -98,11 +98,11 @@ const config: LPMetaConfig = {
       nameEn: "Export the feed",
       nameEs: "Exportar el feed",
       textFr:
-        "Generez un flux XML ou une URL de flux prete pour Google Merchant Center, avec mise a jour continue.",
+        "Generez un flux CSV ou une URL de flux prete pour Google Merchant Center, avec mise a jour continue.",
       textEn:
-        "Generate an XML feed or feed URL ready for Google Merchant Center, with ongoing updates.",
+        "Generate a CSV feed or feed URL ready for Google Merchant Center, with ongoing updates.",
       textEs:
-        "Genera un feed XML o una URL lista para Google Merchant Center, con actualizacion continua.",
+        "Genera un feed CSV o una URL lista para Google Merchant Center, con actualizacion continua.",
     },
   ],
 };

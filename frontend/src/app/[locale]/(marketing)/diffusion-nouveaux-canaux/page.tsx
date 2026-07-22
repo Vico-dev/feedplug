@@ -249,7 +249,7 @@ export default function DiffusionNouveauxCanauxPage() {
             <Link href="/gestion-flux-produits-marketplaces" style={{ color: "#0a0a0a", textDecoration: "underline" }}>
               Guide gestion flux marketplaces
             </Link>
-            {" : "}centraliser le catalogue et diffuser vers Amazon, Cdiscount, Rakuten, Fnac ou Mirakl depuis une base unique.
+            {" : "}centraliser le catalogue et diffuser vers Cdiscount, Rakuten, Google Shopping, Meta ou TikTok depuis une base unique.
           </p>
           <div
             style={{

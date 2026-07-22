@@ -13,16 +13,22 @@ export const CHANNEL_MAX = 5;
 export const CHANNEL_OPTIONS = [1, 2, 3, 4, 5] as const;
 export type ChannelCount = (typeof CHANNEL_OPTIONS)[number];
 
-/** Plateformes affichées dans le configurateur (initiales intégrées, pas d’image externe). Max 5 sélectionnables. */
-export const CHANNEL_PLATFORMS: { id: string; name: string; initial: string; color: string }[] = [
+/**
+ * Plateformes affichées dans le configurateur (initiales intégrées, pas d’image externe). Max 5 sélectionnables.
+ * ⚠️ N'afficher QUE des canaux réellement servis par le backend (audit 18/07/2026) :
+ * Leroy Merlin / ManoMano retirés (aucune implémentation serveur — les vendre serait
+ * mensonger). Les remettre UNIQUEMENT quand leur export existe côté backend.
+ * `comingSoon` = affiché grisé, non sélectionnable (Amazon : push gelé, décision business).
+ */
+export const CHANNEL_PLATFORMS: { id: string; name: string; initial: string; color: string; comingSoon?: boolean }[] = [
   { id: "google", name: "Google Ads / Shopping", initial: "G", color: "#e8f0fe" },
   { id: "meta", name: "Meta (Facebook & Instagram)", initial: "M", color: "#e7f3ff" },
-  { id: "amazon", name: "Amazon", initial: "A", color: "#fff4e6" },
-  { id: "tiktok", name: "TikTok", initial: "T", color: "#fce8f0" },
-  { id: "leroymerlin", name: "Leroy Merlin", initial: "LM", color: "#e8f5e9" },
-  { id: "manomano", name: "ManoMano", initial: "MM", color: "#f3e5f5" },
   { id: "cdiscount", name: "Cdiscount", initial: "C", color: "#fff3e0" },
   { id: "rakuten", name: "Rakuten", initial: "R", color: "#fce4ec" },
+  { id: "tiktok", name: "TikTok", initial: "T", color: "#fce8f0" },
+  { id: "bing", name: "Microsoft / Bing Shopping", initial: "B", color: "#e6f4ea" },
+  { id: "pinterest", name: "Pinterest", initial: "P", color: "#fde8e8" },
+  { id: "amazon", name: "Amazon", initial: "A", color: "#fff4e6", comingSoon: true },
 ];
 
 /** Prix HT / mois par (tranche produits, nombre de canaux). Index: [tierIndex][channelIndex]. */
