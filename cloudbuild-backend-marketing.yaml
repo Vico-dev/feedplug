@@ -75,18 +75,15 @@ steps:
       # CORS_ORIGINS (pipe-séparé, lib/cors.js accepte , ou |) : la virgule est
       # réservée par gcloud --set-env-vars. Inclut app. (dashboard) + pro.
       # (landing B2B qui POST /marketing/early-access en CORS) + apex (filet).
-      - 'NODE_ENV=production,CORS_ORIGINS=https://app.feedplug.com|https://pro.feedplug.com|https://feedplug.com,APP_URL=https://app.feedplug.com,API_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,API_PUBLIC_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,EMAIL_FROM=FeedPlug <noreply@feedplug.com>,MARKETING_REPLY_TO=hello@feedplug.com,RESEND_AUDIENCE_ID=18689648-4319-4fa5-a78b-2b332d4e7429,SHOPIFY_CALLBACK_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/connectors/shopify/callback,SHOPIFY_ADMIN_API_VERSION=2026-04,SHOPIFY_BILLING_TRIAL_DAYS=14,SHOPIFY_BILLING_EUR_USD_RATE=1.08,SHOPIFY_PROVISION_TRIAL_DAYS=14,GOOGLE_REDIRECT_URI=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/platforms/gmc/callback,AMAZON_REDIRECT_URI=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/platforms/amazon/callback,STRIPE_PRICE_STARTER=,STRIPE_PRICE_PROFESSIONAL=price_1T161cQ8WO9CgnnOY6LOv3Va,STRIPE_PRICE_ENTERPRISE=,LIFESTYLE_IMAGE_PROVIDER=vertex,GOOGLE_CLOUD_PROJECT=feedplug-prod,GOOGLE_CLOUD_LOCATION=europe-west1,GOOGLE_CLOUD_LOCATION_IMAGE=global,GOOGLE_GENAI_USE_VERTEXAI=true,GIT_SHA=${_GIT_SHA},COMPARATOR_ACCOUNT_ID=comparator,COMPARATOR_MIN_MERCHANTS=1,COMPARATOR_PUBLISHER_ID=1927579,MAX_INGEST_PRODUCTS=10000,MAX_INGEST_PRODUCTS_BACKGROUND=200000,SCHEDULED_FEED_TIMEOUT_MS=240000'
-      # ── Jobs background Cloud Tasks (Sprint 2, B-PROPER) — OPTIONNEL ──────
-      # Le SDK @google-cloud/tasks est INSTALLÉ (dependencies) : il ne reste que
-      # la queue + l'IAM + les env vars. Décommenter et compléter pour activer le
-      # mode cloud-tasks (sinon fallback in-process). À ajouter à la fin de la
-      # ligne --set-env-vars ci-dessus :
-      #   ,CLOUD_TASKS_QUEUE=projects/feedplug-prod/locations/europe-west1/queues/feedplug-jobs
-      #   ,CLOUD_TASKS_WORKER_BASE_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app
-      #   ,JOBS_DEDUP_WINDOW_MS=30000
-      # Auth OIDC (recommandé) : ,CLOUD_TASKS_OIDC_SA_EMAIL=<runtime-sa>@feedplug-prod.iam.gserviceaccount.com
-      # Ingestion en background (flux >10k, import par lots) — OFF par défaut :
-      #   ,INGESTION_BACKGROUND=1
+      - 'NODE_ENV=production,CORS_ORIGINS=https://app.feedplug.com|https://pro.feedplug.com|https://feedplug.com,APP_URL=https://app.feedplug.com,API_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,API_PUBLIC_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,EMAIL_FROM=FeedPlug <noreply@feedplug.com>,MARKETING_REPLY_TO=hello@feedplug.com,RESEND_AUDIENCE_ID=18689648-4319-4fa5-a78b-2b332d4e7429,SHOPIFY_CALLBACK_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/connectors/shopify/callback,SHOPIFY_ADMIN_API_VERSION=2026-04,SHOPIFY_BILLING_TRIAL_DAYS=14,SHOPIFY_BILLING_EUR_USD_RATE=1.08,SHOPIFY_PROVISION_TRIAL_DAYS=14,GOOGLE_REDIRECT_URI=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/platforms/gmc/callback,AMAZON_REDIRECT_URI=https://feedplug-backend-marketing-771607738477.europe-west1.run.app/api/v1/platforms/amazon/callback,STRIPE_PRICE_STARTER=,STRIPE_PRICE_PROFESSIONAL=price_1T161cQ8WO9CgnnOY6LOv3Va,STRIPE_PRICE_ENTERPRISE=,LIFESTYLE_IMAGE_PROVIDER=vertex,GOOGLE_CLOUD_PROJECT=feedplug-prod,GOOGLE_CLOUD_LOCATION=europe-west1,GOOGLE_CLOUD_LOCATION_IMAGE=global,GOOGLE_GENAI_USE_VERTEXAI=true,GIT_SHA=${_GIT_SHA},COMPARATOR_ACCOUNT_ID=comparator,COMPARATOR_MIN_MERCHANTS=1,COMPARATOR_PUBLISHER_ID=1927579,MAX_INGEST_PRODUCTS=10000,MAX_INGEST_PRODUCTS_BACKGROUND=200000,SCHEDULED_FEED_TIMEOUT_MS=240000,CLOUD_TASKS_QUEUE=projects/feedplug-prod/locations/europe-west1/queues/feedplug-jobs,CLOUD_TASKS_WORKER_BASE_URL=https://feedplug-backend-marketing-771607738477.europe-west1.run.app,INGESTION_BACKGROUND=1'
+      # ── Jobs background Cloud Tasks (Sprint 2, B-PROPER) — ACTIVÉ 22/07/2026 ──
+      # CLOUD_TASKS_QUEUE + CLOUD_TASKS_WORKER_BASE_URL + INGESTION_BACKGROUND=1
+      # sont posés dans --set-env-vars ci-dessus. Prérequis provisionnés le
+      # 22/07/2026 : queue feedplug-jobs (europe-west1) + roles/cloudtasks.enqueuer
+      # sur le SA runtime. L'auth worker passe par SCHEDULER_SECRET (header) ;
+      # OIDC possible plus tard : ,CLOUD_TASKS_OIDC_SA_EMAIL=<runtime-sa>@feedplug-prod.iam.gserviceaccount.com
+      # Vérifier au boot le log "[jobs] mode=cloud-tasks" (sinon fallback
+      # in-process : jobs au CPU throttlé hors requête — désactiver INGESTION_BACKGROUND).
       # Avec INGESTION_BACKGROUND=1 :
       #   - POST /api/v1/ingestion/feeds/:id/runs répond 202 { ingestionRunId }
       #     (polling GET .../runs, statut PENDING→RUNNING→SUCCESS/FAILED) ;
