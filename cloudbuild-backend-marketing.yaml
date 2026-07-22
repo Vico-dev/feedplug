@@ -36,7 +36,9 @@ steps:
       - '--port'
       - '8080'
       - '--memory'
-      - '2Gi'
+      # 4Gi (au lieu de 2) : l'import par lots (12k+ produits, parse + matching
+      # batché en mémoire) segfaultait le conteneur à 2Gi (signal 11, 18/07).
+      - '4Gi'
       - '--cpu'
       - '1'
       - '--cpu-throttling'
