@@ -203,7 +203,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 	const diagnostic = { sampleColumns: [], skipReason: null, skipReasonMessage: null, mappingKeysCount: 0, firstRowSample: null };
 
 	try {
-		const text = csvText != null ? csvText : await fetchText(csvUrl);
+		let text = csvText != null ? csvText : await fetchText(csvUrl);
 		const { parse } = require('csv-parse/sync');
 		
 		// Détecter le délimiteur : celui qui donne le plus de colonnes sur la 1ère ligne (header)
@@ -233,6 +233,10 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			relax_column_count: true
 		});
 		totalFetched = records.length;
+		// Libère le CSV brut : sur un flux 70k+ (AWIN), `text` pèse plusieurs
+		// centaines de Mo et n'est plus utilisé après le parse — le garder
+		// jusqu'au bout doublait le pic mémoire (segfault à 2Gi constaté en prod).
+		text = null;
 		diagnostic.sampleColumns = records.length > 0 ? Object.keys(records[0]) : [];
 		console.log(`📊 ${totalFetched} lignes parsées`);
 
