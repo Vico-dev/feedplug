@@ -94,12 +94,20 @@ function buildValuesPlaceholders(columns, rowCount, startAt = 1) {
 	return groups.join(', ');
 }
 
-/** INSERT multi-row des nouveaux FeedItem (une requête pour tout le lot). */
+/**
+ * INSERT multi-row des nouveaux FeedItem (une requête pour tout le lot).
+ * ON CONFLICT DO NOTHING sur (feedid, originid) : Cloud Tasks garantit
+ * l'at-least-once — deux jobs identiques peuvent courir en même temps (double
+ * delivery / retry pendant un run). Sans cette clause, le perdant de la course
+ * fait échouer TOUT le run en 23505 (constaté en prod le 22/07/2026 sur
+ * Pneus FR). La ligne gagnante est équivalente ; le rejeu la verra en UPDATE.
+ */
 async function flushFeedItemInserts(prisma, rows) {
 	if (!rows.length) return;
 	const cols = FEEDITEM_INSERT_COLUMNS.map(([c]) => c).join(', ');
 	await prisma.$executeRawUnsafe(
-		`INSERT INTO "FeedItem" (${cols}) VALUES ${buildValuesPlaceholders(FEEDITEM_INSERT_COLUMNS, rows.length)}`,
+		`INSERT INTO "FeedItem" (${cols}) VALUES ${buildValuesPlaceholders(FEEDITEM_INSERT_COLUMNS, rows.length)}
+		 ON CONFLICT (feedid, originid) DO NOTHING`,
 		...rows.flat()
 	);
 }
@@ -288,6 +296,11 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		const pendingUpdates = [];
 		const pendingCfUpdates = [];
 		const pendingRevisions = [];
+		// originIds déjà mis en file d'INSERT pendant CE run : un flux qui contient
+		// deux lignes de même originid (doublon marchand) ne doit produire qu'UN
+		// insert — le préchargement par tranche ne voit pas les inserts pas encore
+		// flushés, et le multi-row VALUES échouerait en 23505 sur le doublon.
+		const queuedInsertOriginIds = new Set();
 		const pendingCount = () =>
 			pendingInserts.length + pendingUpdates.length + pendingCfUpdates.length;
 		async function flushPendingWrites() {
@@ -489,6 +502,13 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				}
 
 				if (!existing) {
+					// Doublon interne au flux (même originid déjà en file d'insert) :
+					// première occurrence gagne, les suivantes sont ignorées.
+					if (queuedInsertOriginIds.has(originId)) {
+						totalSkipped++;
+						continue;
+					}
+					queuedInsertOriginIds.add(originId);
 					const itemId = require('crypto').randomUUID();
 					const itemNow = new Date().toISOString();
 

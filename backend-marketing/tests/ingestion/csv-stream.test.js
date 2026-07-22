@@ -74,6 +74,29 @@ test('background sous le plafond : streaming complet, counts corrects, run SUCCE
   }
 });
 
+test('doublons internes au flux : une seule ligne insérée, pas de 23505', async () => {
+  const inserted = [];
+  const prisma = {
+    async $queryRawUnsafe() { return []; },
+    async $executeRawUnsafe(sql, ...args) {
+      const s = String(sql).trim();
+      if (/^INSERT INTO "FeedItem" \(/.test(s)) {
+        assert.match(s, /ON CONFLICT \(feedid, originid\) DO NOTHING/,
+          'l\'insert par lots doit tolérer la course entre jobs (at-least-once Cloud Tasks)');
+        for (let o = 0; o < args.length; o += 21) inserted.push(args[o + 2]); // originid
+      }
+      return 1;
+    },
+  };
+  // SKU-1 apparaît 3 fois (doublon marchand) — 1 insert, 2 skips.
+  const csvText = ['id,title,price', 'SKU-1,Produit 1,9.99', 'SKU-1,Produit 1 bis,8.99', 'SKU-2,Produit 2,5.00', 'SKU-1,Produit 1 ter,7.99'].join('\n');
+  const result = await ingestCsvFromUrl({ prisma, feed: { id: 'f1' }, csvText });
+  assert.equal(result.totalFetched, 4);
+  assert.equal(result.totalInserted, 2, 'SKU-1 et SKU-2, une fois chacun');
+  assert.equal(result.totalSkipped, 2, 'les occurrences suivantes de SKU-1 sont ignorées');
+  assert.deepEqual(inserted.sort(), ['SKU-1', 'SKU-2'], 'aucun doublon dans le multi-row VALUES');
+});
+
 test('CSV vide : diagnostic empty_or_invalid conservé', async () => {
   const prisma = createRecordingPrisma();
   const result = await ingestCsvFromUrl({ prisma, feed: { id: 'f1' }, csvText: 'id,title,price' });
