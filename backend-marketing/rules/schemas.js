@@ -4,16 +4,34 @@
  */
 
 const CONDITION_OPERATORS = [
-  'contains', 'equals', 'not_equals', 'is_empty', 'is_not_empty',
+  'contains', 'not_contains', 'equals', 'not_equals', 'is_empty', 'is_not_empty',
   'starts_with', 'ends_with', 'in', 'not_in',
   'lt', 'lte', 'gt', 'gte',
+  'length_gt', 'length_lt', 'between',
   'regex'
 ];
 
 const ACTION_TYPES = [
   'set_value', 'copy_field', 'template', 'search_replace',
-  'calculate', 'concat', 'exclude', 'ai_fill'
+  'calculate', 'concat', 'exclude', 'ai_fill',
+  'lookup_table', 'text_transform', 'truncate'
 ];
+
+const TEXT_TRANSFORMS = [
+  'uppercase', 'lowercase', 'capitalize_first', 'capitalize_words',
+  'strip_html', 'remove_linebreaks', 'normalize_whitespace',
+  'remove_digits', 'keep_digits_only'
+];
+
+// Actions de contenu pouvant être scopées par canal via params.target
+const TARGETABLE_ACTION_TYPES = [
+  'set_value', 'copy_field', 'template', 'search_replace', 'concat',
+  'lookup_table', 'text_transform', 'truncate'
+];
+
+const TARGET_PLATFORMS = ['gmc', 'meta', 'amazon', 'chatgpt'];
+
+const LOOKUP_TABLE_MAX_ENTRIES = 500;
 
 /**
  * Valide une condition individuelle.
@@ -31,6 +49,53 @@ function validateCondition(cond) {
   // value peut être absent pour is_empty, is_not_empty
   if (!['is_empty', 'is_not_empty'].includes(cond.operator) && cond.value === undefined) {
     return { valid: false, error: 'Champ "value" requis pour cet opérateur' };
+  }
+  if (['length_gt', 'length_lt'].includes(cond.operator)) {
+    if (typeof cond.value !== 'number' || !Number.isFinite(cond.value) || cond.value < 0) {
+      return { valid: false, error: `value doit être un nombre >= 0 pour ${cond.operator}` };
+    }
+  }
+  if (cond.operator === 'between') {
+    const v = cond.value;
+    if (!Array.isArray(v) || v.length !== 2
+      || typeof v[0] !== 'number' || !Number.isFinite(v[0])
+      || typeof v[1] !== 'number' || !Number.isFinite(v[1])) {
+      return { valid: false, error: 'value doit être [min, max] numérique pour between' };
+    }
+    if (v[0] > v[1]) {
+      return { valid: false, error: 'between : min doit être <= max' };
+    }
+  }
+  return { valid: true };
+}
+
+/**
+ * Valide le champ optionnel params.target (portée par canal).
+ * Contrainte : uniquement sur title/description — seuls ces deux champs ont
+ * une déclinaison par plateforme (customfields.optimized) côté push.
+ */
+function validateActionTarget(type, params) {
+  if (params.target === undefined) return { valid: true };
+  if (!TARGETABLE_ACTION_TYPES.includes(type)) {
+    return { valid: false, error: `target non supporté pour l'action ${type}` };
+  }
+  const t = params.target;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) {
+    return { valid: false, error: 'target doit être un objet { platform?, destinationId? }' };
+  }
+  const hasPlatform = t.platform !== undefined;
+  const hasDestination = t.destinationId !== undefined;
+  if (!hasPlatform && !hasDestination) {
+    return { valid: false, error: 'target requiert au moins platform ou destinationId' };
+  }
+  if (hasPlatform && !TARGET_PLATFORMS.includes(t.platform)) {
+    return { valid: false, error: `target.platform invalide. Valeurs: ${TARGET_PLATFORMS.join(', ')}` };
+  }
+  if (hasDestination && (typeof t.destinationId !== 'string' || !t.destinationId.trim())) {
+    return { valid: false, error: 'target.destinationId doit être une chaîne non vide' };
+  }
+  if (params.field !== 'title' && params.field !== 'description') {
+    return { valid: false, error: "target n'est accepté que pour field='title' ou field='description'" };
   }
   return { valid: true };
 }
@@ -102,6 +167,46 @@ function validateActionParams(type, params) {
     case 'ai_fill':
       if (!params.field) return { valid: false, error: 'field requis' };
       return { valid: true };
+    case 'lookup_table': {
+      if (!params.field) return { valid: false, error: 'field requis' };
+      if (!Array.isArray(params.mappings) || params.mappings.length === 0) {
+        return { valid: false, error: 'mappings (array non vide) requis' };
+      }
+      if (params.mappings.length > LOOKUP_TABLE_MAX_ENTRIES) {
+        return { valid: false, error: `mappings limité à ${LOOKUP_TABLE_MAX_ENTRIES} entrées` };
+      }
+      for (let i = 0; i < params.mappings.length; i++) {
+        const m = params.mappings[i];
+        if (!m || typeof m !== 'object' || m.from === undefined || m.to === undefined) {
+          return { valid: false, error: `mappings[${i}] doit être un objet { from, to }` };
+        }
+      }
+      if (params.caseInsensitive !== undefined && typeof params.caseInsensitive !== 'boolean') {
+        return { valid: false, error: 'caseInsensitive doit être un booléen' };
+      }
+      if (params.keepUnmatched !== undefined && typeof params.keepUnmatched !== 'boolean') {
+        return { valid: false, error: 'keepUnmatched doit être un booléen' };
+      }
+      return { valid: true };
+    }
+    case 'text_transform': {
+      if (!params.field) return { valid: false, error: 'field requis' };
+      if (!params.transform || !TEXT_TRANSFORMS.includes(params.transform)) {
+        return { valid: false, error: `transform invalide. Valeurs: ${TEXT_TRANSFORMS.join(', ')}` };
+      }
+      return { valid: true };
+    }
+    case 'truncate': {
+      if (!params.field) return { valid: false, error: 'field requis' };
+      const max = params.maxLength;
+      if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > 5000) {
+        return { valid: false, error: 'maxLength doit être un entier entre 1 et 5000' };
+      }
+      if (params.smart !== undefined && typeof params.smart !== 'boolean') {
+        return { valid: false, error: 'smart doit être un booléen' };
+      }
+      return { valid: true };
+    }
     default:
       return { valid: false, error: `Type d'action inconnu: ${type}` };
   }
@@ -120,9 +225,31 @@ function validateActionJson(actionJson) {
   if (!type || !ACTION_TYPES.includes(type)) {
     return { valid: false, error: `type invalide. Valeurs: ${ACTION_TYPES.join(', ')}` };
   }
-  const r = validateActionParams(type, actionJson.params || {});
+  const params = actionJson.params || {};
+  const r = validateActionParams(type, params);
   if (!r.valid) return r;
+  const t = validateActionTarget(type, params);
+  if (!t.valid) return t;
   return { valid: true };
+}
+
+/**
+ * Valide validFrom/validTo (fenêtre de validité, dates ISO parseables).
+ */
+function validateValidityWindow(body) {
+  const errors = [];
+  for (const key of ['validFrom', 'validTo']) {
+    const v = body[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'string' || Number.isNaN(Date.parse(v))) {
+      errors.push(`${key} doit être une date ISO valide`);
+    }
+  }
+  if (errors.length === 0 && body.validFrom && body.validTo
+    && Date.parse(body.validFrom) > Date.parse(body.validTo)) {
+    errors.push('validFrom doit précéder validTo');
+  }
+  return errors;
 }
 
 /**
@@ -149,14 +276,21 @@ function validateRule(body) {
   if (body.priority !== undefined && (typeof body.priority !== 'number' || body.priority < 0)) {
     errors.push('priority doit être un nombre >= 0');
   }
+  errors.push(...validateValidityWindow(body));
   return errors.length === 0 ? { valid: true } : { valid: false, errors };
 }
 
 module.exports = {
   CONDITION_OPERATORS,
   ACTION_TYPES,
+  TEXT_TRANSFORMS,
+  TARGETABLE_ACTION_TYPES,
+  TARGET_PLATFORMS,
+  LOOKUP_TABLE_MAX_ENTRIES,
   validateCondition,
   validateConditionJson,
   validateActionJson,
+  validateActionTarget,
+  validateValidityWindow,
   validateRule
 };

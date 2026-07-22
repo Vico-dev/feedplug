@@ -4,7 +4,7 @@
  */
 
 const { validateRule } = require('./schemas');
-const { applyRules, getActiveRules, batchUpdateFeedItems } = require('./engine');
+const { applyRules, getActiveRules, batchUpdateFeedItems, buildImpactPreview } = require('./engine');
 const { executeAiFillTasks } = require('./ai-fill');
 const { createRevision, buildItemSnapshot } = require('../lib/revisions');
 const { splitScopeIds, mergeScopeIds } = require('./scope');
@@ -278,6 +278,10 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
       if (!validation.valid) {
         return res.status(400).json({ message: 'Validation échouée', errors: validation.errors });
       }
+      // Fenêtre de validité : validFrom/validTo (JSON de règle) sont des alias
+      // des colonnes startdate/enddate — pas de migration nécessaire.
+      if (body.validFrom !== undefined && body.startDate === undefined) body.startDate = body.validFrom;
+      if (body.validTo !== undefined && body.endDate === undefined) body.endDate = body.validTo;
       const crypto = require('crypto');
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
@@ -316,16 +320,46 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
     }
   });
 
-  // POST /api/v1/rules/preview - Prévisualiser une règle brouillon sans l'enregistrer
+  // POST /api/v1/rules/preview - Prévisualiser une règle brouillon sans l'enregistrer.
+  // Deux modes selon le body :
+  //  - { feedId, rule, sampleSize? } → aperçu d'impact (dry-run en mémoire) :
+  //    { matchedCount, totalCount, samples: [{itemId, field, before, after}] }
+  //  - { draftRule, limit?, ... } → mode historique (préservé pour le front actuel)
   app.post('/api/v1/rules/preview', async (req, res) => {
     try {
       if (!getPrismaReady() || !prisma) {
         return res.status(503).json({ message: 'Base de données non disponible' });
       }
       const accountId = req.accountId;
+
+      // --- Mode aperçu d'impact (dry-run) ---
+      if (req.body && req.body.rule && typeof req.body.rule === 'object') {
+        const { feedId: impactFeedId, rule, sampleSize } = req.body;
+        if (!impactFeedId || typeof impactFeedId !== 'string') {
+          return res.status(400).json({ message: 'feedId requis' });
+        }
+        const validation = validateRule({ ...rule, name: rule.name || 'Prévisualisation' });
+        if (!validation.valid) {
+          return res.status(400).json({ message: 'Validation échouée', errors: validation.errors });
+        }
+        // Jointure sur accountid : impossible de prévisualiser le flux d'un autre compte.
+        // LIMIT 2000 : même plafond que /rules/apply pour borner la mémoire.
+        const items = await prisma.$queryRawUnsafe(`
+          SELECT i.*
+          FROM "FeedItem" i
+          JOIN "Feed" f ON i.feedid = f.id
+          WHERE f.accountid = $1::text AND i.feedid = $2::text
+          LIMIT 2000
+        `, accountId, impactFeedId);
+        // Tout se passe en mémoire sur des copies : aucune écriture DB.
+        const result = buildImpactPreview(items || [], rule, { sampleSize });
+        return res.json(result);
+      }
+
+      // --- Mode historique (draftRule) ---
       const { draftRule, limit = 5, feedId, channelId, destinationId } = req.body || {};
       if (!draftRule || typeof draftRule !== 'object') {
-        return res.status(400).json({ message: 'draftRule requis' });
+        return res.status(400).json({ message: 'draftRule ou rule requis' });
       }
 
       const validation = validateRule({
@@ -404,6 +438,13 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
         SELECT id FROM "Rule" WHERE id = $1::text AND accountid = $2::text
       `, id, accountId);
       if (!existing) return res.status(404).json({ message: 'Règle non trouvée' });
+      // Fenêtre de validité : alias validFrom/validTo → startDate/endDate
+      const windowErrors = require('./schemas').validateValidityWindow(body);
+      if (windowErrors.length > 0) {
+        return res.status(400).json({ message: 'Validation échouée', errors: windowErrors });
+      }
+      if (body.validFrom !== undefined && body.startDate === undefined) body.startDate = body.validFrom;
+      if (body.validTo !== undefined && body.endDate === undefined) body.endDate = body.validTo;
       if (body.conditionJson || body.actionJson) {
         const toValidate = { ...existing, ...body };
         const validation = validateRule(toValidate);

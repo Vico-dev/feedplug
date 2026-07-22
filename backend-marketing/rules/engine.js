@@ -5,6 +5,7 @@
 const { getFieldValue, setFieldValue } = require('./field-access');
 const { executeAiFillTasks } = require('./ai-fill');
 const { splitScopeIds } = require('./scope');
+const { getStoredOptimizedContent, mergeOptimizedContent } = require('../utils/platform-content');
 
 /**
  * Évalue une condition individuelle sur un item.
@@ -54,6 +55,28 @@ function evaluateSingleCondition(item, cond) {
         return false;
       }
     }
+    case 'not_contains':
+      return !strVal.includes(strCompare);
+    case 'length_gt': {
+      const n = Number(compareVal);
+      const len = val == null ? 0 : String(val).length;
+      return Number.isFinite(n) && len > n;
+    }
+    case 'length_lt': {
+      const n = Number(compareVal);
+      const len = val == null ? 0 : String(val).length;
+      return Number.isFinite(n) && len < n;
+    }
+    case 'between': {
+      // Bornes incluses. Contrairement à lt/gt, la valeur item est coercée en
+      // nombre (les colonnes numériques reviennent parfois en chaîne du SQL brut).
+      if (!Array.isArray(compareVal) || compareVal.length !== 2) return false;
+      const num = typeof val === 'number' ? val : parseFloat(val);
+      const min = Number(compareVal[0]);
+      const max = Number(compareVal[1]);
+      return Number.isFinite(num) && Number.isFinite(min) && Number.isFinite(max)
+        && num >= min && num <= max;
+    }
     default:
       return false;
   }
@@ -75,6 +98,101 @@ function evaluateCondition(conditionJson, item) {
 }
 
 /**
+ * Portée par canal : un `target` sur une action de contenu redirige l'écriture
+ * vers customfields.optimized[platform] (ou optimizedDestinations[destinationId])
+ * au lieu des colonnes globales. Réservé à title/description — les autres champs
+ * n'ont pas d'équivalent par plateforme dans le modèle de push.
+ */
+function normalizeActionTarget(params) {
+  const t = params && params.target;
+  if (!t || typeof t !== 'object') return null;
+  const platform = typeof t.platform === 'string' && t.platform.trim() ? t.platform.trim().toLowerCase() : null;
+  const destinationId = typeof t.destinationId === 'string' && t.destinationId.trim() ? t.destinationId.trim() : null;
+  if (!platform && !destinationId) return null;
+  // Garde-fou runtime (le schéma refuse déjà target hors title/description)
+  if (params.field !== 'title' && params.field !== 'description') return null;
+  return { platform, destinationId };
+}
+
+/**
+ * Valeur "effective" côté canal : le contenu scopé s'il existe, sinon la valeur
+ * globale — c'est ce que le push enverra, donc ce que les transformations
+ * chaînées doivent prendre en entrée.
+ */
+function readTargetedValue(item, field, target) {
+  const cf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
+  const stored = getStoredOptimizedContent(cf, target.platform, { destinationId: target.destinationId });
+  const key = field === 'title' ? 'title' : 'description';
+  if (stored[key]) return stored[key];
+  return getFieldValue(item, field);
+}
+
+function writeTargetedValue(item, field, target, value) {
+  const key = field === 'title' ? 'title' : 'description';
+  const currentCf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
+  const next = mergeOptimizedContent(currentCf, target.platform, {
+    [key]: value == null ? '' : String(value),
+  }, { destinationId: target.destinationId });
+  item.customfields = next;
+  item.customFields = next;
+}
+
+/** Transformations texte prédéfinies (action text_transform). */
+function applyTextTransform(str, transform) {
+  switch (transform) {
+    case 'uppercase':
+      return str.toUpperCase();
+    case 'lowercase':
+      return str.toLowerCase();
+    case 'capitalize_first':
+      // Seule la première lettre change, le reste est préservé (sigles, marques)
+      return str.length ? str.charAt(0).toUpperCase() + str.slice(1) : str;
+    case 'capitalize_words':
+      // Title Case complet : le reste des mots est mis en minuscules
+      return str.toLowerCase().replace(/(^|[\s\-'’(])(\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());
+    case 'strip_html':
+      return str
+        .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0?39;|&apos;/gi, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+    case 'remove_linebreaks':
+      return str.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+    case 'normalize_whitespace':
+      return str.replace(/\s+/g, ' ').trim();
+    case 'remove_digits':
+      return str.replace(/\d+/g, '').replace(/\s{2,}/g, ' ').trim();
+    case 'keep_digits_only':
+      return str.replace(/\D+/g, '');
+    default:
+      return null;
+  }
+}
+
+/**
+ * Troncature. En mode smart, on ne coupe jamais un mot : coupe au dernier
+ * espace avant la limite, sans ellipse. Mot unique plus long que la limite →
+ * coupe dure (impossible de faire mieux).
+ */
+function truncateValue(str, maxLength, smart) {
+  const max = Number(maxLength);
+  if (!Number.isFinite(max) || max < 1 || str.length <= max) return str;
+  const slice = str.slice(0, max);
+  if (!smart) return slice;
+  // Si le caractère juste après la limite est un séparateur, la tranche se
+  // termine déjà sur un mot entier.
+  const boundary = /\s/.test(str.charAt(max)) ? slice : slice.replace(/\S+$/, '');
+  const trimmed = boundary.replace(/\s+$/, '');
+  return trimmed.length > 0 ? trimmed : slice;
+}
+
+/**
  * Applique une action (THEN) sur un item. Modifie l'objet en place.
  * @returns {{ excluded: boolean }} excluded=true si l'item doit être exclu du flux
  */
@@ -91,14 +209,21 @@ function applyAction(actionJson, item) {
   const field = params.field;
   if (!field) return { excluded: false };
 
+  const target = normalizeActionTarget(params);
+  const readCurrent = () => (target ? readTargetedValue(item, field, target) : getFieldValue(item, field));
+  const write = (value) => {
+    if (target) writeTargetedValue(item, field, target, value);
+    else setFieldValue(item, field, value);
+  };
+
   switch (type) {
     case 'set_value': {
-      setFieldValue(item, field, params.value);
+      write(params.value);
       break;
     }
     case 'copy_field': {
       const src = getFieldValue(item, params.sourceField);
-      setFieldValue(item, field, src);
+      write(src);
       break;
     }
     case 'template': {
@@ -109,11 +234,11 @@ function applyAction(actionJson, item) {
         const v = getFieldValue(item, key);
         template = template.replace(m, v != null ? String(v) : '');
       }
-      setFieldValue(item, field, template);
+      write(template);
       break;
     }
     case 'search_replace': {
-      const current = getFieldValue(item, field);
+      const current = readCurrent();
       if (current == null) break;
       const str = String(current);
       const pattern = params.pattern;
@@ -125,7 +250,38 @@ function applyAction(actionJson, item) {
       } catch {
         result = str.replace(String(pattern), replacement);
       }
-      setFieldValue(item, field, result);
+      write(result);
+      break;
+    }
+    case 'lookup_table': {
+      const current = readCurrent();
+      const str = current == null ? '' : String(current);
+      const ci = params.caseInsensitive === true;
+      const needle = ci ? str.toLowerCase() : str;
+      const mappings = Array.isArray(params.mappings) ? params.mappings : [];
+      let match = null;
+      for (const m of mappings) {
+        const from = m && m.from != null ? String(m.from) : '';
+        if ((ci ? from.toLowerCase() : from) === needle) { match = m; break; }
+      }
+      const keepUnmatched = params.keepUnmatched !== false;
+      // Non trouvé + keepUnmatched : on n'écrit pas du tout, pour ne pas
+      // matérialiser un override canal identique à la valeur globale.
+      if (match) write(match.to ?? '');
+      else if (!keepUnmatched) write('');
+      break;
+    }
+    case 'text_transform': {
+      const current = readCurrent();
+      if (current == null) break;
+      const next = applyTextTransform(String(current), params.transform);
+      if (next !== null) write(next);
+      break;
+    }
+    case 'truncate': {
+      const current = readCurrent();
+      if (current == null) break;
+      write(truncateValue(String(current), params.maxLength, params.smart !== false));
       break;
     }
     case 'calculate': {
@@ -152,7 +308,7 @@ function applyAction(actionJson, item) {
         const v = getFieldValue(item, f);
         return v != null ? String(v) : '';
       });
-      setFieldValue(item, field, parts.join(sep));
+      write(parts.join(sep));
       break;
     }
     case 'ai_fill':
@@ -175,10 +331,14 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
   const ruleAbAssignments = options.ruleAbAssignments || null;
   const aiFillTasks = options.aiFillTasks || null;
   const destinationId = options.destinationId ? String(options.destinationId).trim() : null;
+  const now = options.now instanceof Date ? options.now : new Date();
   let applied = 0;
   let excluded = 0;
   let aiQueued = 0;
   for (const rule of rules) {
+    // Fenêtre de validité (validFrom/validTo ou start/end) : re-vérifiée ici
+    // avec un `now` injectable, même si getActiveRules a déjà filtré en amont.
+    if (!isRuleActiveAt(rule, now)) continue;
     const ruleFeedIds = rule.feedIds || [];
     const { channelIds, destinationIds } = splitScopeIds(rule.channelIds || []);
     const channelOk = channelIds.length === 0 || (channelId && channelIds.includes(channelId));
@@ -222,18 +382,111 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
 }
 
 /**
+ * La règle est-elle dans sa fenêtre de validité à l'instant `now` ?
+ * Accepte validFrom/validTo (JSON de règle) et startDate/endDate (colonnes DB,
+ * en camelCase ou lowercase — les lignes SQL brutes arrivent en lowercase).
+ * Une date non parseable est ignorée (la règle reste active).
+ */
+function isRuleActiveAt(rule, now = new Date()) {
+  if (!rule) return false;
+  const from = rule.validFrom ?? rule.validfrom ?? rule.startDate ?? rule.startdate ?? null;
+  const to = rule.validTo ?? rule.validto ?? rule.endDate ?? rule.enddate ?? null;
+  if (from) {
+    const d = new Date(from);
+    if (!Number.isNaN(d.getTime()) && d > now) return false;
+  }
+  if (to) {
+    const d = new Date(to);
+    if (!Number.isNaN(d.getTime()) && d < now) return false;
+  }
+  return true;
+}
+
+/**
  * Filtre et trie les règles actives pour un compte/scope donné.
+ * @param {object} options - { now?: Date } injectable pour les tests
  */
 function getActiveRules(rules, options = {}) {
-  const now = new Date();
+  const now = options.now instanceof Date ? options.now : new Date();
   return (rules || [])
-    .filter(r => r.isActive !== false)
-    .filter(r => {
-      if (r.startDate && new Date(r.startDate) > now) return false;
-      if (r.endDate && new Date(r.endDate) < now) return false;
-      return true;
-    })
+    .filter(r => r.isActive !== false && r.isactive !== false)
+    .filter(r => isRuleActiveAt(r, now))
     .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+}
+
+function parseRuleJson(value) {
+  return typeof value === 'string' ? JSON.parse(value || '{}') : (value || {});
+}
+
+/**
+ * Applique une règle à UN item, en mémoire, sans DB : cœur pur partagé entre
+ * l'exécution réelle et l'aperçu d'impact. Modifie l'item en place.
+ * @param {object} rule - { conditionJson|conditionjson, actionJson|actionjson, validFrom?, validTo?, ... }
+ * @param {object} options - { now?: Date }
+ * @returns {{ matched, excluded, deferredAiFill, change: {field, before, after}|null }}
+ */
+function applyRuleToItem(rule, item, options = {}) {
+  const base = { matched: false, excluded: false, deferredAiFill: false, change: null };
+  if (!rule || !item) return base;
+  const now = options.now instanceof Date ? options.now : new Date();
+  if (!isRuleActiveAt(rule, now)) return base;
+  const conditionJson = parseRuleJson(rule.conditionJson ?? rule.conditionjson);
+  const actionJson = parseRuleJson(rule.actionJson ?? rule.actionjson);
+  if (!evaluateCondition(conditionJson, item)) return base;
+
+  const params = actionJson.params || {};
+  const field = actionJson.type === 'exclude' ? null : (params.field || null);
+  const target = field ? normalizeActionTarget(params) : null;
+  const read = () => (target ? readTargetedValue(item, field, target) : getFieldValue(item, field));
+  const before = field ? (read() ?? null) : null;
+  const result = applyAction(actionJson, item);
+  const after = field ? (read() ?? null) : null;
+  return {
+    matched: true,
+    excluded: !!result.excluded,
+    deferredAiFill: !!result.deferredAiFill,
+    change: field ? { field, before, after } : null,
+  };
+}
+
+/**
+ * Aperçu d'impact (dry-run) d'une règle sur une liste d'items : tout se passe
+ * sur des copies, les items sources ne sont jamais modifiés, rien n'est persisté.
+ * @param {object} options - { sampleSize?: number (défaut 20, max 50), now?: Date }
+ * @returns {{ matchedCount, totalCount, samples: [{itemId, field, before, after}] }}
+ */
+function buildImpactPreview(items, rule, options = {}) {
+  const requested = Number(options.sampleSize);
+  const sampleSize = Math.min(
+    Math.max(Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 20, 1),
+    50
+  );
+  const now = options.now instanceof Date ? options.now : new Date();
+  let matchedCount = 0;
+  const samples = [];
+  for (const raw of items || []) {
+    const cf = typeof raw.customfields === 'string'
+      ? JSON.parse(raw.customfields || '{}')
+      : (raw.customfields || {});
+    // Copie profonde du customfields : le dry-run ne doit pas muter la source
+    const item = { ...raw, customfields: JSON.parse(JSON.stringify(cf)) };
+    item.customFields = item.customfields;
+    const outcome = applyRuleToItem(rule, item, { now });
+    if (!outcome.matched) continue;
+    matchedCount++;
+    const changed = outcome.excluded
+      || (outcome.change && outcome.change.before !== outcome.change.after);
+    if (changed && samples.length < sampleSize) {
+      samples.push({
+        itemId: raw.id ?? null,
+        field: outcome.change ? outcome.change.field : null,
+        before: outcome.change ? outcome.change.before : null,
+        after: outcome.excluded ? null : (outcome.change ? outcome.change.after : null),
+        ...(outcome.excluded ? { excluded: true } : {}),
+      });
+    }
+  }
+  return { matchedCount, totalCount: (items || []).length, samples };
 }
 
 const FEED_ITEM_COLUMNS = ['title', 'descriptionhtml', 'descriptiontext', 'imageurl', 'brand', 'sku', 'price', 'currency', 'inventory', 'url', 'gtin', 'mpn', 'condition'];
@@ -343,8 +596,13 @@ module.exports = {
   evaluateCondition,
   applyAction,
   applyRules,
+  applyRuleToItem,
+  buildImpactPreview,
+  isRuleActiveAt,
   getActiveRules,
   applyRulesOnIngestion,
   batchUpdateFeedItems,
+  applyTextTransform,
+  truncateValue,
   FEED_ITEM_COLUMNS
 };

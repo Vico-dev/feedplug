@@ -1,0 +1,389 @@
+/**
+ * Tests du moteur de règles : nouveaux opérateurs, nouvelles actions,
+ * portée par canal (target), fenêtre de validité avec `now` injectable.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const {
+  evaluateCondition,
+  applyAction,
+  applyRules,
+  applyRuleToItem,
+  isRuleActiveAt,
+  getActiveRules,
+  truncateValue,
+  applyTextTransform,
+} = require('../../rules/engine');
+const {
+  validateRule,
+  validateActionJson,
+  validateCondition,
+} = require('../../rules/schemas');
+
+// Raccourci : conditionJson à condition unique
+function cond(field, operator, value) {
+  return { operator: 'AND', conditions: [{ field, operator, value }] };
+}
+
+// ---------------------------------------------------------------------------
+// Nouveaux opérateurs de condition
+// ---------------------------------------------------------------------------
+
+test('not_contains : vrai quand la valeur ne contient pas la sous-chaîne (insensible à la casse)', () => {
+  const item = { title: 'Chaussure de running Nike' };
+  assert.strictEqual(evaluateCondition(cond('title', 'not_contains', 'adidas'), item), true);
+  assert.strictEqual(evaluateCondition(cond('title', 'not_contains', 'NIKE'), item), false);
+  // Valeur absente → chaîne vide → ne contient rien
+  assert.strictEqual(evaluateCondition(cond('brand', 'not_contains', 'x'), item), true);
+});
+
+test('length_gt / length_lt : longueur de la valeur en chaîne', () => {
+  const item = { title: '12345', brand: null };
+  assert.strictEqual(evaluateCondition(cond('title', 'length_gt', 4), item), true);
+  assert.strictEqual(evaluateCondition(cond('title', 'length_gt', 5), item), false);
+  assert.strictEqual(evaluateCondition(cond('title', 'length_lt', 6), item), true);
+  assert.strictEqual(evaluateCondition(cond('title', 'length_lt', 5), item), false);
+  // Valeur absente → longueur 0
+  assert.strictEqual(evaluateCondition(cond('brand', 'length_lt', 1), item), true);
+  assert.strictEqual(evaluateCondition(cond('brand', 'length_gt', 0), item), false);
+});
+
+test('between : bornes incluses, coercition numérique des chaînes', () => {
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 15 }), true);
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 10 }), true);
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 20 }), true);
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 9.99 }), false);
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 20.01 }), false);
+  // Le SQL brut renvoie parfois les numériques en chaîne
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: '15.5' }), true);
+  // value mal formée ou valeur non numérique → false
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10]), { price: 15 }), false);
+  assert.strictEqual(evaluateCondition(cond('price', 'between', [10, 20]), { price: 'abc' }), false);
+});
+
+// ---------------------------------------------------------------------------
+// Action lookup_table
+// ---------------------------------------------------------------------------
+
+test('lookup_table : remplace via la table de correspondance', () => {
+  const item = { brand: 'nke' };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: [{ from: 'nke', to: 'Nike' }, { from: 'adds', to: 'Adidas' }] },
+  }, item);
+  assert.strictEqual(item.brand, 'Nike');
+});
+
+test('lookup_table : caseInsensitive matche sans tenir compte de la casse', () => {
+  const item = { brand: 'NIKE' };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: [{ from: 'nike', to: 'Nike' }], caseInsensitive: true },
+  }, item);
+  assert.strictEqual(item.brand, 'Nike');
+  // Sans caseInsensitive : pas de correspondance → inchangé
+  const item2 = { brand: 'NIKE' };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: [{ from: 'nike', to: 'Nike' }] },
+  }, item2);
+  assert.strictEqual(item2.brand, 'NIKE');
+});
+
+test('lookup_table : keepUnmatched (défaut true) laisse la valeur, false la vide', () => {
+  const item = { brand: 'Puma' };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: [{ from: 'nke', to: 'Nike' }] },
+  }, item);
+  assert.strictEqual(item.brand, 'Puma');
+
+  const item2 = { brand: 'Puma' };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: [{ from: 'nke', to: 'Nike' }], keepUnmatched: false },
+  }, item2);
+  assert.strictEqual(item2.brand, '');
+});
+
+// ---------------------------------------------------------------------------
+// Action text_transform
+// ---------------------------------------------------------------------------
+
+test('text_transform : chaque transformation', () => {
+  assert.strictEqual(applyTextTransform('abc Déf', 'uppercase'), 'ABC DÉF');
+  assert.strictEqual(applyTextTransform('ABC Déf', 'lowercase'), 'abc déf');
+  // capitalize_first : seul le premier caractère change, le reste est préservé
+  assert.strictEqual(applyTextTransform('iPHONE 15 pro', 'capitalize_first'), 'IPHONE 15 pro');
+  assert.strictEqual(applyTextTransform('chaussure', 'capitalize_first'), 'Chaussure');
+  // capitalize_words : Title Case complet (gère tirets et apostrophes)
+  assert.strictEqual(applyTextTransform('robe d’été JEAN-PIERRE', 'capitalize_words'), 'Robe D’Été Jean-Pierre');
+  assert.strictEqual(
+    applyTextTransform('<p>Tee-shirt <b>bleu</b> &amp; blanc</p>', 'strip_html'),
+    'Tee-shirt bleu & blanc'
+  );
+  assert.strictEqual(applyTextTransform('ligne 1\r\nligne 2\nligne 3', 'remove_linebreaks'), 'ligne 1 ligne 2 ligne 3');
+  assert.strictEqual(applyTextTransform('  trop    d’espaces \t ici ', 'normalize_whitespace'), 'trop d’espaces ici');
+  assert.strictEqual(applyTextTransform('iPhone 15 Pro 256Go', 'remove_digits'), 'iPhone Pro Go');
+  assert.strictEqual(applyTextTransform('Réf. AB-1234-C 56', 'keep_digits_only'), '123456');
+});
+
+test('text_transform : applique sur l’item, champ null intact', () => {
+  const item = { title: 'chaussure running', brand: null };
+  applyAction({ type: 'text_transform', params: { field: 'title', transform: 'uppercase' } }, item);
+  assert.strictEqual(item.title, 'CHAUSSURE RUNNING');
+  applyAction({ type: 'text_transform', params: { field: 'brand', transform: 'uppercase' } }, item);
+  assert.strictEqual(item.brand, null);
+});
+
+// ---------------------------------------------------------------------------
+// Action truncate
+// ---------------------------------------------------------------------------
+
+test('truncate : chaîne plus courte que maxLength inchangée', () => {
+  assert.strictEqual(truncateValue('court', 150, true), 'court');
+  const item = { title: 'Petit titre' };
+  applyAction({ type: 'truncate', params: { field: 'title', maxLength: 150 } }, item);
+  assert.strictEqual(item.title, 'Petit titre');
+});
+
+test('truncate smart : ne coupe jamais un mot, pas d’ellipse', () => {
+  // "Chaussure de running" → limite 12 tombe au milieu de "running"
+  assert.strictEqual(truncateValue('Chaussure de running', 12, true), 'Chaussure de');
+  // Limite tombant pile sur la fin d’un mot (le caractère suivant est un espace)
+  assert.strictEqual(truncateValue('Chaussure de running', 9, true), 'Chaussure');
+  // Limite tombant sur un espace : pas de demi-mot ni d’espace final
+  assert.strictEqual(truncateValue('Chaussure de running', 10, true), 'Chaussure');
+  assert.ok(!truncateValue('Chaussure de running', 12, true).includes('…'));
+});
+
+test('truncate : smart=false coupe dur, mot unique trop long coupé dur même en smart', () => {
+  assert.strictEqual(truncateValue('Chaussure de running', 12, false), 'Chaussure de');
+  assert.strictEqual(truncateValue('Chaussure', 12, false), 'Chaussure');
+  assert.strictEqual(truncateValue('Anticonstitutionnellement', 10, true), 'Anticonsti');
+});
+
+// ---------------------------------------------------------------------------
+// Portée par canal (target)
+// ---------------------------------------------------------------------------
+
+test('target platform : écrit customfields.optimized.gmc.title, item.title intact', () => {
+  const item = { title: 'Titre global', customfields: {} };
+  applyAction({
+    type: 'set_value',
+    params: { field: 'title', value: 'Titre GMC', target: { platform: 'gmc' } },
+  }, item);
+  assert.strictEqual(item.title, 'Titre global');
+  assert.strictEqual(item.customfields.optimized.gmc.title, 'Titre GMC');
+});
+
+test('target : les transformations lisent la valeur effective canal (scopée si présente, sinon globale)', () => {
+  // Valeur scopée déjà présente → c’est elle qui est transformée
+  const item = {
+    title: 'Titre global',
+    customfields: { optimized: { gmc: { title: 'titre gmc existant' } } },
+  };
+  applyAction({
+    type: 'text_transform',
+    params: { field: 'title', transform: 'uppercase', target: { platform: 'gmc' } },
+  }, item);
+  assert.strictEqual(item.customfields.optimized.gmc.title, 'TITRE GMC EXISTANT');
+  assert.strictEqual(item.title, 'Titre global');
+
+  // Pas de valeur scopée → repli sur la valeur globale, écrite côté canal
+  const item2 = { title: 'promo super offre', customfields: {} };
+  applyAction({
+    type: 'search_replace',
+    params: { field: 'title', pattern: 'promo ', replacement: '', target: { platform: 'meta' } },
+  }, item2);
+  assert.strictEqual(item2.customfields.optimized.meta.title, 'super offre');
+  assert.strictEqual(item2.title, 'promo super offre');
+});
+
+test('target : description scopée écrite dans optimized[platform].description, colonnes globales intactes', () => {
+  const item = { title: 'T', descriptiontext: 'Description globale', customfields: {} };
+  applyAction({
+    type: 'template',
+    params: { field: 'description', template: '{title} — {description}', target: { platform: 'amazon' } },
+  }, item);
+  assert.strictEqual(item.customfields.optimized.amazon.description, 'T — Description globale');
+  assert.strictEqual(item.descriptiontext, 'Description globale');
+  assert.strictEqual(item.descriptionhtml, undefined);
+});
+
+test('target destinationId : écrit dans customfields.optimizedDestinations[destinationId]', () => {
+  const item = { title: 'Titre global', customfields: {} };
+  applyAction({
+    type: 'set_value',
+    params: { field: 'title', value: 'Titre FR', target: { platform: 'gmc', destinationId: 'dest-fr' } },
+  }, item);
+  assert.strictEqual(item.title, 'Titre global');
+  const scoped = item.customfields.optimizedDestinations['dest-fr'];
+  assert.strictEqual(scoped.title, 'Titre FR');
+  assert.strictEqual(scoped.platform, 'gmc');
+  assert.strictEqual(scoped.destinationId, 'dest-fr');
+});
+
+test('target : lookup_table non matché avec keepUnmatched ne crée pas d’override canal', () => {
+  const item = { title: 'Puma Suede', customfields: {} };
+  applyAction({
+    type: 'lookup_table',
+    params: { field: 'title', mappings: [{ from: 'x', to: 'y' }], target: { platform: 'gmc' } },
+  }, item);
+  assert.strictEqual(item.customfields.optimized, undefined);
+});
+
+test('rétrocompatibilité : action sans target inchangée (écrit la colonne globale)', () => {
+  const item = { title: 'ancien' };
+  applyAction({ type: 'set_value', params: { field: 'title', value: 'nouveau' } }, item);
+  assert.strictEqual(item.title, 'nouveau');
+  assert.strictEqual(item.customfields, undefined);
+});
+
+// ---------------------------------------------------------------------------
+// Fenêtre de validité (now injectable)
+// ---------------------------------------------------------------------------
+
+test('isRuleActiveAt : validFrom/validTo avec now injecté', () => {
+  const rule = { validFrom: '2026-07-01T00:00:00Z', validTo: '2026-07-31T23:59:59Z' };
+  assert.strictEqual(isRuleActiveAt(rule, new Date('2026-06-30T00:00:00Z')), false);
+  assert.strictEqual(isRuleActiveAt(rule, new Date('2026-07-15T00:00:00Z')), true);
+  assert.strictEqual(isRuleActiveAt(rule, new Date('2026-08-01T00:00:00Z')), false);
+  // Sans fenêtre : toujours active
+  assert.strictEqual(isRuleActiveAt({}, new Date('2000-01-01')), true);
+  // Colonnes SQL lowercase (lignes brutes) prises en compte
+  assert.strictEqual(isRuleActiveAt({ startdate: '2026-08-01T00:00:00Z' }, new Date('2026-07-15T00:00:00Z')), false);
+});
+
+test('applyRules ignore une règle hors fenêtre (options.now)', () => {
+  const rule = {
+    id: 'r1',
+    conditionJson: cond('brand', 'is_not_empty'),
+    actionJson: { type: 'set_value', params: { field: 'title', value: 'modifié' } },
+    validFrom: '2026-07-01T00:00:00Z',
+    validTo: '2026-07-31T23:59:59Z',
+  };
+  const mkItems = () => [{ id: 'i1', brand: 'Nike', title: 'original' }];
+
+  const inWindow = mkItems();
+  const r1 = applyRules(inWindow, [rule], null, null, { now: new Date('2026-07-15T12:00:00Z') });
+  assert.strictEqual(r1.applied, 1);
+  assert.strictEqual(inWindow[0].title, 'modifié');
+
+  const outOfWindow = mkItems();
+  const r2 = applyRules(outOfWindow, [rule], null, null, { now: new Date('2026-09-01T00:00:00Z') });
+  assert.strictEqual(r2.applied, 0);
+  assert.strictEqual(outOfWindow[0].title, 'original');
+});
+
+test('getActiveRules filtre par fenêtre avec now injecté (camelCase et lowercase)', () => {
+  const rules = [
+    { id: 'a', priority: 2 },
+    { id: 'b', priority: 1, startDate: '2026-08-01T00:00:00Z' },
+    { id: 'c', priority: 0, enddate: '2026-01-01T00:00:00Z' },
+  ];
+  const active = getActiveRules(rules, { now: new Date('2026-07-15T00:00:00Z') });
+  assert.deepStrictEqual(active.map(r => r.id), ['a']);
+});
+
+test('applyRuleToItem : fenêtre + condition + change before/after', () => {
+  const rule = {
+    conditionJson: cond('brand', 'equals', 'nike'),
+    actionJson: { type: 'set_value', params: { field: 'title', value: 'Nouveau', target: { platform: 'gmc' } } },
+  };
+  const item = { id: 'i1', brand: 'Nike', title: 'Ancien', customfields: {} };
+  const out = applyRuleToItem(rule, item, { now: new Date() });
+  assert.strictEqual(out.matched, true);
+  assert.strictEqual(out.excluded, false);
+  assert.deepStrictEqual(out.change, { field: 'title', before: 'Ancien', after: 'Nouveau' });
+  assert.strictEqual(item.title, 'Ancien');
+  assert.strictEqual(item.customfields.optimized.gmc.title, 'Nouveau');
+
+  // Hors fenêtre → non appliquée
+  const out2 = applyRuleToItem(
+    { ...rule, validTo: '2020-01-01T00:00:00Z' },
+    { id: 'i2', brand: 'Nike', title: 'Ancien' },
+    { now: new Date('2026-07-22T00:00:00Z') }
+  );
+  assert.strictEqual(out2.matched, false);
+});
+
+// ---------------------------------------------------------------------------
+// Schémas
+// ---------------------------------------------------------------------------
+
+test('schéma : nouveaux opérateurs acceptés, contraintes de value', () => {
+  assert.strictEqual(validateCondition({ field: 'title', operator: 'not_contains', value: 'x' }).valid, true);
+  assert.strictEqual(validateCondition({ field: 'title', operator: 'length_gt', value: 150 }).valid, true);
+  assert.strictEqual(validateCondition({ field: 'title', operator: 'length_gt', value: '150' }).valid, false);
+  assert.strictEqual(validateCondition({ field: 'price', operator: 'between', value: [10, 20] }).valid, true);
+  assert.strictEqual(validateCondition({ field: 'price', operator: 'between', value: [20, 10] }).valid, false);
+  assert.strictEqual(validateCondition({ field: 'price', operator: 'between', value: [10] }).valid, false);
+  assert.strictEqual(validateCondition({ field: 'price', operator: 'between', value: '10-20' }).valid, false);
+});
+
+test('schéma : lookup_table limité à 500 entrées, mappings {from,to} requis', () => {
+  const mk = (n) => ({
+    type: 'lookup_table',
+    params: { field: 'brand', mappings: Array.from({ length: n }, (_, i) => ({ from: `a${i}`, to: `b${i}` })) },
+  });
+  assert.strictEqual(validateActionJson(mk(500)).valid, true);
+  assert.strictEqual(validateActionJson(mk(501)).valid, false);
+  assert.strictEqual(validateActionJson({ type: 'lookup_table', params: { field: 'brand', mappings: [] } }).valid, false);
+  assert.strictEqual(validateActionJson({ type: 'lookup_table', params: { field: 'brand', mappings: [{ from: 'a' }] } }).valid, false);
+});
+
+test('schéma : text_transform et truncate', () => {
+  assert.strictEqual(validateActionJson({ type: 'text_transform', params: { field: 'title', transform: 'uppercase' } }).valid, true);
+  assert.strictEqual(validateActionJson({ type: 'text_transform', params: { field: 'title', transform: 'reverse' } }).valid, false);
+  assert.strictEqual(validateActionJson({ type: 'truncate', params: { field: 'title', maxLength: 150 } }).valid, true);
+  assert.strictEqual(validateActionJson({ type: 'truncate', params: { field: 'title', maxLength: 0 } }).valid, false);
+  assert.strictEqual(validateActionJson({ type: 'truncate', params: { field: 'title', maxLength: 5001 } }).valid, false);
+  assert.strictEqual(validateActionJson({ type: 'truncate', params: { field: 'title', maxLength: 150, smart: 'oui' } }).valid, false);
+});
+
+test('schéma : target accepté uniquement pour title/description et plateformes connues', () => {
+  const ok = validateActionJson({
+    type: 'set_value',
+    params: { field: 'title', value: 'x', target: { platform: 'gmc' } },
+  });
+  assert.strictEqual(ok.valid, true);
+  const okDest = validateActionJson({
+    type: 'truncate',
+    params: { field: 'description', maxLength: 500, target: { destinationId: 'dest-1' } },
+  });
+  assert.strictEqual(okDest.valid, true);
+  // field non éligible
+  assert.strictEqual(validateActionJson({
+    type: 'set_value',
+    params: { field: 'brand', value: 'x', target: { platform: 'gmc' } },
+  }).valid, false);
+  // plateforme inconnue
+  assert.strictEqual(validateActionJson({
+    type: 'set_value',
+    params: { field: 'title', value: 'x', target: { platform: 'tiktok' } },
+  }).valid, false);
+  // target vide
+  assert.strictEqual(validateActionJson({
+    type: 'set_value',
+    params: { field: 'title', value: 'x', target: {} },
+  }).valid, false);
+  // action non ciblable
+  assert.strictEqual(validateActionJson({
+    type: 'calculate',
+    params: { field: 'title', formula: 'price * 2', target: { platform: 'gmc' } },
+  }).valid, false);
+});
+
+test('schéma : validFrom/validTo (ISO, ordre) dans validateRule', () => {
+  const base = {
+    name: 'r',
+    conditionJson: cond('brand', 'is_not_empty'),
+    actionJson: { type: 'set_value', params: { field: 'title', value: 'x' } },
+  };
+  assert.strictEqual(validateRule({ ...base, validFrom: '2026-07-01T00:00:00Z', validTo: '2026-07-31T00:00:00Z' }).valid, true);
+  assert.strictEqual(validateRule({ ...base, validFrom: 'pas-une-date' }).valid, false);
+  assert.strictEqual(validateRule({ ...base, validFrom: '2026-08-01T00:00:00Z', validTo: '2026-07-01T00:00:00Z' }).valid, false);
+  // Rétrocompat : règle sans fenêtre toujours valide
+  assert.strictEqual(validateRule(base).valid, true);
+});
