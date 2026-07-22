@@ -24,7 +24,7 @@
  */
 
 const crypto = require('crypto');
-const { fetchDatafeedList, planAwinSync } = require('../domains/comparator/awin-datafeed');
+const { fetchDatafeedList, planAwinSync, fetchFeedHeaders, buildMappingFromHeaders } = require('../domains/comparator/awin-datafeed');
 const { getMerchantPerformance } = require('../domains/comparator/merchant-performance');
 
 /**
@@ -254,8 +254,12 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
         return res.status(400).json({ message: 'feedId requis' });
       }
 
+      // mappingjson DOIT voyager avec le feed : ingestCsvFromUrl ne recharge
+      // pas le feed et lit feed.mappingjson. L'omettre = ingestion en mapping
+      // vide → repli 1re colonne pour title/originId → tout le flux écrasé
+      // dans UN item puis purgé (incident KoRo/ANITA/Mondial des 17-18/07).
       const rows = await prisma.$queryRawUnsafe(`
-        SELECT f.id AS feedid, f.accountid AS accountid, fs.configjson AS configjson
+        SELECT f.id AS feedid, f.accountid AS accountid, f.mappingjson AS mappingjson, fs.configjson AS configjson
         FROM "Feed" f
         JOIN "FeedSource" fs ON fs.id = f.sourceid
         WHERE f.id = $1::text
@@ -299,7 +303,7 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
         return res.status(202).json({ feedId: row.feedid, ingestionRunId, status: 'PENDING' });
       }
 
-      const result = await ingestCsvFromUrl({ prisma, feed: { id: row.feedid }, csvUrl });
+      const result = await ingestCsvFromUrl({ prisma, feed: { id: row.feedid, mappingjson: row.mappingjson }, csvUrl });
       return res.status(200).json({ feedId: row.feedid, result });
     } catch (e) {
       console.error('Comparator ingest error:', e);
@@ -374,9 +378,28 @@ function registerComparatorRoutes(app, { getPrisma, getPrismaReady, ingestCsvFro
       const updated = [];
       if (!dryRun) {
         for (const item of plan.toCreate) {
+          // Mapping construit depuis les EN-TÊTES RÉELS du flux : chaque flux
+          // AWIN sert son propre sous-ensemble de colonnes, un défaut aveugle
+          // casse l'ingestion (incident KoRo 17-18/07 : mapping sans colonne
+          // correspondante → repli 1re colonne → catalogue écrasé puis purgé).
+          // En cas d'échec réseau, on retombe sur le défaut : la source naît
+          // `pending`, le mapping sera revu à l'approbation.
+          let mappingJson;
+          try {
+            const headerMapping = buildMappingFromHeaders(await fetchFeedHeaders({ csvUrl: item.csvUrl }));
+            // createAwinSource FUSIONNE avec le défaut : on neutralise ('' =
+            // ignoré par mapRowToItem) les clés du défaut absentes du flux,
+            // sinon le merge réintroduirait des colonnes fantômes.
+            const neutralized = Object.fromEntries(Object.keys(defaultAwinMapping()).map((k) => [k, '']));
+            mappingJson = { ...neutralized, ...headerMapping };
+          } catch (headerErr) {
+            console.warn(`[sync-awin] en-têtes illisibles pour ${item.name} (${headerErr.message}) — mapping par défaut`);
+            mappingJson = undefined;
+          }
           const { sourceId, feedId } = await createAwinSource(prisma, {
             name: item.name, csvUrl: item.csvUrl,
             advertiserId: item.feed.advertiserId, countryCode: item.countryCode,
+            mappingJson,
           });
           created.push({ sourceId, feedId, advertiserId: item.feed.advertiserId, countryCode: item.countryCode, name: item.name });
         }
