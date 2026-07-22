@@ -15,12 +15,24 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Stepper } from "@/components/ui/stepper";
 import { Switch } from "@/components/ui/switch";
-import type { ActionJson, ConditionJson, Rule } from "./types";
+import { ChannelTargetSelect } from "@/components/rules/channel-target-select";
+import { LookupTableEditor } from "@/components/rules/lookup-table-editor";
+import { ImpactPreview, type ImpactPreviewData } from "@/components/rules/impact-preview";
+import {
+  TARGETABLE_ACTION_TYPES,
+  TARGET_FIELD_MAP,
+  TEXT_TRANSFORM_OPTIONS,
+  isChannelTargetableField,
+  targetPlatformLabel,
+  textTransformLabel,
+} from "@/components/rules/constants";
+import type { ActionJson, ConditionJson, ConditionItem, Rule } from "./types";
 
 const COMMON_OPERATORS = [
   { value: "equals", label: "égale" },
   { value: "not_equals", label: "différent de" },
   { value: "contains", label: "contient" },
+  { value: "not_contains", label: "ne contient pas" },
   { value: "is_empty", label: "est vide" },
   { value: "is_not_empty", label: "n'est pas vide" },
 ];
@@ -33,6 +45,9 @@ const ADVANCED_OPERATORS = [
   { value: "lte", label: "<=" },
   { value: "gt", label: ">" },
   { value: "gte", label: ">=" },
+  { value: "between", label: "entre" },
+  { value: "length_gt", label: "longueur >" },
+  { value: "length_lt", label: "longueur <" },
   { value: "in", label: "dans la liste" },
   { value: "regex", label: "correspond a une regex" },
 ];
@@ -69,6 +84,21 @@ const ACTION_TYPES = [
     value: "concat",
     label: "Concatener plusieurs champs",
     description: "Assembler plusieurs attributs dans l'ordre voulu.",
+  },
+  {
+    value: "lookup_table",
+    label: "Table de correspondance",
+    description: "Convertir des valeurs via des paires « de → vers ».",
+  },
+  {
+    value: "text_transform",
+    label: "Transformation de texte",
+    description: "Majuscules, nettoyage HTML, espaces… en un clic.",
+  },
+  {
+    value: "truncate",
+    label: "Tronquer",
+    description: "Limiter la longueur d'un champ sans couper les mots.",
   },
   {
     value: "exclude",
@@ -190,25 +220,10 @@ interface ApiError {
   response?: {
     data?: {
       message?: string;
+      errors?: string[];
     };
   };
   message?: string;
-}
-
-interface PreviewResultItem {
-  itemId: string;
-  title: string;
-  matches: boolean;
-  before: {
-    field?: string | null;
-    value?: string | number | null;
-    title?: string | null;
-  } | null;
-  after: {
-    field?: string | null;
-    value?: string | number | null;
-    title?: string | null;
-  } | null;
 }
 
 interface DynamicFieldOption {
@@ -269,6 +284,11 @@ function conditionSummary(conditionJson: ConditionJson) {
         return `${fieldLabel(condition.field)} ${operatorLabel(condition.operator)}`;
       }
 
+      if (condition.operator === "between") {
+        const range = Array.isArray(condition.value) ? condition.value : ["…", "…"];
+        return `${fieldLabel(condition.field)} entre ${range[0] ?? "…"} et ${range[1] ?? "…"}`;
+      }
+
       return `${fieldLabel(condition.field)} ${operatorLabel(condition.operator)} ${condition.value ?? ""}`;
     })
     .join(joiner);
@@ -276,20 +296,31 @@ function conditionSummary(conditionJson: ConditionJson) {
 
 function actionSummary(actionJson: ActionJson) {
   const params = actionJson.params || {};
+  const targetSuffix = params.target?.platform
+    ? ` (uniquement sur ${targetPlatformLabel(params.target.platform)})`
+    : "";
 
   switch (actionJson.type) {
     case "set_value":
-      return `définir ${fieldLabel(params.field)} sur ${params.value ?? ""}`;
+      return `définir ${fieldLabel(params.field)} sur ${params.value ?? ""}${targetSuffix}`;
     case "template":
-      return `réécrire ${fieldLabel(params.field)} avec ${params.template ?? ""}`;
+      return `réécrire ${fieldLabel(params.field)} avec ${params.template ?? ""}${targetSuffix}`;
     case "copy_field":
-      return `copier ${fieldLabel(params.sourceField)} dans ${fieldLabel(params.field)}`;
+      return `copier ${fieldLabel(params.sourceField)} dans ${fieldLabel(params.field)}${targetSuffix}`;
     case "calculate":
       return `recalculer ${fieldLabel(params.field)} avec ${params.formula ?? ""}`;
     case "search_replace":
-      return `remplacer ${params.pattern ?? ""} dans ${fieldLabel(params.field)}`;
+      return `remplacer ${params.pattern ?? ""} dans ${fieldLabel(params.field)}${targetSuffix}`;
     case "concat":
-      return `concaténer plusieurs champs dans ${fieldLabel(params.field)}`;
+      return `concaténer plusieurs champs dans ${fieldLabel(params.field)}${targetSuffix}`;
+    case "lookup_table": {
+      const pairCount = (params.mappings || []).filter((mapping) => (mapping.from ?? "") !== "" || (mapping.to ?? "") !== "").length;
+      return `convertir ${fieldLabel(params.field)} via une table de ${pairCount} paire(s)${targetSuffix}`;
+    }
+    case "text_transform":
+      return `appliquer « ${textTransformLabel(params.transform)} » à ${fieldLabel(params.field)}${targetSuffix}`;
+    case "truncate":
+      return `tronquer ${fieldLabel(params.field)} à ${params.maxLength ?? "…"} caractères${targetSuffix}`;
     case "exclude":
       return "exclure les produits qui correspondent aux conditions";
     case "ai_fill":
@@ -318,8 +349,8 @@ function conditionValueToInputValue(
   value: Rule["conditionJson"]["conditions"][0]["value"],
   operator: string,
 ) {
-  if (Array.isArray(value) && ["in", "not_in"].includes(operator)) {
-    return value.join(", ");
+  if (Array.isArray(value)) {
+    return ["in", "not_in"].includes(operator) ? value.join(", ") : value.join(" ");
   }
 
   return value ?? "";
@@ -334,6 +365,10 @@ function getValuePlaceholder(field: string, operator: string) {
     return "Valeurs séparées par des virgules";
   }
 
+  if (["length_gt", "length_lt"].includes(operator)) {
+    return "Nombre de caractères";
+  }
+
   return `Valeur pour ${fieldSelectLabel(field).toLowerCase()}`;
 }
 
@@ -346,7 +381,91 @@ function getActionDefaultParams(actionType: string, currentParams: ActionJson["p
     return { field: currentParams?.field || "title" };
   }
 
+  if (actionType === "lookup_table") {
+    return {
+      ...currentParams,
+      field: currentParams?.field || "title",
+      mappings: currentParams?.mappings?.length ? currentParams.mappings : [{ from: "", to: "" }],
+      caseInsensitive: currentParams?.caseInsensitive ?? false,
+      keepUnmatched: currentParams?.keepUnmatched ?? true,
+    };
+  }
+
+  if (actionType === "text_transform") {
+    return {
+      ...currentParams,
+      field: currentParams?.field || "title",
+      transform: currentParams?.transform || "uppercase",
+    };
+  }
+
+  if (actionType === "truncate") {
+    return {
+      ...currentParams,
+      field: currentParams?.field || "title",
+      maxLength: currentParams?.maxLength ?? 150,
+      smart: currentParams?.smart ?? true,
+    };
+  }
+
   return { ...currentParams, field: currentParams?.field || "title" };
+}
+
+function toFiniteNumber(value: unknown, fallback = 0): number {
+  const parsed = typeof value === "number" ? value : parseFloat(String(value ?? ""));
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * Coercitions numériques attendues par le backend (schemas.js) :
+ * between → [min, max] numérique, length_gt / length_lt → nombre >= 0.
+ */
+function buildConditionPayload(conditionJson: ConditionJson): ConditionJson {
+  return {
+    operator: conditionJson.operator,
+    conditions: conditionJson.conditions.map((condition): ConditionItem => {
+      if (condition.operator === "between") {
+        const range = Array.isArray(condition.value) ? condition.value : [];
+        return { ...condition, value: [toFiniteNumber(range[0]), toFiniteNumber(range[1])] };
+      }
+      if (condition.operator === "length_gt" || condition.operator === "length_lt") {
+        return { ...condition, value: Math.max(0, toFiniteNumber(condition.value)) };
+      }
+      return { ...condition };
+    }),
+  };
+}
+
+/**
+ * Prépare actionJson pour l'API : normalise la portée par canal (target
+ * uniquement pour title/description, alias descriptionText → description),
+ * nettoie les paires vides d'une table de correspondance et sécurise
+ * les paramètres numériques de truncate.
+ */
+function buildActionPayload(actionJson: ActionJson): ActionJson {
+  const params = { ...(actionJson.params || {}) };
+  const targetPlatform = params.target?.platform;
+  const normalizedTargetField = params.field ? TARGET_FIELD_MAP[params.field] : undefined;
+
+  if (targetPlatform && TARGETABLE_ACTION_TYPES.includes(actionJson.type) && normalizedTargetField) {
+    params.field = normalizedTargetField;
+    params.target = { platform: targetPlatform };
+  } else {
+    delete params.target;
+  }
+
+  if (actionJson.type === "lookup_table") {
+    params.mappings = (params.mappings || [])
+      .filter((mapping) => (mapping.from ?? "") !== "" || (mapping.to ?? "") !== "")
+      .map((mapping) => ({ from: mapping.from ?? "", to: mapping.to ?? "" }));
+  }
+
+  if (actionJson.type === "truncate") {
+    params.maxLength = Math.min(5000, Math.max(1, Math.round(toFiniteNumber(params.maxLength, 150))));
+    params.smart = params.smart !== false;
+  }
+
+  return { type: actionJson.type, params };
 }
 
 function FieldPicker({
@@ -491,14 +610,17 @@ export function RuleModal({
   const [abTestControlPercent, setAbTestControlPercent] = useState(50);
   const [abTestVariantPercent, setAbTestVariantPercent] = useState(50);
   const [showAdvancedOperators, setShowAdvancedOperators] = useState(false);
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [fieldOptionsLoading, setFieldOptionsLoading] = useState(false);
   const [dynamicFieldOptions, setDynamicFieldOptions] = useState<DynamicFieldOption[]>([]);
-  const [previewData, setPreviewData] = useState<{
-    affectedCount: number;
-    preview: PreviewResultItem[];
-    message?: string | null;
-  } | null>(null);
+
+  // Fenêtre de validité (soldes…) — valeurs "YYYY-MM-DD" des inputs date.
+  const [validFrom, setValidFrom] = useState("");
+  const [validTo, setValidTo] = useState("");
+
+  // Aperçu d'impact (dry-run POST /rules/preview mode { feedId, rule })
+  const [impactLoading, setImpactLoading] = useState(false);
+  const [impactError, setImpactError] = useState<string | null>(null);
+  const [impactData, setImpactData] = useState<ImpactPreviewData | null>(null);
 
   const isEditing = Boolean(rule?.id);
 
@@ -512,6 +634,8 @@ export function RuleModal({
       setDestinationIds(rule.destinationIds || []);
       setRunOnIngestion(rule.runOnIngestion !== false);
       setPriority(rule.priority ?? 0);
+      setValidFrom(rule.startDate ? String(rule.startDate).slice(0, 10) : "");
+      setValidTo(rule.endDate ? String(rule.endDate).slice(0, 10) : "");
       setCreateAbTest(false);
       setAbTestName(rule.name ? `${rule.name} – A/B` : "");
       setAbTestPlatform(resolveAbTestPlatform(channels, destinations, rule.channelIds || [], rule.destinationIds || []));
@@ -526,6 +650,8 @@ export function RuleModal({
       setDestinationIds([]);
       setRunOnIngestion(true);
       setPriority(0);
+      setValidFrom("");
+      setValidTo("");
       setCreateAbTest(false);
       setAbTestName("");
       setAbTestPlatform(resolveAbTestPlatform(channels, destinations));
@@ -535,7 +661,8 @@ export function RuleModal({
 
     setCurrentStep(1);
     setError(null);
-    setPreviewData(null);
+    setImpactData(null);
+    setImpactError(null);
   }, [channels, destinations, open, rule]);
 
   const stepSummary = useMemo(() => {
@@ -659,18 +786,28 @@ export function RuleModal({
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+
+    if (validFrom && validTo && validFrom > validTo) {
+      setError("Fenêtre de validité : la date de début doit précéder la date de fin.");
+      return;
+    }
+
     setSaving(true);
 
     try {
       const saved = await onSave({
         name: name.trim(),
-        conditionJson,
-        actionJson,
+        conditionJson: buildConditionPayload(conditionJson),
+        actionJson: buildActionPayload(actionJson),
         feedIds,
         channelIds,
         destinationIds,
         runOnIngestion,
         priority,
+        // Fenêtre de validité : début à 00:00 UTC, fin incluse jusqu'à 23:59 UTC.
+        // null = effacer la fenêtre côté API.
+        validFrom: validFrom ? `${validFrom}T00:00:00.000Z` : null,
+        validTo: validTo ? `${validTo}T23:59:59.999Z` : null,
       });
       const ruleId = saved?.id ?? rule?.id;
 
@@ -694,41 +831,57 @@ export function RuleModal({
     }
   };
 
+  // Flux servant d'échantillon : le premier flux ciblé par la règle,
+  // sinon le premier flux du compte (règle « tous les flux »).
+  const sampleFeed = useMemo(() => {
+    const feedId = feedIds[0] || feeds[0]?.id || null;
+    if (!feedId) return null;
+    return { id: feedId, name: feeds.find((feed) => feed.id === feedId)?.name || feedId };
+  }, [feedIds, feeds]);
+
   const handlePreview = async () => {
-    setPreviewLoading(true);
-    setError(null);
+    if (!sampleFeed) {
+      setImpactData(null);
+      setImpactError("Aucun flux disponible : importez d'abord un flux produit pour prévisualiser l'impact.");
+      return;
+    }
+
+    setImpactLoading(true);
+    setImpactError(null);
+    setImpactData(null);
+
     try {
-      const response = await apiClient.post<{
-        ruleName: string;
-        affectedCount: number;
-        preview: PreviewResultItem[];
-        message?: string | null;
-      }>("/rules/preview", {
-        draftRule: {
+      const response = await apiClient.post<ImpactPreviewData>("/rules/preview", {
+        feedId: sampleFeed.id,
+        sampleSize: 20,
+        rule: {
           name: name.trim() || "Prévisualisation",
-          conditionJson,
-          actionJson,
+          conditionJson: buildConditionPayload(conditionJson),
+          actionJson: buildActionPayload(actionJson),
           feedIds,
           channelIds,
           destinationIds,
           runOnIngestion,
           priority,
+          // validFrom/validTo volontairement omis : on simule ce que la règle
+          // fera PENDANT sa fenêtre, même si celle-ci n'a pas encore commencé.
         },
-        limit: 5,
-        feedId: feedIds[0],
-        channelId: channelIds[0],
-        destinationId: destinationIds[0],
       });
-      setPreviewData({
-        affectedCount: response.data.affectedCount || 0,
-        preview: response.data.preview || [],
-        message: response.data.message,
+      setImpactData({
+        matchedCount: response.data.matchedCount || 0,
+        totalCount: response.data.totalCount || 0,
+        samples: response.data.samples || [],
       });
     } catch (error: unknown) {
       const apiError = error as ApiError;
-      setError(apiError.response?.data?.message || apiError.message || "Impossible de générer la prévisualisation");
+      setImpactError(
+        apiError.response?.data?.errors?.join(", ") ||
+          apiError.response?.data?.message ||
+          apiError.message ||
+          "Impossible de générer la prévisualisation",
+      );
     } finally {
-      setPreviewLoading(false);
+      setImpactLoading(false);
     }
   };
 
@@ -834,7 +987,42 @@ export function RuleModal({
                           ))}
                         </Select>
 
-                        {showValueInput(condition.operator) ? (
+                        {condition.operator === "between" ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <Input
+                              type="number"
+                              value={Array.isArray(condition.value) ? condition.value[0] ?? "" : ""}
+                              onChange={(event) => {
+                                const range = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
+                                range[0] = event.target.value;
+                                updateCondition(index, { value: range });
+                              }}
+                              placeholder="Min"
+                              className="w-24"
+                            />
+                            <span style={{ fontSize: 12, color: "var(--ink-3)" }}>et</span>
+                            <Input
+                              type="number"
+                              value={Array.isArray(condition.value) ? condition.value[1] ?? "" : ""}
+                              onChange={(event) => {
+                                const range = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
+                                range[1] = event.target.value;
+                                updateCondition(index, { value: range });
+                              }}
+                              placeholder="Max"
+                              className="w-24"
+                            />
+                          </div>
+                        ) : condition.operator === "length_gt" || condition.operator === "length_lt" ? (
+                          <Input
+                            type="number"
+                            min={0}
+                            value={condition.value === undefined || condition.value === null || Array.isArray(condition.value) ? "" : condition.value}
+                            onChange={(event) => updateCondition(index, { value: event.target.value })}
+                            placeholder={getValuePlaceholder(condition.field, condition.operator)}
+                            className="w-40"
+                          />
+                        ) : showValueInput(condition.operator) ? (
                           <Input
                             value={conditionValueToInputValue(condition.value, condition.operator)}
                             onChange={(event) =>
@@ -1050,6 +1238,103 @@ export function RuleModal({
                     </>
                   ) : null}
 
+                  {actionJson.type === "lookup_table" ? (
+                    <>
+                      <FieldPicker
+                        value={actionJson.params?.field}
+                        onChange={(value) => updateActionParams({ field: value })}
+                        placeholder="Champ à convertir"
+                        options={availableFieldOptions}
+                      />
+                      <LookupTableEditor
+                        mappings={actionJson.params?.mappings || []}
+                        caseInsensitive={actionJson.params?.caseInsensitive === true}
+                        keepUnmatched={actionJson.params?.keepUnmatched !== false}
+                        onChange={(updates) => updateActionParams(updates)}
+                      />
+                    </>
+                  ) : null}
+
+                  {actionJson.type === "text_transform" ? (
+                    <>
+                      <FieldPicker
+                        value={actionJson.params?.field}
+                        onChange={(value) => updateActionParams({ field: value })}
+                        placeholder="Champ à transformer"
+                        options={availableFieldOptions}
+                      />
+                      <Select
+                        value={actionJson.params?.transform || "uppercase"}
+                        onChange={(event) => updateActionParams({ transform: event.target.value })}
+                      >
+                        {TEXT_TRANSFORM_OPTIONS.map((transform) => (
+                          <option key={transform.value} value={transform.value}>
+                            {transform.label}
+                          </option>
+                        ))}
+                      </Select>
+                      <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--ink-3)" }}>
+                        La transformation s&apos;applique au contenu actuel du champ, par exemple pour
+                        nettoyer une description HTML ou harmoniser la casse des titres.
+                      </p>
+                    </>
+                  ) : null}
+
+                  {actionJson.type === "truncate" ? (
+                    <>
+                      <FieldPicker
+                        value={actionJson.params?.field}
+                        onChange={(value) => updateActionParams({ field: value })}
+                        placeholder="Champ à tronquer"
+                        options={availableFieldOptions}
+                      />
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                        <label style={{ fontSize: 13, color: "var(--ink-2)" }}>Longueur maximale</label>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={5000}
+                          value={actionJson.params?.maxLength ?? 150}
+                          onChange={(event) => updateActionParams({ maxLength: event.target.value })}
+                          className="w-28"
+                        />
+                        <span style={{ fontSize: 12, color: "var(--ink-3)" }}>caractères</span>
+                      </div>
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          fontSize: 13,
+                          color: "var(--ink-2)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={actionJson.params?.smart !== false}
+                          onChange={(event) => updateActionParams({ smart: event.target.checked })}
+                          style={{ accentColor: "var(--accent)", width: 15, height: 15 }}
+                        />
+                        Ne pas couper un mot
+                      </label>
+                      <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--ink-3)" }}>
+                        Recommandé : la coupe se fait au dernier espace avant la limite, pour des titres
+                        propres sur Google Shopping (150 caractères max) ou Meta.
+                      </p>
+                    </>
+                  ) : null}
+
+                  {TARGETABLE_ACTION_TYPES.includes(actionJson.type) &&
+                  isChannelTargetableField(actionJson.params?.field) ? (
+                    <ChannelTargetSelect
+                      value={actionJson.params?.target?.platform || ""}
+                      onChange={(platform) =>
+                        updateActionParams({ target: platform ? { platform } : undefined })
+                      }
+                    />
+                  ) : null}
+
                   {actionJson.type === "ai_fill" ? (
                     <>
                       <Select
@@ -1214,6 +1499,60 @@ export function RuleModal({
                   </div>
                 </div>
 
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                    padding: 16,
+                    border: "1px solid var(--line)",
+                    borderRadius: "var(--r-lg)",
+                    backgroundColor: "var(--surface)",
+                  }}
+                >
+                  <label style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-2)" }}>
+                    Fenêtre de validité (optionnelle)
+                  </label>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 13, color: "var(--ink-3)" }}>Active du</span>
+                    <Input
+                      type="date"
+                      value={validFrom}
+                      onChange={(event) => setValidFrom(event.target.value)}
+                      max={validTo || undefined}
+                      className="w-44"
+                      aria-label="Date de début de validité"
+                    />
+                    <span style={{ fontSize: 13, color: "var(--ink-3)" }}>au</span>
+                    <Input
+                      type="date"
+                      value={validTo}
+                      onChange={(event) => setValidTo(event.target.value)}
+                      min={validFrom || undefined}
+                      className="w-44"
+                      aria-label="Date de fin de validité"
+                    />
+                    {validFrom || validTo ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setValidFrom("");
+                          setValidTo("");
+                        }}
+                      >
+                        Effacer
+                      </Button>
+                    ) : null}
+                  </div>
+                  <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "var(--ink-3)" }}>
+                    Idéal pour les soldes : la règle ne s&apos;applique qu&apos;entre ces deux dates
+                    (jour de fin inclus), puis se désactive automatiquement. Laissez vide pour une
+                    règle permanente.
+                  </p>
+                </div>
+
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
                   <div className="flex items-center gap-2">
                     <Switch checked={createAbTest} onCheckedChange={setCreateAbTest} />
@@ -1285,8 +1624,8 @@ export function RuleModal({
               </div>
 
               <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" onClick={handlePreview} disabled={previewLoading}>
-                  {previewLoading ? "Préparation..." : "Prévisualiser l'impact"}
+                <Button type="button" variant="outline" onClick={handlePreview} disabled={impactLoading}>
+                  {impactLoading ? "Analyse..." : "Prévisualiser l'impact"}
                 </Button>
                 {currentStep < 3 ? (
                   <Button type="button" onClick={goNext}>
@@ -1325,43 +1664,16 @@ export function RuleModal({
             </div>
 
             <div className="rounded-2xl bg-white p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Impact estimé</p>
-                  <p className="mt-2 text-sm leading-6 text-slate-700">
-                    {previewData
-                      ? `${previewData.affectedCount} produit(s) correspondent à cette règle dans l'échantillon.`
-                      : "Lancez une prévisualisation pour voir combien de produits seront touchés."}
-                  </p>
-                </div>
-              </div>
-
-              {previewData?.message ? (
-                <p className="mt-3 text-xs text-slate-500">{previewData.message}</p>
-              ) : null}
-
-              {previewData && previewData.preview.length > 0 ? (
-                <div className="mt-4 space-y-3">
-                  {previewData.preview.slice(0, 3).map((item) => (
-                    <div key={item.itemId} className="rounded-2xl border border-slate-200 p-3">
-                      <p className="truncate text-sm font-medium text-slate-900">{item.title}</p>
-                      {item.matches ? (
-                        <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
-                          <div className="rounded-xl bg-slate-50 p-2 text-slate-600">
-                            <p className="font-semibold text-slate-400">Avant</p>
-                            <p className="mt-1">{item.before?.value ?? item.before?.title ?? "—"}</p>
-                          </div>
-                          <div className="rounded-xl bg-emerald-50 p-2 text-emerald-800">
-                            <p className="font-semibold text-emerald-500">Après</p>
-                            <p className="mt-1">{item.after?.value ?? item.after?.title ?? "—"}</p>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="mt-2 text-xs text-slate-400">Le produit ne correspond pas aux conditions.</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Impact estimé</p>
+              <p className="mt-2 text-sm leading-6 text-slate-700">
+                {impactData
+                  ? `${impactData.matchedCount} produit(s) affecté(s) sur ${impactData.totalCount} analysés.`
+                  : "Lancez « Prévisualiser l'impact » pour voir combien de produits seront touchés, avec un avant / après."}
+              </p>
+              {validFrom || validTo ? (
+                <p className="mt-2 text-xs text-slate-500">
+                  {`Fenêtre de validité : ${validFrom || "…"} → ${validTo || "…"}`}
+                </p>
               ) : null}
             </div>
 
@@ -1373,6 +1685,18 @@ export function RuleModal({
                   : "Terminez par la portée: tous les flux, un canal spécifique, exécution automatique ou non."}
             </div>
           </aside>
+
+          {impactLoading || impactError || impactData ? (
+            <div style={{ gridColumn: "1 / -1" }}>
+              <ImpactPreview
+                loading={impactLoading}
+                error={impactError}
+                data={impactData}
+                sampleFeedName={feedIds.length === 0 ? sampleFeed?.name ?? null : null}
+                fieldLabel={(field) => (field ? fieldSelectLabel(field) : "—")}
+              />
+            </div>
+          ) : null}
         </form>
       </DialogContent>
     </Dialog>

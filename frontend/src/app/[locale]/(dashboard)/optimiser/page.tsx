@@ -249,15 +249,29 @@ const STATUS_CONFIG: Record<ABTestStatus, { label: string; color: string; bg: st
 function formatConditionSentence(rule: Rule) {
   const conditions = rule.conditionJson?.conditions || [];
   if (conditions.length === 0) return "Tous les produits";
-  const fieldLabels: Record<string, string> = { google_product_category: "catégorie Google", brand: "marque", title: "titre", price: "prix", availability: "disponibilité" };
-  const opLabels: Record<string, string> = { is_empty: "est vide", is_not_empty: "n'est pas vide", equals: "=" };
-  return conditions.map(c => `${fieldLabels[c.field] || c.field} ${opLabels[c.operator] || c.operator}${c.value ? ` ${c.value}` : ""}`).join(" et ");
+  const fieldLabels: Record<string, string> = { google_product_category: "catégorie Google", brand: "marque", title: "titre", price: "prix", availability: "disponibilité", description: "description", descriptionText: "description" };
+  const opLabels: Record<string, string> = { is_empty: "est vide", is_not_empty: "n'est pas vide", equals: "=", contains: "contient", not_contains: "ne contient pas", length_gt: "longueur >", length_lt: "longueur <", between: "entre" };
+  return conditions.map(c => {
+    const value = Array.isArray(c.value) ? c.value.join(" et ") : c.value;
+    return `${fieldLabels[c.field] || c.field} ${opLabels[c.operator] || c.operator}${value !== undefined && value !== null && value !== "" ? ` ${value}` : ""}`;
+  }).join(" et ");
 }
 
 function formatActionSentence(rule: Rule) {
   const params = rule.actionJson?.params || {};
-  const actionLabels: Record<string, string> = { ai_fill: "compléter avec l'IA", template: "recomposer le titre", exclude: "exclure de la diffusion", copy_field: `copier ${params.sourceField}` };
-  return actionLabels[rule.actionJson?.type || ""] || rule.actionJson?.type;
+  const actionLabels: Record<string, string> = {
+    ai_fill: "compléter avec l'IA",
+    template: "recomposer le titre",
+    exclude: "exclure de la diffusion",
+    copy_field: `copier ${params.sourceField}`,
+    lookup_table: "appliquer une table de correspondance",
+    text_transform: "transformer le texte",
+    truncate: `tronquer à ${params.maxLength ?? "…"} caractères`,
+  };
+  const base = actionLabels[rule.actionJson?.type || ""] || rule.actionJson?.type;
+  const targetPlatform = params.target?.platform;
+  const platformLabels: Record<string, string> = { gmc: "Google Shopping", meta: "Meta", amazon: "Amazon", chatgpt: "ChatGPT" };
+  return targetPlatform ? `${base} (${platformLabels[targetPlatform] || targetPlatform} uniquement)` : base;
 }
 
 function formatAutomationSummary(rule: Rule) {
