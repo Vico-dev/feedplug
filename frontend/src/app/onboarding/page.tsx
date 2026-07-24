@@ -482,7 +482,7 @@ function OnboardingPageContent() {
     {
       icon: FileText,
       title: "Diffusez sur tous vos canaux",
-      desc: "Un flux propre et adapté pour Google, Meta, Amazon, TikTok, ChatGPT et plus encore.",
+      desc: "Un flux propre et adapté pour Google Shopping, Meta, Cdiscount, TikTok, ChatGPT et plus encore.",
     },
   ];
 
