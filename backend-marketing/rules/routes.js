@@ -6,6 +6,7 @@
 const { validateRule } = require('./schemas');
 const { applyRules, getActiveRules, batchUpdateFeedItems, buildImpactPreview } = require('./engine');
 const { executeAiFillTasks } = require('./ai-fill');
+const { generateRuleFromText } = require('./ai-generate');
 const { createRevision, buildItemSnapshot } = require('../lib/revisions');
 const { splitScopeIds, mergeScopeIds } = require('./scope');
 
@@ -317,6 +318,29 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
     } catch (e) {
       console.error('POST /rules error:', e);
       res.status(500).json({ message: 'Erreur création règle', error: e.message });
+    }
+  });
+
+  // POST /api/v1/rules/generate - Génère une règle depuis une instruction en
+  // langage naturel (« mets les titres en majuscule et ajoute la marque »).
+  // Différenciateur : aucun concurrent (Channable/Lengow/DFW) ne le propose.
+  // La règle renvoyée est validée contre le schéma mais N'EST PAS persistée —
+  // l'utilisateur la relit puis la sauvegarde via POST /rules. Fail-safe : une
+  // sortie IA non conforme → 422, jamais de règle cassée.
+  // Body: { instruction: string, columns?: string[] }
+  app.post('/api/v1/rules/generate', async (req, res) => {
+    try {
+      const { instruction, columns } = req.body || {};
+      const { rule } = await generateRuleFromText({
+        instruction,
+        columns: Array.isArray(columns) ? columns : [],
+      });
+      return res.json({ rule });
+    } catch (e) {
+      return res.status(422).json({
+        message: e.message || 'Génération impossible',
+        ...(e.details ? { details: e.details } : {}),
+      });
     }
   });
 
