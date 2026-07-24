@@ -6265,6 +6265,39 @@ registerIngestionRoutes(app, {
   verifySourceAccess,
 });
 
+// ====== URL DE FLUX PUBLIQUE (GET /public/feed/:token/:platform.:ext, SANS auth) ======
+// La modalité commerciale centrale : URL tokenisée que les régies (GMC, Meta,
+// Bing...) pullent directement. Résolution par Feed.publictoken (migration
+// 075), 404 générique anti-énumération, Cache-Control 30 min. Enregistrée ici
+// (hors des prefixes requireAuth /api/v1/*) avec les mêmes normalizers que la
+// route export authentifiée — ils vivent dans le scope de run(), donc injectés.
+const { registerPublicFeedsRoutes } = require('./routes/public-feeds');
+registerPublicFeedsRoutes(app, {
+  getPrisma: () => prisma,
+  getPrismaReady: () => prismaReady,
+  exportDeps: {
+    AMAZON_CHANNEL_CONFIG,
+    escapeCsvCell,
+    filterItemsForDestinationActivation,
+    getOptimizedContentForPlatform,
+    normalizeAvailabilityForGMC,
+    normalizeConditionForGMC,
+    normalizeForAmazon,
+    normalizeForBaidu,
+    normalizeForBing,
+    normalizeForCdiscount,
+    normalizeForChatGPT,
+    normalizeForGemini,
+    normalizeForMeta,
+    normalizeForPerplexity,
+    normalizeForPinterest,
+    normalizeForRakuten,
+    normalizeForSnapchat,
+    normalizeForTikTok,
+    normalizeForYandex,
+  },
+});
+
 // ====== PLATEFORMES (38 routes /api/v1/platforms/* extraites dans routes/platforms.js, pattern routes/ingestion.js) ======
 // Enregistrees ici (et non a leur position d'origine) car certains helpers injectes
 // (executeGmcPush/executeAmazonPush/executeLiaShopifySync, scheduleAutoGmcPush, etc.) sont

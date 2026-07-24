@@ -37,6 +37,16 @@ const {
   ensureProductScoreHistoryTable,
   calculateAdvancedQualityScore,
 } = require('../scoring/quality-advanced');
+// Export de flux partagé avec la route publique /public/feed/:token/... —
+// voir domains/exports/build-export.js (logique) et public-token.js (jeton).
+const { buildFeedExport, ExportError } = require('../domains/exports/build-export');
+const {
+  rotateFeedPublicToken,
+  revokeFeedPublicToken,
+  getFeedPublicToken,
+  buildPublicFeedUrls,
+  isPublicTokenColumnMissing,
+} = require('../domains/exports/public-token');
 
 function registerIngestionRoutes(app, {
   getPrisma,
@@ -1153,7 +1163,7 @@ function registerIngestionRoutes(app, {
 
         // Appliquer les règles Optimiser (runOnIngestion=true) AVANT l'enrichissement
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -1249,7 +1259,7 @@ function registerIngestionRoutes(app, {
 
         // Appliquer les règles Optimiser (runOnIngestion=true) AVANT l'enrichissement
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -1316,7 +1326,7 @@ function registerIngestionRoutes(app, {
         });
 
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -2455,6 +2465,32 @@ function registerIngestionRoutes(app, {
     }
   });
 
+  // Dépendances injectées dans le générateur d'export partagé
+  // (domains/exports/build-export.js) — mêmes symboles que ceux passés à
+  // registerIngestionRoutes, utilisés aussi par la route publique
+  // /public/feed/:token/... (routes/public-feeds.js, server-minimal.js).
+  const feedExportDeps = {
+    AMAZON_CHANNEL_CONFIG,
+    escapeCsvCell,
+    filterItemsForDestinationActivation,
+    getOptimizedContentForPlatform,
+    normalizeAvailabilityForGMC,
+    normalizeConditionForGMC,
+    normalizeForAmazon,
+    normalizeForBaidu,
+    normalizeForBing,
+    normalizeForCdiscount,
+    normalizeForChatGPT,
+    normalizeForGemini,
+    normalizeForMeta,
+    normalizeForPerplexity,
+    normalizeForPinterest,
+    normalizeForRakuten,
+    normalizeForSnapchat,
+    normalizeForTikTok,
+    normalizeForYandex,
+  };
+
   app.get('/api/v1/ingestion/feeds/:id/export', async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
@@ -2479,439 +2515,28 @@ function registerIngestionRoutes(app, {
 
       const limit = Math.min(parseInt(req.query.limit) || 10000, 50000);
 
-      const SUPPORTED_PLATFORMS = ['gmc', 'lia', 'meta', 'amazon', 'cdiscount', 'rakuten', 'chatgpt', 'bing', 'pinterest', 'tiktok', 'snapchat', 'yandex', 'baidu', 'perplexity', 'gemini'];
-      if (!SUPPORTED_PLATFORMS.includes(platform)) {
-        return res.status(400).json({ message: 'Plateforme non supportée. Utilisez platform=gmc|lia|meta|amazon|cdiscount|rakuten|chatgpt|bing|pinterest|tiktok|snapchat|yandex|baidu|perplexity|gemini.' });
-      }
-      const jsonPlatforms = ['chatgpt'];
-      if (!jsonPlatforms.includes(platform) && format !== 'csv') {
-        return res.status(400).json({ message: 'Format non supporté pour cette plateforme. Utilisez format=csv.' });
-      }
-      if (jsonPlatforms.includes(platform) && format !== 'csv' && format !== 'json') {
-        return res.status(400).json({ message: 'Format non supporté. Utilisez format=json ou format=csv pour ChatGPT.' });
-      }
-      if (platform === 'amazon' && !AMAZON_CHANNEL_CONFIG[channel]) {
-        return res.status(400).json({
-          message: 'Canal Amazon requis. Utilisez channel=amazon_fr|amazon_uk|amazon_de|amazon_it|amazon_es'
-        });
-      }
+      // Génération déléguée à buildFeedExport (logique partagée avec la route
+      // publique /public/feed/:token/:platform.:ext) — comportement identique
+      // à la route historique, erreurs de validation portées par ExportError.
+      const { filename, contentType, body } = await buildFeedExport({
+        prisma,
+        feed: { id, accountId: req.accountId },
+        platform,
+        format,
+        channel,
+        limit,
+        storeCode: String(req.query.storeCode || '').trim(),
+        destinationContext,
+        deps: feedExportDeps,
+      });
 
-      // Exclure les produits dont le canal est désactivé (_channelOverrides)
-      const overrideKeyMap = { gmc: 'google', lia: 'google', meta: 'meta', amazon: 'amazon', chatgpt: 'chatgpt', bing: 'bing', pinterest: 'pinterest', tiktok: 'tiktok', snapchat: 'snapchat', yandex: 'yandex', baidu: 'baidu', perplexity: 'perplexity', gemini: 'gemini' };
-      const overrideKey = overrideKeyMap[platform] || null;
-      const excludeOverrides = overrideKey && !destinationContext
-        ? `AND (customfields->'_channelOverrides'->>'${overrideKey}' IS NULL OR customfields->'_channelOverrides'->>'${overrideKey}' != 'false')`
-        : '';
-      let items = await prisma.$queryRawUnsafe(`
-        SELECT id, feedid AS "feedId", originid AS "originId", url, title,
-               descriptionhtml AS "descriptionHtml", descriptiontext AS "descriptionText", imageurl AS "imageUrl",
-               brand, sku, price, currency, inventory, publishedat AS "publishedAt", updatedat AS "updatedAt",
-               contenthash AS "contentHash", createdat AS "createdAt",
-               gtin, mpn, condition, customfields
-        FROM "FeedItem"
-        WHERE feedid = $1::text ${excludeOverrides}
-        ORDER BY createdat DESC
-        LIMIT $2::int
-      `, id, limit);
-      items = await filterItemsForDestinationActivation(items, destinationContext);
-
-      // Appliquer les règles Optimiser à la volée (sans modifier la DB) pour cet export
-      const channelKey = platform === 'gmc' ? 'gmc' : (platform === 'amazon' ? (channel || 'amazon') : (platform === 'chatgpt' ? 'chatgpt' : platform));
-      try {
-        const { applyRules, getActiveRules } = require('./rules/engine');
-        const accountId = req.accountId;
-        const rules = await prisma.$queryRawUnsafe(`
-          SELECT id, conditionjson, actionjson, feedids, channelids, priority, isactive, startdate, enddate
-          FROM "Rule" WHERE accountid = $1::text AND isactive = true ORDER BY priority ASC
-        `, accountId);
-        const activeRules = getActiveRules(rules);
-        const ruleIds = activeRules.map(r => r.id).filter(Boolean);
-        let ruleAbAssignments = null;
-        if (ruleIds.length > 0) {
-          const runningRuleTests = await prisma.aBTest.findMany({
-            where: { accountId, status: 'RUNNING', ruleId: { in: ruleIds } }
-          });
-          if (runningRuleTests.length > 0) {
-            const itemIds = items.map(i => i.id);
-            ruleAbAssignments = new Map();
-            for (const test of runningRuleTests) {
-              const assignments = await prisma.aBTestAssignment.findMany({
-                where: { testId: test.id, itemId: { in: itemIds } }
-              });
-              const byItem = new Map(assignments.map(a => [a.itemId, a.arm]));
-              ruleAbAssignments.set(test.ruleId, byItem);
-            }
-          }
-        }
-        const itemsCopy = items.map(it => {
-          const cf = typeof it.customfields === 'string' ? JSON.parse(it.customfields || '{}') : (it.customfields || {});
-          return { ...it, customfields: cf, feedid: it.feedid || it.feedId };
-        });
-        applyRules(itemsCopy, activeRules, id, channelKey, {
-          ruleAbAssignments,
-          destinationId: destinationContext?.id || null,
-        });
-        items = itemsCopy.filter(it => !it._excluded);
-      } catch (rulesErr) {
-        console.warn('⚠️ Règles non appliquées à l\'export:', rulesErr.message);
-      }
-
-      // Tests A/B (titres, descriptions, images) : si un test RUNNING existe, overlay control = original, variant = variantValue
-      let abTitleMap = new Map();
-      let abDescriptionMap = new Map();
-      let abImageMap = new Map();
-      try {
-        const platformNorm = (platform === 'gmc' ? 'GMC' : platform === 'amazon' ? 'AMAZON' : platform === 'chatgpt' ? 'CHATGPT' : (platform || 'GMC').toUpperCase());
-        const itemIds = items.map(i => i.id);
-        for (const field of ['title', 'description', 'image']) {
-          const tests = await prisma.aBTest.findMany({
-            where: {
-              accountId: req.accountId,
-              status: 'RUNNING',
-              fieldUnderTest: field,
-              platform: platformNorm,
-              OR: [{ feedId: id }, { feedId: null }]
-            }
-          });
-          const test = tests.length > 0 ? (tests.find(t => t.feedId === id) || tests.find(t => !t.feedId)) : null;
-          if (!test) continue;
-          const assignments = await prisma.aBTestAssignment.findMany({
-            where: { testId: test.id, itemId: { in: itemIds } }
-          });
-          for (const a of assignments) {
-            const it = items.find(i => i.id === a.itemId);
-            if (field === 'title') {
-              const original = (it && it.title) ? String(it.title) : '';
-              abTitleMap.set(a.itemId, a.arm === 'CONTROL' ? original : (a.variantValue || original));
-            } else if (field === 'description') {
-              const original = (it && (it.descriptionText || it.descriptiontext)) ? String(it.descriptionText || it.descriptiontext) : '';
-              abDescriptionMap.set(a.itemId, a.arm === 'CONTROL' ? original : (a.variantValue || original));
-            } else if (field === 'image') {
-              const original = (it && (it.imageUrl || it.imageurl)) ? String(it.imageUrl || it.imageurl) : '';
-              abImageMap.set(a.itemId, a.arm === 'CONTROL' ? original : (a.variantValue || original));
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('AB test export:', e.message);
-      }
-
-      // ─── Traduction par marché (v2) ────────────────────────────────────
-      // Si l'export cible une Destination liée à un marché dont la locale
-      // n'est pas la langue source du catalogue, on traduit les `title` et
-      // `descriptionText` à la volée via Gemini. Le cache AICache (déjà
-      // persistant) fait que la 2e exécution est gratuite. Best-effort : un
-      // item qui échoue garde sa version source plutôt que de planter l'export.
-      let translationStats = null;
-      try {
-        const { translateItemsForDestination } = require('./optimization/market-translation');
-        const { items: translatedItems, stats } = await translateItemsForDestination(
-          prisma,
-          items,
-          destinationContext,
-          { prisma, accountId: req.accountId },
-        );
-        items = translatedItems;
-        translationStats = stats;
-        if (stats.quotaExceeded) {
-          console.warn(`[market-translation] export ${platform} : plafond IA texte atteint → contenu source (pas de traduction)`);
-        } else if (!stats.skipped) {
-          console.log(`[market-translation] export ${platform} → ${destinationContext?.localeCode || stats.targetLanguage} : translated=${stats.translated} cached=${stats.cached} failed=${stats.failed}`);
-        }
-      } catch (translationErr) {
-        console.warn('⚠️ Traduction marché ignorée:', translationErr?.message);
-      }
-
-      let headers;
-      let rows;
-      let filename;
-
-      if (platform === 'gmc') {
-        // Colonnes et normalisation GMC : quel que soit le flux source (Shopify, CSV, etc.)
-        headers = [
-          'id', 'title', 'description', 'link', 'image_link', 'additional_image_link',
-          'availability', 'price', 'sale_price', 'brand', 'gtin', 'mpn', 'condition',
-          'google_product_category', 'product_type', 'item_group_id',
-          'color', 'size', 'gender', 'age_group', 'adult',
-          'shipping', 'identifier_exists'
-        ];
-        const DEFAULT_GOOGLE_PRODUCT_CATEGORY = 'Apparel & Accessories > Clothing';
-        const DEFAULT_PRODUCT_TYPE = 'Products';
-
-        rows = items.map(item => {
-          const cf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
-          const titleForExport = abTitleMap.get(item.id) ?? getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationContext?.id || null }).title;
-          const optTitle = titleForExport;
-          const { description: optDesc } = getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationContext?.id || null });
-          let desc = (typeof optDesc === 'string' ? optDesc.replace(/<[^>]*>/g, '').trim() : '') || '';
-          if (abDescriptionMap.has(item.id)) desc = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
-          const inv = item.inventory;
-          const availability = normalizeAvailabilityForGMC(cf.availability || cf.inventory, inv);
-          const currencyCode = item.currency || cf.currency || destinationContext?.currencyCode || 'EUR';
-          const priceStr = item.price != null ? `${Number(item.price).toFixed(2)} ${currencyCode}` : '';
-          const salePriceStr = cf.sale_price ? `${Number(cf.sale_price).toFixed(2)} ${currencyCode}` : '';
-          const gtin = item.gtin || cf.gtin || cf.GTIN || '';
-          const mpn = item.mpn || cf.mpn || cf.MPN || item.sku || '';
-          const condition = normalizeConditionForGMC(item.condition || cf.condition);
-          const identifierExists = (gtin || mpn) ? 'yes' : 'no';
-          const shipping = cf.shipping || cf.shipping_cost || '';
-          const googleProductCategory = (cf.google_product_category && String(cf.google_product_category).trim()) || DEFAULT_GOOGLE_PRODUCT_CATEGORY;
-          const productType = (cf.product_type && String(cf.product_type).trim()) || DEFAULT_PRODUCT_TYPE;
-          const itemGroupId = cf.item_group_id || '';
-          const color = cf.color || '';
-          const size = cf.size || '';
-          const gender = cf.gender || '';
-          const ageGroup = cf.age_group || '';
-          const adult = cf.adult || 'no';
-          let imageLink = (item.imageurl ?? item.imageUrl) || cf.image_link || cf.imageUrl || '';
-          if (abImageMap.has(item.id)) imageLink = String(abImageMap.get(item.id));
-          const additionalImageLink = cf.additional_image_link || '';
-          const linkUrl = item.url || cf.link || '';
-          const productId = ((item.originid ?? item.originId) || item.id).toString().substring(0, 50);
-          return [
-            productId,
-            (optTitle || item.title || '').substring(0, 150),
-            desc.substring(0, 5000),
-            linkUrl,
-            imageLink,
-            additionalImageLink,
-            availability,
-            priceStr,
-            salePriceStr,
-            (item.brand || cf.brand || ''),
-            gtin,
-            mpn,
-            condition,
-            googleProductCategory,
-            productType,
-            itemGroupId,
-            color,
-            size,
-            gender,
-            ageGroup,
-            adult,
-            shipping,
-            identifierExists
-          ];
-        });
-        filename = `feed-gmc-${id}${destinationContext?.slug ? `-${destinationContext.slug}` : ''}.csv`;
-      } else if (platform === 'lia') {
-        // Google Local Inventory Ads : flux d'inventaire local, une ligne par
-        // produit × magasin. Le flux produit principal reste l'export GMC ;
-        // celui-ci ne porte que la dimension magasin (store_code, quantity, ...).
-        const { buildLiaRows } = require('./lib/local-inventory');
-        const requestedStoreCode = String(req.query.storeCode || '').trim();
-        const stores = await prisma.$queryRawUnsafe(`
-          SELECT storecode FROM "StoreLocation"
-          WHERE accountid = $1::text AND isactive = true
-          ORDER BY storecode
-        `, req.accountId);
-        if (!stores || stores.length === 0) {
-          return res.status(400).json({
-            message: 'Aucun magasin configuré. Créez vos magasins (Paramètres → Magasins LIA) avant d\'exporter le flux d\'inventaire local.'
-          });
-        }
-        if (requestedStoreCode && !stores.some(s => s.storecode === requestedStoreCode)) {
-          return res.status(400).json({ message: `Magasin inconnu : ${requestedStoreCode}` });
-        }
-        const inventories = await prisma.$queryRawUnsafe(`
-          SELECT storecode, offerid, quantity, availability, price, saleprice, pickupmethod, pickupsla
-          FROM "LocalInventory"
-          WHERE accountid = $1::text
-        `, req.accountId);
-        const lia = buildLiaRows({ items, stores, inventories, storeCode: requestedStoreCode || null });
-        headers = lia.headers;
-        rows = lia.rows;
-        filename = `feed-lia-${id}${requestedStoreCode ? `-${requestedStoreCode.toLowerCase()}` : ''}.csv`;
-      } else if (platform === 'meta') {
-        // Meta (Facebook Commerce / Catalogue) : colonnes attendues par le format CSV Meta
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'availability', 'condition', 'price', 'brand', 'gtin', 'mpn'];
-        rows = items.map(item => {
-          const n = normalizeForMeta(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 150);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.availability, n.condition, n.price, n.brand, n.gtin, n.mpn];
-        });
-        filename = `feed-meta-${id}.csv`;
-      } else if (platform === 'amazon') {
-        // Amazon : normalisation quel que soit le flux source (normalizeForAmazon)
-        const channelConfig = AMAZON_CHANNEL_CONFIG[channel];
-        headers = [
-          'product_id', 'sku', 'item_name', 'brand', 'manufacturer', 'bullet_point', 'product_description',
-          'standard_price', 'quantity', 'condition_type', 'main_image_url',
-          'external_product_id', 'external_product_id_type', 'link'
-        ];
-        rows = items.map(item => {
-          const n = normalizeForAmazon(item, channelConfig, { destinationId: destinationContext?.id || null });
-          return [
-            n.product_id,
-            n.sku,
-            n.item_name,
-            n.brand,
-            n.manufacturer,
-            n.bullet_point,
-            n.product_description,
-            n.standard_price,
-            n.quantity,
-            n.condition_type,
-            n.main_image_url,
-            n.external_product_id,
-            n.external_product_id_type,
-            n.link
-          ];
-        });
-        filename = `feed-amazon-${channel}-${id}${destinationContext?.slug ? `-${destinationContext.slug}` : ''}.csv`;
-      } else if (platform === 'cdiscount') {
-        headers = [
-          'SellerProductId', 'ProductEan', 'Price', 'Stock', 'ProductCondition',
-          'ProductName', 'ProductDescription', 'ImageUrl', 'ProductUrl', 'Brand'
-        ];
-        rows = items.map(item => {
-          const n = normalizeForCdiscount(item);
-          return [
-            n.SellerProductId,
-            n.ProductEan,
-            n.Price,
-            n.Stock,
-            n.ProductCondition,
-            n.ProductName,
-            n.ProductDescription,
-            n.ImageUrl,
-            n.ProductUrl,
-            n.Brand
-          ];
-        });
-        filename = `feed-cdiscount-${id}.csv`;
-      } else if (platform === 'rakuten') {
-        headers = [
-          'sku', 'code_barres', 'prix', 'quantite', 'qualite', 'commentaire_annonce', 'reconditionne', 'url_images'
-        ];
-        rows = items.map(item => {
-          const n = normalizeForRakuten(item);
-          return [
-            n.sku,
-            n.code_barres,
-            n.prix,
-            n.quantite,
-            n.qualite,
-            n.commentaire_annonce,
-            n.reconditionne,
-            n.url_images
-          ];
-        });
-        filename = `feed-rakuten-${id}.csv`;
-      } else if (platform === 'chatgpt') {
-        // ChatGPT Product Feed Spec (OpenAI / Agentic Commerce Protocol) — JSON ou CSV
-        const chatgptConfig = {};
-        const chatgptRows = items.map(item => normalizeForChatGPT(item, chatgptConfig));
-        const chatgptHeaders = ['item_id', 'title', 'description', 'url', 'brand', 'image_url', 'price', 'availability', 'group_id', 'listing_has_variations', 'is_eligible_search', 'is_eligible_checkout', 'seller_name', 'seller_url', 'return_policy', 'target_countries', 'store_country', 'condition', 'gtin', 'mpn'];
-        if (format === 'json') {
-          const jsonPayload = chatgptRows.length === 1 ? chatgptRows[0] : chatgptRows;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Disposition', `attachment; filename="feed-chatgpt-${id}.json"`);
-          return res.send(JSON.stringify(jsonPayload, null, 2));
-        }
-        headers = chatgptHeaders;
-        rows = chatgptRows.map(row => chatgptHeaders.map(h => {
-          const v = row[h];
-          return Array.isArray(v) ? (v.join(';') || '') : (v ?? '');
-        }));
-        filename = `feed-chatgpt-${id}.csv`;
-      } else if (platform === 'bing') {
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'additional_image_link', 'availability', 'price', 'sale_price', 'brand', 'gtin', 'mpn', 'condition', 'google_product_category', 'product_type', 'item_group_id'];
-        rows = items.map(item => {
-          const n = normalizeForBing(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 150);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.additional_image_link, n.availability, n.price, n.sale_price, n.brand, n.gtin, n.mpn, n.condition, n.google_product_category, n.product_type, n.item_group_id];
-        });
-        filename = `feed-bing-${id}.csv`;
-      } else if (platform === 'pinterest') {
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'price', 'availability', 'item_group_id', 'product_type', 'additional_image_link'];
-        rows = items.map(item => {
-          const n = normalizeForPinterest(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 500);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 10000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.price, n.availability, n.item_group_id, n.product_type, n.additional_image_link];
-        });
-        filename = `feed-pinterest-${id}.csv`;
-      } else if (platform === 'tiktok') {
-        headers = ['product_id', 'name', 'description', 'price', 'quantity', 'link', 'image_link', 'brand', 'gtin', 'availability'];
-        rows = items.map(item => {
-          const n = normalizeForTikTok(item);
-          if (abTitleMap.has(item.id)) n.name = String(abTitleMap.get(item.id)).substring(0, 255);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.product_id, n.name, n.description, n.price, n.quantity, n.link, n.image_link, n.brand, n.gtin, n.availability];
-        });
-        filename = `feed-tiktok-${id}.csv`;
-      } else if (platform === 'snapchat') {
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'availability', 'condition', 'price', 'brand', 'gtin', 'mpn'];
-        rows = items.map(item => {
-          const n = normalizeForSnapchat(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 150);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.availability, n.condition, n.price, n.brand, n.gtin, n.mpn];
-        });
-        filename = `feed-snapchat-${id}.csv`;
-      } else if (platform === 'yandex') {
-        headers = ['id', 'name', 'description', 'url', 'picture', 'price', 'currency', 'category', 'vendor', 'gtin'];
-        rows = items.map(item => {
-          const n = normalizeForYandex(item);
-          if (abTitleMap.has(item.id)) n.name = String(abTitleMap.get(item.id)).substring(0, 512);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 3000);
-          if (abImageMap.has(item.id)) n.picture = String(abImageMap.get(item.id));
-          return [n.id, n.name, n.description, n.url, n.picture, n.price, n.currency, n.category, n.vendor, n.gtin];
-        });
-        filename = `feed-yandex-${id}.csv`;
-      } else if (platform === 'baidu') {
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'price', 'currency', 'brand', 'category'];
-        rows = items.map(item => {
-          const n = normalizeForBaidu(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 200);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 2000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.price, n.currency, n.brand, n.category];
-        });
-        filename = `feed-baidu-${id}.csv`;
-      } else if (platform === 'perplexity') {
-        headers = ['id', 'title', 'description', 'url', 'image_url', 'price', 'brand'];
-        rows = items.map(item => {
-          const n = normalizeForPerplexity(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 200);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 2000);
-          if (abImageMap.has(item.id)) n.image_url = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.url, n.image_url, n.price, n.brand];
-        });
-        filename = `feed-perplexity-${id}.csv`;
-      } else if (platform === 'gemini') {
-        headers = ['id', 'title', 'description', 'link', 'image_link', 'price', 'brand', 'availability'];
-        rows = items.map(item => {
-          const n = normalizeForGemini(item);
-          if (abTitleMap.has(item.id)) n.title = String(abTitleMap.get(item.id)).substring(0, 200);
-          if (abDescriptionMap.has(item.id)) n.description = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 2000);
-          if (abImageMap.has(item.id)) n.image_link = String(abImageMap.get(item.id));
-          return [n.id, n.title, n.description, n.link, n.image_link, n.price, n.brand, n.availability];
-        });
-        filename = `feed-gemini-${id}.csv`;
-      } else {
-        return res.status(400).json({ message: 'Plateforme non supportée.' });
-      }
-
-      const csvLines = [headers.join(',')];
-      for (const row of rows) {
-        csvLines.push(row.map(escapeCsvCell).join(','));
-      }
-      const csv = '\uFEFF' + csvLines.join('\r\n'); // BOM for Excel UTF-8
-
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.send(csv);
+      res.send(body);
     } catch (e) {
+      if (e instanceof ExportError) {
+        return res.status(e.status).json({ message: e.message });
+      }
       console.error('Export feed error:', e);
       console.error('Export feed error details:', {
         message: e.message,
@@ -2919,11 +2544,82 @@ function registerIngestionRoutes(app, {
         meta: e.meta,
         stack: e.stack?.substring(0, 500)
       });
-      res.status(500).json({ 
+      res.status(500).json({
         message: 'Erreur lors de l\'export du flux',
         error: e.message,
-        code: e.code 
+        code: e.code
       });
+    }
+  });
+
+  // ─── URL de flux publique (jeton Feed.publictoken, migration 075) ─────────
+  // Génère/régénère le jeton public du flux et renvoie les URLs prêtes à
+  // coller dans GMC / la régie. Ownership déjà garanti par le middleware
+  // /api/v1/ingestion/feeds/:id de server-minimal.js (+ WHERE accountid en
+  // défense en profondeur dans rotateFeedPublicToken).
+  app.post('/api/v1/ingestion/feeds/:id/public-token', async (req, res) => {
+      const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    try {
+      if (!prismaReady || !prisma) {
+        return res.status(503).json({ message: 'Prisma non disponible' });
+      }
+      const rotated = await rotateFeedPublicToken(prisma, { feedId: req.params.id, accountId: req.accountId });
+      if (!rotated) {
+        return res.status(404).json({ message: 'Flux introuvable' });
+      }
+      res.json({ token: rotated.token, urls: buildPublicFeedUrls(rotated.token) });
+    } catch (e) {
+      if (isPublicTokenColumnMissing(e)) {
+        return res.status(503).json({ message: 'URL publique indisponible : migration 075_feed_public_token.sql non appliquée.' });
+      }
+      console.error('Feed public token rotate error:', e);
+      res.status(500).json({ message: 'Erreur lors de la génération de l\'URL publique' });
+    }
+  });
+
+  // État courant du jeton public (pour réafficher l'URL dans l'UI après un
+  // rechargement — le propriétaire du flux a le droit de relire son jeton).
+  app.get('/api/v1/ingestion/feeds/:id/public-token', async (req, res) => {
+      const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    try {
+      if (!prismaReady || !prisma) {
+        return res.status(503).json({ message: 'Prisma non disponible' });
+      }
+      const state = await getFeedPublicToken(prisma, { feedId: req.params.id, accountId: req.accountId });
+      if (!state) {
+        return res.status(404).json({ message: 'Flux introuvable' });
+      }
+      res.json({
+        token: state.token,
+        urls: state.token ? buildPublicFeedUrls(state.token) : null,
+      });
+    } catch (e) {
+      if (isPublicTokenColumnMissing(e)) {
+        return res.status(503).json({ message: 'URL publique indisponible : migration 075_feed_public_token.sql non appliquée.' });
+      }
+      console.error('Feed public token read error:', e);
+      res.status(500).json({ message: 'Erreur lors de la lecture de l\'URL publique' });
+    }
+  });
+
+  // Révocation : publictoken = NULL, l'ancienne URL devient un 404 générique.
+  app.delete('/api/v1/ingestion/feeds/:id/public-token', async (req, res) => {
+      const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    try {
+      if (!prismaReady || !prisma) {
+        return res.status(503).json({ message: 'Prisma non disponible' });
+      }
+      const revoked = await revokeFeedPublicToken(prisma, { feedId: req.params.id, accountId: req.accountId });
+      if (!revoked) {
+        return res.status(404).json({ message: 'Flux introuvable' });
+      }
+      res.json({ revoked: true });
+    } catch (e) {
+      if (isPublicTokenColumnMissing(e)) {
+        return res.status(503).json({ message: 'URL publique indisponible : migration 075_feed_public_token.sql non appliquée.' });
+      }
+      console.error('Feed public token revoke error:', e);
+      res.status(500).json({ message: 'Erreur lors de la révocation de l\'URL publique' });
     }
   });
 
@@ -3980,6 +3676,7 @@ function registerIngestionRoutes(app, {
           additional_image_link: ['additional_image', 'image_2', 'image_3', 'secondary_image', 'extra_image', 'gallery_image'],
           mobile_link: ['mobile_link', 'mobile_url', 'mobile', 'mobile_page'],
           price: ['price', 'prix', 'cost', 'amount', 'prix_ttc', 'price_ttc', 'regular_price', 'list_price', 'prix_public'],
+          currency: ['currency', 'devise', 'currency_code', 'monnaie', 'iso_currency', 'price_currency'],
           sale_price: ['sale_price', 'promo_price', 'discount_price', 'special_price', 'reduced_price', 'prix_promo', 'prix_solde', 'prix_remise'],
           sale_price_effective_date: ['sale_price_effective_date', 'promo_dates', 'sale_dates', 'discount_period'],
           availability: ['availability', 'stock_status', 'in_stock', 'available', 'stock', 'disponibilite', 'disponible', 'en_stock', 'availability_text', 'stock_disponible'],
@@ -4253,6 +3950,7 @@ function registerIngestionRoutes(app, {
         
           // Prix et disponibilité
           price: ['price', 'prix', 'cost', 'amount', 'prix_ttc', 'price_ttc', 'regular_price', 'list_price', 'prix_public'],
+          currency: ['currency', 'devise', 'currency_code', 'monnaie', 'iso_currency', 'price_currency'],
           sale_price: ['sale_price', 'promo_price', 'discount_price', 'special_price', 'reduced_price', 'prix_promo', 'prix_solde', 'prix_soldé', 'prix_soldé_ttc', 'prix_remise'],
           sale_price_effective_date: ['sale_price_effective_date', 'promo_dates', 'sale_dates', 'discount_period'],
           availability: ['availability', 'stock_status', 'in_stock', 'available', 'stock', 'disponibilite', 'disponible', 'en_stock', 'availability_text', 'stock_disponible', 'stock_text'],
