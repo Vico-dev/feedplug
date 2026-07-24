@@ -335,6 +335,14 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
       }
       const mappedOffers = markBestValue(mergeAmazonOffer(feedOffers, amazonOffer));
 
+      // Marchands DISTINCTS (pas nb d'offres) : un même produit ingéré N fois par
+      // UN seul marchand (doublons de variantes non regroupées) ne doit pas
+      // compter comme une comparaison. Google CSS exige ≥2 marchands distincts —
+      // indexer une fiche mono-marchand expose à une sanction (audit QA 23/07).
+      const distinctMerchants = new Set(
+        mappedOffers.map((o) => (o.merchant || '').trim().toLowerCase()).filter(Boolean)
+      ).size;
+
       res.json({
         product: {
           id: group.id, title: group.canonicaltitle, brand: group.brand,
@@ -342,9 +350,10 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
         },
         country,
         offers: mappedOffers,
+        merchantCount: distinctMerchants,
         signals,
-        // Conformité Google : la fiche n'est indexable que si >= 2 marchands dans le pays.
-        indexable: mappedOffers.length >= 2,
+        // Conformité Google : la fiche n'est indexable que si ≥2 MARCHANDS distincts.
+        indexable: distinctMerchants >= 2,
       });
     } catch (e) {
       console.error('comparator product error:', e);
