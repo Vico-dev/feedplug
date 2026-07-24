@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { useState, useEffect, useCallback } from 'react';
 import { apiClient } from '@/lib/api';
+import FeedPublicUrl from '@/components/sources/feed-public-url';
 import { 
   Database, Plus, CheckCircle, AlertCircle, Play, RefreshCw, Pause,
   Upload, Link as LinkIcon, ShoppingCart, FileText, Globe, Trash2, Layers,
@@ -1444,6 +1445,7 @@ export default function SourcesPage() {
                               </button>
                             </div>
                           </div>
+                          <FeedPublicUrl feedId={feed.id} />
                           {enrichmentList.length > 0 && (
                             <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
                               <div style={{ fontSize: '12px', fontWeight: '600', color: 'var(--ink-3)', marginBottom: '6px' }}>
