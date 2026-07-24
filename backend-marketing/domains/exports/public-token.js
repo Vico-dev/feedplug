@@ -42,7 +42,10 @@ function isValidPublicTokenFormat(token) {
  * publique vit à la racine (/public/feed/...).
  */
 function getPublicApiBase(env = process.env) {
-  return String(env.API_PUBLIC_URL || env.PUBLIC_BACKEND_URL || env.API_URL || '')
+  // PUBLIC_FEED_BASE_URL d'abord : l'URL donnée aux marchands/régies doit être
+  // le domaine PROPRE (https://api.feedplug.com), pas l'URL Cloud Run brute que
+  // porte API_PUBLIC_URL (réservée aux callbacks OAuth Shopify/Google/Amazon).
+  return String(env.PUBLIC_FEED_BASE_URL || env.API_PUBLIC_URL || env.PUBLIC_BACKEND_URL || env.API_URL || '')
     .trim()
     .replace(/\/+$/, '')
     .replace(/\/api\/v1$/i, '');
