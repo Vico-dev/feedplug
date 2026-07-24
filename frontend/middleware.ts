@@ -372,7 +372,10 @@ export function middleware(request: NextRequest) {
       Boolean(request.cookies.get(REFRESH_COOKIE)?.value);
     const url = request.nextUrl.clone();
     url.pathname = `${localePrefix}${hasAuthCookie ? '/dashboard' : '/login'}`;
-    return NextResponse.redirect(url, 307);
+    // applyFrameHeaders même sur cette redirection racine : sans lui, la réponse
+    // de app.feedplug.com/ n'avait ni CSP ni X-Frame-Options (audit QA 23/07 —
+    // seules les PAGES les portaient, pas ce 307). Défense anti-clickjacking.
+    return applyFrameHeaders(NextResponse.redirect(url, 307), false);
   }
   
   if (isAppDomain && isAppRoute) {
