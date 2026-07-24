@@ -312,7 +312,7 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
       `, req.params.id, COMPARATOR_ACCOUNT_ID, country);
 
       const signals = await getPriceSignals(prisma, req.params.id, country);
-      const feedOffers = offers.map((o) => ({
+      const allFeedOffers = offers.map((o) => ({
         offerId: o.offerid,
         merchant: o.merchant,
         price: o.price != null ? Number(o.price) : null,
@@ -320,6 +320,23 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
         inStock: o.inventory == null || Number(o.inventory) > 0,
         visitUrl: `/api/v1/comparator/visit/${o.offerid}?country=${country}`,
       }));
+
+      // UNE ligne par marchand (le meilleur prix). Un même produit listé N fois
+      // par UN marchand (variantes sur-regroupées par le matching, ex. Imou ×8 ou
+      // PRM ×34) ne doit PAS apparaître comme N offres : un comparateur affiche le
+      // meilleur prix de CHAQUE marchand, pas toutes les variantes d'un vendeur.
+      // Les `offers` triées par prix ASC en SQL → la première vue par marchand est
+      // déjà la moins chère. (bug visible en prod le 23/07 : « 8 marchands » = 1)
+      const bestByMerchant = new Map();
+      for (const o of allFeedOffers) {
+        const key = (o.merchant || '').trim().toLowerCase() || o.offerId;
+        const prev = bestByMerchant.get(key);
+        if (!prev || (o.price != null && (prev.price == null || o.price < prev.price))) {
+          bestByMerchant.set(key, o);
+        }
+      }
+      const feedOffers = Array.from(bestByMerchant.values())
+        .sort((a, b) => (a.price ?? Infinity) - (b.price ?? Infinity));
 
       // Amazon en SECONDE OFFRE (FR uniquement). Lecture de CACHE seule : aucun appel
       // à l'API Amazon ici — le quota (8 640 req/jour) ne survivrait pas à un appel par
