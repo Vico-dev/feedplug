@@ -622,6 +622,13 @@ export function RuleModal({
   const [impactError, setImpactError] = useState<string | null>(null);
   const [impactData, setImpactData] = useState<ImpactPreviewData | null>(null);
 
+  // Génération de règle par IA (POST /rules/generate) — pré-remplit le
+  // formulaire depuis une instruction en langage naturel. Purement additif :
+  // ne touche pas à la logique de sauvegarde, l'utilisateur relit et ajuste.
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
   const isEditing = Boolean(rule?.id);
 
   useEffect(() => {
@@ -885,6 +892,39 @@ export function RuleModal({
     }
   };
 
+  // Génère une règle depuis l'instruction en langage naturel et pré-remplit le
+  // formulaire. L'utilisateur relit/ajuste avant de sauvegarder (rien d'auto).
+  const handleGenerateWithAi = async () => {
+    const instruction = aiPrompt.trim();
+    if (instruction.length < 3) {
+      setAiError("Décrivez la règle en quelques mots.");
+      return;
+    }
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const response = await apiClient.post<{ rule: Rule }>("/rules/generate", {
+        instruction,
+        columns: availableFieldOptions.map((field) => field.value),
+      });
+      const generated = response.data.rule;
+      if (generated?.name) setName(generated.name);
+      if (generated?.conditionJson) setConditionJson(generated.conditionJson);
+      if (generated?.actionJson) setActionJson(generated.actionJson);
+      setCurrentStep(1);
+      setAiPrompt("");
+    } catch (error: unknown) {
+      const apiError = error as ApiError;
+      setAiError(
+        apiError.response?.data?.message ||
+          apiError.message ||
+          "Génération impossible. Reformulez votre demande.",
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
       <DialogContent className="max-h-[92vh] max-w-4xl overflow-y-auto">
@@ -934,6 +974,35 @@ export function RuleModal({
                 required
               />
             </div>
+
+            {!isEditing && currentStep === 1 ? (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">
+                <label className="mb-1 block text-sm font-medium text-indigo-900">
+                  ✨ Générer avec l&apos;IA
+                </label>
+                <p className="mb-2 text-xs text-indigo-700/80">
+                  Décrivez votre règle en une phrase — l&apos;IA la construit, vous relisez et ajustez.
+                </p>
+                <div className="flex gap-2">
+                  <Input
+                    value={aiPrompt}
+                    onChange={(event) => setAiPrompt(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        handleGenerateWithAi();
+                      }
+                    }}
+                    placeholder="Ex: Mets les titres en majuscule et ajoute la marque au début"
+                    disabled={aiLoading}
+                  />
+                  <Button type="button" onClick={handleGenerateWithAi} disabled={aiLoading}>
+                    {aiLoading ? "Génération…" : "Générer"}
+                  </Button>
+                </div>
+                {aiError ? <p className="mt-1.5 text-xs text-red-600">{aiError}</p> : null}
+              </div>
+            ) : null}
 
             {currentStep === 1 ? (
               <section className="space-y-4">
