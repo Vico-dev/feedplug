@@ -122,8 +122,16 @@ function getOptimizedContentForPlatform(item, platform, options = {}) {
   const descText = item.descriptiontext ?? item.descriptionText ?? '';
   const descRaw = (descText || descHtml || '').replace(/<[^>]*>/g, '').trim();
 
+  // Description enrichie par l'IA (canal-agnostique) : /items/:id/enrich la pose
+  // à plat dans customfields.description (la colonne descriptiontext garde le
+  // brut source). Elle prime sur le brut ; l'optimisé PAR CANAL ci-dessous
+  // garde le dernier mot.
+  const enrichedDesc = typeof cf.description === 'string'
+    ? cf.description.replace(/<[^>]*>/g, '').trim()
+    : '';
+
   let title = item.title || '';
-  let description = descRaw || (item.title || '').substring(0, 500);
+  let description = enrichedDesc || descRaw || (item.title || '').substring(0, 500);
   let highlights = [];
 
   const storedContent = getStoredOptimizedContent(cf, platformKey, {
