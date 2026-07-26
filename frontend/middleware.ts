@@ -59,10 +59,10 @@ function isEmbeddedRoute(pathname: string) {
 const CSP_DIRECTIVES = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com https://challenges.cloudflare.com https://accounts.google.com https://cdn.shopify.com",
-  "style-src 'self' 'unsafe-inline' https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
   "img-src 'self' data: blob: https:",
-  "font-src 'self' data:",
-  "connect-src 'self' https://api.feedplug.com https://feedplug-backend-marketing-771607738477.europe-west1.run.app https://www.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://www.googletagmanager.com https://challenges.cloudflare.com https://accounts.google.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "connect-src 'self' https://feedplug.com https://api.feedplug.com https://feedplug-backend-marketing-771607738477.europe-west1.run.app https://www.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://www.googletagmanager.com https://challenges.cloudflare.com https://accounts.google.com",
   "frame-src https://challenges.cloudflare.com https://accounts.google.com https://www.googletagmanager.com",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
