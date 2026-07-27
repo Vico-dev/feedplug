@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, createContext, useContext, ReactNode } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, createContext, useContext, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { apiClient } from '@/lib/api';
 import { authService, User, LoginCredentials, RegisterData, AuthResponse } from '@/lib/auth';
@@ -112,7 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     initAuth();
   }, [pathname]);
 
-  const login = async (credentials: LoginCredentials): Promise<AuthResponse> => {
+  const login = useCallback(async (credentials: LoginCredentials): Promise<AuthResponse> => {
     try {
       const response = await authService.login(credentials);
       setUser(response.user);
@@ -121,9 +121,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       throw error;
     }
-  };
+  }, []);
 
-  const register = async (data: RegisterData): Promise<AuthResponse> => {
+  const register = useCallback(async (data: RegisterData): Promise<AuthResponse> => {
     try {
       const response = await authService.register(data);
       setUser(response.user);
@@ -132,9 +132,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       throw error;
     }
-  };
+  }, []);
 
-  const loginWithGoogle = async (credential: string): Promise<AuthResponse> => {
+  const loginWithGoogle = useCallback(async (credential: string): Promise<AuthResponse> => {
     try {
       const response = await authService.loginWithGoogle(credential);
       setUser(response.user);
@@ -143,18 +143,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       throw error;
     }
-  };
+  }, []);
 
-  const logout = async (): Promise<void> => {
+  const logout = useCallback(async (): Promise<void> => {
     try {
       await authService.logout();
     } finally {
       setUser(null);
       // La redirection est gérée dans authService.logout()
     }
-  };
+  }, []);
 
-  const refreshToken = async (): Promise<void> => {
+  const refreshToken = useCallback(async (): Promise<void> => {
     try {
       await authService.refreshToken();
       const currentUser = await authService.getCurrentUser(true);
@@ -163,26 +163,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null);
       throw error;
     }
-  };
+  }, []);
 
-  const refreshUser = async (): Promise<void> => {
+  const refreshUser = useCallback(async (): Promise<void> => {
     try {
       const currentUser = await authService.getCurrentUser(true);
       setUser(currentUser);
     } catch {
       setUser(null);
     }
-  };
+  }, []);
 
-  const hasRole = (role: string): boolean => {
+  const hasRole = useCallback((role: string): boolean => {
     return authService.hasRole(role);
-  };
+  }, []);
 
-  const hasPermission = (permission: string): boolean => {
+  const hasPermission = useCallback((permission: string): boolean => {
     return authService.hasPermission(permission);
-  };
+  }, []);
 
-  const value: AuthContextType = {
+  const value: AuthContextType = useMemo(() => ({
     user,
     isLoading,
     isAuthenticated: !!user,
@@ -194,7 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshUser,
     hasRole,
     hasPermission,
-  };
+  }), [user, isLoading, login, loginWithGoogle, register, logout, refreshToken, refreshUser, hasRole, hasPermission]);
 
   return (
     <AuthContext.Provider value={value}>
