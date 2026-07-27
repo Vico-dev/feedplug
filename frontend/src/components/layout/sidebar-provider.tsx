@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from "react";
 
 type SidebarContextValue = {
   isCollapsed: boolean;
@@ -24,8 +24,8 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
-  const toggle = () => setIsCollapsed((current) => !current);
-  const toggleMobile = () => setMobileOpen((v) => !v);
+  const toggle = useCallback(() => setIsCollapsed((current) => !current), []);
+  const toggleMobile = useCallback(() => setMobileOpen((v) => !v), []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -46,8 +46,13 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  const value = useMemo(
+    () => ({ isCollapsed, setIsCollapsed, toggle, mobileOpen, setMobileOpen, toggleMobile, isMobile }),
+    [isCollapsed, toggle, mobileOpen, toggleMobile, isMobile]
+  );
+
   return (
-    <SidebarContext.Provider value={{ isCollapsed, setIsCollapsed, toggle, mobileOpen, setMobileOpen, toggleMobile, isMobile }}>
+    <SidebarContext.Provider value={value}>
       {children}
     </SidebarContext.Provider>
   );
