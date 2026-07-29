@@ -64,10 +64,30 @@ function markBestValue(offers) {
   return offers.map((o, i) => ({ ...o, bestValue: i === idx }));
 }
 
-/** Recherche de produits canoniques (>= 2 marchands approuvés, prix par pays). Réutilisé par /search et /assist. */
+/**
+ * Recherche de produits canoniques (>= 2 marchands approuvés, prix par pays). Réutilisé par /search et /assist.
+ *
+ * Filtre-d'abord / agrège-ensuite (perf, 29/07/2026) : la version précédente agrégeait
+ * TOUT le catalogue (prix/marchands par groupe) avant d'appliquer la recherche texte,
+ * ignorant l'index GIN trigram sur normtitle (467ms, tri débordant sur disque — cause
+ * probable des timeouts sous charge concurrente, cf. FEE-26). Le CTE `candidates` filtre
+ * maintenant ProductGroup EN PREMIER via l'index, puis n'agrège FeedItem que pour ces
+ * groupes (173ms, vérifié EXPLAIN ANALYZE en prod). Piège résolu au passage : le LIKE de
+ * repli doit porter sur `normtitle` (indexé) et non `canonicaltitle` (non indexé), sinon
+ * le OR force un Seq Scan complet malgré l'index — `normtitle` est déjà la version
+ * normalisée (accents/casse) de `canonicaltitle`, substitution sans perte sémantique.
+ */
 async function runProductSearch(prisma, accountId, { country, qNorm, brand, sort, limit, offset, minMerchants = 1 }) {
   const rows = await prisma.$queryRawUnsafe(`
-    WITH agg AS (
+    WITH candidates AS (
+      SELECT pg.id, pg.canonicaltitle, pg.brand, pg.imageurl, pg.updatedat,
+             similarity(pg.normtitle, $3::text) AS sim
+      FROM "ProductGroup" pg
+      WHERE pg.accountid = $1::text
+        AND ($3::text = '' OR pg.normtitle % $3::text OR pg.normtitle LIKE '%' || $3::text || '%')
+        AND ($4::text IS NULL OR lower(coalesce(pg.brand, '')) = lower($4::text))
+    ),
+    agg AS (
       SELECT fi.groupid,
              min(fi.price) AS lowestprice,
              count(DISTINCT COALESCE(fi.customfields->>'merchant_id', f.sourceid)) AS merchant_count,
@@ -76,26 +96,24 @@ async function runProductSearch(prisma, accountId, { country, qNorm, brand, sort
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
       JOIN "Account" a     ON a.id = f.accountid
-      WHERE fi.groupid IS NOT NULL
+      WHERE fi.groupid IN (SELECT id FROM candidates)
         AND fi.price > 0
         AND ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         AND COALESCE(fs.countrycode, '') = $2::text
       GROUP BY fi.groupid
       HAVING count(DISTINCT COALESCE(fi.customfields->>'merchant_id', f.sourceid)) >= $8::int
     )
-    SELECT pg.id, pg.canonicaltitle, pg.brand, pg.imageurl,
+    SELECT c.id, c.canonicaltitle, c.brand, c.imageurl,
            a.lowestprice, a.currency, a.merchant_count::int AS merchant_count,
            count(*) OVER()::int AS total
-    FROM "ProductGroup" pg
-    JOIN agg a ON a.groupid = pg.id
-    WHERE pg.accountid = $1::text
-      AND ($3::text = '' OR pg.normtitle % $3::text OR lower(pg.canonicaltitle) LIKE '%' || $3::text || '%')
-      AND ($4::text IS NULL OR lower(coalesce(pg.brand, '')) = lower($4::text))
+    FROM candidates c
+    JOIN agg a ON a.groupid = c.id
     ORDER BY
       CASE WHEN $5 = 'price_asc'  THEN a.lowestprice END ASC  NULLS LAST,
       CASE WHEN $5 = 'price_desc' THEN a.lowestprice END DESC NULLS LAST,
-      CASE WHEN $5 = 'relevance' AND $3::text <> '' THEN similarity(pg.normtitle, $3::text) END DESC NULLS LAST,
-      pg.updatedat DESC
+      CASE WHEN $5 = 'relevance' AND $3::text <> '' THEN c.sim END DESC NULLS LAST,
+      c.updatedat DESC,
+      c.id
     LIMIT $6::int OFFSET $7::int
   `, accountId, country, qNorm, brand, sort, limit, offset, minMerchants);
   const total = rows[0]?.total ?? 0;
