@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useRef } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from "react";
 
 interface OnboardingState {
   isCompleted: boolean;
@@ -71,27 +71,27 @@ export function OnboardingProvider({ children }: { children: React.ReactNode }) 
     }
   }, [onboardingState]);
 
-  const saveOnboardingState = (newState: Partial<OnboardingState>) => {
+  const saveOnboardingState = useCallback((newState: Partial<OnboardingState>) => {
     setOnboardingState((prev) => ({ ...prev, ...newState }));
-  };
+  }, []);
 
-  const startOnboarding = () => {
+  const startOnboarding = useCallback(() => {
     persistWelcomeBannerRef.current?.();
     setIsTourOpen(true);
     saveOnboardingState({ hasSeenWelcome: true, currentStep: 0 });
-  };
+  }, [saveOnboardingState]);
 
-  const completeOnboarding = () => {
+  const completeOnboarding = useCallback(() => {
     persistTourCompletedRef.current?.();
     setIsTourOpen(false);
     saveOnboardingState({ isCompleted: true, currentStep: 0 });
-  };
+  }, [saveOnboardingState]);
 
-  const closeOnboarding = () => {
+  const closeOnboarding = useCallback(() => {
     setIsTourOpen(false);
-  };
+  }, []);
 
-  const setOnboardingFromServer = (payload: { hasSeenWelcomeBanner?: boolean; tourCompleted?: boolean }) => {
+  const setOnboardingFromServer = useCallback((payload: { hasSeenWelcomeBanner?: boolean; tourCompleted?: boolean }) => {
     setServerWelcomeLoaded(true);
     setOnboardingState((prev) => {
       return {
@@ -100,37 +100,37 @@ export function OnboardingProvider({ children }: { children: React.ReactNode }) 
         ...(payload.tourCompleted !== undefined && { isCompleted: payload.tourCompleted }),
       };
     });
-  };
+  }, []);
 
-  const markServerWelcomeLoaded = () => {
+  const markServerWelcomeLoaded = useCallback(() => {
     setServerWelcomeLoaded(true);
-  };
+  }, []);
 
-  const registerPersistWelcomeBanner = (fn: () => void | Promise<void>) => {
+  const registerPersistWelcomeBanner = useCallback((fn: () => void | Promise<void>) => {
     persistWelcomeBannerRef.current = fn;
-  };
+  }, []);
 
-  const registerPersistTourCompleted = (fn: () => void | Promise<void>) => {
+  const registerPersistTourCompleted = useCallback((fn: () => void | Promise<void>) => {
     persistTourCompletedRef.current = fn;
-  };
+  }, []);
 
-  const dismissWelcomeBanner = () => {
+  const dismissWelcomeBanner = useCallback(() => {
     persistWelcomeBannerRef.current?.();
     saveOnboardingState({ hasSeenWelcome: true });
     setIsTourOpen(false);
-  };
+  }, [saveOnboardingState]);
 
-  const nextStep = () => {
+  const nextStep = useCallback(() => {
     const newStep = onboardingState.currentStep + 1;
     saveOnboardingState({ currentStep: newStep });
-  };
+  }, [onboardingState.currentStep, saveOnboardingState]);
 
-  const skipStep = () => {
+  const skipStep = useCallback(() => {
     const newStep = onboardingState.currentStep + 1;
     saveOnboardingState({ currentStep: newStep });
-  };
+  }, [onboardingState.currentStep, saveOnboardingState]);
 
-  const resetOnboarding = () => {
+  const resetOnboarding = useCallback(() => {
     if (typeof window !== "undefined") {
       localStorage.removeItem(ONBOARDING_KEY);
     }
@@ -141,36 +141,55 @@ export function OnboardingProvider({ children }: { children: React.ReactNode }) 
       hasSeenWelcome: false,
     });
     setIsTourOpen(false);
-  };
+  }, []);
 
-  const shouldShowOnboarding = () => {
+  const shouldShowOnboarding = useCallback(() => {
     return !onboardingState.isCompleted && !onboardingState.hasSeenWelcome;
-  };
+  }, [onboardingState]);
 
-  const shouldShowWelcomeBanner = () => {
+  const shouldShowWelcomeBanner = useCallback(() => {
     return serverWelcomeLoaded && !onboardingState.isCompleted && !onboardingState.hasSeenWelcome;
-  };
+  }, [serverWelcomeLoaded, onboardingState]);
+
+  const value = useMemo(
+    () => ({
+      onboardingState,
+      isTourOpen,
+      startOnboarding,
+      completeOnboarding,
+      closeOnboarding,
+      dismissWelcomeBanner,
+      setOnboardingFromServer,
+      markServerWelcomeLoaded,
+      registerPersistWelcomeBanner,
+      registerPersistTourCompleted,
+      resetOnboarding,
+      nextStep,
+      skipStep,
+      shouldShowOnboarding,
+      shouldShowWelcomeBanner,
+    }),
+    [
+      onboardingState,
+      isTourOpen,
+      startOnboarding,
+      completeOnboarding,
+      closeOnboarding,
+      dismissWelcomeBanner,
+      setOnboardingFromServer,
+      markServerWelcomeLoaded,
+      registerPersistWelcomeBanner,
+      registerPersistTourCompleted,
+      resetOnboarding,
+      nextStep,
+      skipStep,
+      shouldShowOnboarding,
+      shouldShowWelcomeBanner,
+    ]
+  );
 
   return (
-    <OnboardingContext.Provider
-      value={{
-        onboardingState,
-        isTourOpen,
-        startOnboarding,
-        completeOnboarding,
-        closeOnboarding,
-        dismissWelcomeBanner,
-        setOnboardingFromServer,
-        markServerWelcomeLoaded,
-        registerPersistWelcomeBanner,
-        registerPersistTourCompleted,
-        resetOnboarding,
-        nextStep,
-        skipStep,
-        shouldShowOnboarding,
-        shouldShowWelcomeBanner,
-      }}
-    >
+    <OnboardingContext.Provider value={value}>
       {children}
     </OnboardingContext.Provider>
   );
