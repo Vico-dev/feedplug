@@ -125,6 +125,31 @@ function getPathFromUrl(request: Request): string | null {
   }
 }
 
+/**
+ * Un socket keep-alive du pool undici peut avoir été fermé côté backend (Cloud Run
+ * recycle/scale ses instances) sans que le client le sache avant de le réutiliser —
+ * échec "TypeError: fetch failed" / "SocketError: other side closed" (FEE-27, cause
+ * confirmée par les logs prod du 26/07/2026). Un seul retry immédiat sur une NOUVELLE
+ * connexion suffit : ce n'est pas le backend qui est en panne, juste une connexion
+ * recyclée. Retry limité à GET/HEAD (idempotents) — une mutation qui échoue de cette
+ * façon peut déjà avoir atteint le serveur, la rejouer à l'aveugle risquerait un
+ * double-traitement (double création, double paiement, etc.).
+ */
+async function fetchWithSocketRetry(url: string, init: RequestInit, method: string): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const isIdempotent = method === "GET" || method === "HEAD";
+    const isSocketError =
+      err instanceof TypeError &&
+      /fetch failed/i.test(err.message) &&
+      (err.cause as { code?: string } | undefined)?.code === "UND_ERR_SOCKET";
+    if (!isIdempotent || !isSocketError) throw err;
+    console.warn("[feedplug-proxy] Socket recyclé, nouvelle tentative:", url);
+    return fetch(url, init);
+  }
+}
+
 type RouteContext = { params?: Promise<{ path?: string[] }> };
 
 async function proxyRequest(
@@ -247,7 +272,7 @@ async function proxyRequest(
   };
 
   try {
-    const res = await fetch(backendUrl, init);
+    const res = await fetchWithSocketRetry(backendUrl, init, method);
     const contentType = res.headers.get("content-type") || "";
     // Lire en arrayBuffer (pas text()) pour préserver les bytes binaires :
     // res.text() décode en UTF-8 et corrompt les PDF / images / CSV avec accents.
