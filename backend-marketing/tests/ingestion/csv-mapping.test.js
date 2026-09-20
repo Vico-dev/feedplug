@@ -8,6 +8,7 @@ const {
   mapRowToItem,
   normalizeColumnName,
 } = require('../../ingestion/csv-mapping');
+const { normalizeMappedDescription } = require('../../ingestion/csv');
 
 test('normalizeColumnName strips BOM and normalizes casing', () => {
   assert.equal(normalizeColumnName('\uFEFF Title '), 'title');
@@ -42,4 +43,14 @@ test('getRowValueCaseInsensitive and mapRowToItem support case-insensitive mappi
 
 test('getFirstNonEmptyValue provides a last-resort identifier', () => {
   assert.equal(getFirstNonEmptyValue({ title: '', url: '', gtin: 'GTIN-42' }), 'GTIN-42');
+});
+
+test('une description CSV mappée alimente la colonne texte dédiée', () => {
+  const plain = normalizeMappedDescription({ description: 'Description source complète' });
+  assert.equal(plain.descriptionText, 'Description source complète');
+  assert.equal(plain.descriptionHtml, undefined);
+
+  const html = normalizeMappedDescription({ description: '<p>Description <strong>riche</strong></p>' });
+  assert.equal(html.descriptionText, 'Description riche');
+  assert.equal(html.descriptionHtml, '<p>Description <strong>riche</strong></p>');
 });

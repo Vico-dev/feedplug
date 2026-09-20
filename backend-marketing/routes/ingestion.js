@@ -24,6 +24,13 @@ const {
   buildItemSnapshot,
 } = require('../lib/revisions');
 const { decryptObjectSecrets } = require('../lib/secret-crypto');
+const {
+  categorySql,
+  descriptionSql,
+  identifierSql,
+  missingRequiredOutputSql,
+  hasRequiredOutputFields,
+} = require('../lib/catalogue-readiness');
 const { ingestShopifyFromApi } = require('../ingestion/shopify');
 const { sendSyncCompleteEmail, sendErrorEmail } = require('../email/email-service');
 const {
@@ -2082,13 +2089,11 @@ function registerIngestionRoutes(app, {
       const hasSearch = q.length > 0;
       const searchPattern = hasSearch ? `%${q.replace(/%/g, '\\%')}%` : null;
       const updatedRecentCutoff = new Date(Date.now() - (7 * 24 * 60 * 60 * 1000)).toISOString();
-      const categoryExpr = `COALESCE(
-        NULLIF(BTRIM(customfields->>'product_type'), ''),
-        NULLIF(BTRIM(customfields->>'google_product_category'), ''),
-        NULLIF(BTRIM(customfields->>'category'), '')
-      )`;
+      const categoryExpr = categorySql();
+      const descriptionExpr = descriptionSql();
+      const identifierExpr = identifierSql();
       const googleEnabledExpr = `(customfields->'_channelOverrides'->>'google' IS NULL OR customfields->'_channelOverrides'->>'google' != 'false')`;
-      const optimizedExpr = `(
+      const optimizedExpr = `COALESCE((
         (customfields->>'optimized_title' IS NOT NULL AND BTRIM(customfields->>'optimized_title') <> '')
         OR (customfields->>'optimized_description' IS NOT NULL AND BTRIM(customfields->>'optimized_description') <> '')
         OR (customfields->'optimized'->'gmc'->>'title' IS NOT NULL AND BTRIM(customfields->'optimized'->'gmc'->>'title') <> '')
@@ -2103,13 +2108,8 @@ function registerIngestionRoutes(app, {
         OR (customfields->'optimized'->'chatgpt'->>'title' IS NOT NULL AND BTRIM(customfields->'optimized'->'chatgpt'->>'title') <> '')
         OR (customfields->'optimized'->'chatgpt'->>'description' IS NOT NULL AND BTRIM(customfields->'optimized'->'chatgpt'->>'description') <> '')
         OR (jsonb_typeof(customfields->'optimized'->'chatgpt'->'highlights') = 'array' AND jsonb_array_length(customfields->'optimized'->'chatgpt'->'highlights') > 0)
-      )`;
-      const missingCoreExpr = `(
-        (title IS NULL OR BTRIM(title) = '')
-        OR imageurl IS NULL
-        OR brand IS NULL OR BTRIM(brand) = ''
-        OR ${categoryExpr} IS NULL
-      )`;
+      ), false)`;
+      const missingCoreExpr = missingRequiredOutputSql();
 
       if (destinationContext) {
         const allRows = await prisma.$queryRawUnsafe(`
@@ -2167,12 +2167,9 @@ function registerIngestionRoutes(app, {
           };
         });
 
-        const hasMissingCoreFields = (item) => (
-          !String(item.title || '').trim()
-          || !(item.imageurl || item.imageUrl)
-          || !String(item.brand || '').trim()
-          || !String(item._selectedDestinationCategory || '').trim()
-        );
+        const hasMissingCoreFields = (item) => !hasRequiredOutputFields(item, {
+          category: item._selectedDestinationCategory,
+        });
 
         const summary = {
           total: normalizedItems.length,
@@ -2223,6 +2220,23 @@ function registerIngestionRoutes(app, {
               break;
             case 'missing_category':
               if (String(item._selectedDestinationCategory || '').trim()) return false;
+              break;
+            case 'missing_identifier':
+              if (String(item.gtin || item.mpn || item.sku || '').trim()) return false;
+              break;
+            case 'weak_title': {
+              const titleLength = String(item.title || '').trim().length;
+              if (titleLength === 0 || titleLength >= 45) return false;
+              break;
+            }
+            case 'thin_description': {
+              const rawDescription = item.descriptiontext || item.descriptionhtml || item.customfields?.description || '';
+              const descriptionLength = String(rawDescription).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
+              if (descriptionLength >= 220) return false;
+              break;
+            }
+            case 'missing_price':
+              if (item.price != null && Number(item.price) > 0) return false;
               break;
             case 'missing_brand':
               if (String(item.brand || '').trim()) return false;
@@ -2378,6 +2392,18 @@ function registerIngestionRoutes(app, {
         case 'missing_image':
           whereClauses.push(`imageurl IS NULL`);
           break;
+        case 'missing_identifier':
+          whereClauses.push(`${identifierExpr} IS NULL`);
+          break;
+        case 'weak_title':
+          whereClauses.push(`title IS NOT NULL AND BTRIM(title) <> '' AND LENGTH(BTRIM(title)) < 45`);
+          break;
+        case 'thin_description':
+          whereClauses.push(`(${descriptionExpr} IS NULL OR LENGTH(BTRIM(REGEXP_REPLACE(${descriptionExpr}, '<[^>]+>', ' ', 'g'))) < 220)`);
+          break;
+        case 'missing_price':
+          whereClauses.push(`(price IS NULL OR price <= 0)`);
+          break;
         default:
           break;
       }
@@ -2518,7 +2544,7 @@ function registerIngestionRoutes(app, {
       // Génération déléguée à buildFeedExport (logique partagée avec la route
       // publique /public/feed/:token/:platform.:ext) — comportement identique
       // à la route historique, erreurs de validation portées par ExportError.
-      const { filename, contentType, body } = await buildFeedExport({
+      const { filename, contentType, body, ruleExecution } = await buildFeedExport({
         prisma,
         feed: { id, accountId: req.accountId },
         platform,
@@ -2532,6 +2558,10 @@ function registerIngestionRoutes(app, {
 
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-FeedPlug-Active-Rules', String(ruleExecution?.activeRules || 0));
+      res.setHeader('X-FeedPlug-Rule-Transformations', String(ruleExecution?.transformations || 0));
+      res.setHeader('X-FeedPlug-Rule-Exclusions', String(ruleExecution?.excluded || 0));
+      res.setHeader('X-FeedPlug-Output-Products', String(ruleExecution?.outputProducts || 0));
       res.send(body);
     } catch (e) {
       if (e instanceof ExportError) {
@@ -3167,21 +3197,21 @@ function registerIngestionRoutes(app, {
           recommendation: 'Ajouter GTIN ou MPN pour fiabiliser la correspondance produit et les canaux.',
           impact: 'Matching et conformite reduits',
           priority: 'medium',
-          smartView: null
+          smartView: 'missing_identifier'
         },
         weak_title: {
           label: 'Titres trop faibles',
           recommendation: 'Allonger et structurer les titres avec marque, type, attribut cle et variante.',
           impact: 'Decouvrabilite plus faible',
           priority: 'medium',
-          smartView: null
+          smartView: 'weak_title'
         },
         thin_description: {
           label: 'Descriptions trop courtes',
           recommendation: 'Ajouter les attributs cle, usages, matiere, tailles et arguments de reassurance.',
           impact: 'Contexte produit insuffisant',
           priority: 'low',
-          smartView: null
+          smartView: 'thin_description'
         }
       };
 
@@ -3216,9 +3246,9 @@ function registerIngestionRoutes(app, {
         const normalizedItem = {
           id: score.originid || score.id || null,
           title: score.title || '',
-          descriptionText: score.descriptiontext || null,
+          descriptionText: score.descriptiontext || customFields.description || null,
           descriptionHtml: score.descriptionhtml || null,
-          description: score.descriptiontext || score.descriptionhtml || null,
+          description: score.descriptiontext || score.descriptionhtml || customFields.description || null,
           imageUrl: score.imageurl || customFields.image_link || null,
           brand: score.brand || customFields.brand || null,
           price: score.price != null ? Number(score.price) : null,
@@ -3252,13 +3282,13 @@ function registerIngestionRoutes(app, {
         const titleLength = String(normalizedItem.title || '').trim().length;
         const descriptionLength = String(normalizedItem.descriptionText || normalizedItem.descriptionHtml || '').replace(/<[^>]+>/g, ' ').trim().length;
         const categoryValue = customFields.google_product_category || customFields.product_type || customFields.category || customFields.googleProductCategory || null;
-        const hasIdentifier = Boolean(normalizedItem.gtin || normalizedItem.mpn);
+        const hasIdentifier = Boolean(normalizedItem.gtin || normalizedItem.mpn || normalizedItem.sku);
         if (!categoryValue) issueCounters.missing_category++;
         if (!normalizedItem.imageUrl) issueCounters.missing_image++;
         if (!normalizedItem.brand) issueCounters.missing_brand++;
         if (!hasIdentifier) issueCounters.missing_identifier++;
         if (titleLength > 0 && titleLength < 45) issueCounters.weak_title++;
-        if (descriptionLength > 0 && descriptionLength < 220) issueCounters.thin_description++;
+        if (descriptionLength < 220) issueCounters.thin_description++;
 
         const recommendations = Array.isArray(derivedScore?.qualityDetails?.recommendations)
           ? derivedScore.qualityDetails.recommendations
@@ -4554,13 +4584,9 @@ function registerIngestionRoutes(app, {
       if (!(await verifyFeedAccess(id, req.accountId))) {
         return res.status(403).json({ message: 'Accès refusé à ce flux' });
       }
-      const categoryExpr = `COALESCE(
-        NULLIF(BTRIM(customfields->>'product_type'), ''),
-        NULLIF(BTRIM(customfields->>'google_product_category'), ''),
-        NULLIF(BTRIM(customfields->>'category'), '')
-      )`;
+      const categoryExpr = categorySql();
       const googleEnabledExpr = `(customfields->'_channelOverrides'->>'google' IS NULL OR customfields->'_channelOverrides'->>'google' != 'false')`;
-      const optimizedExpr = `(
+      const optimizedExpr = `COALESCE((
         (customfields->>'optimized_title' IS NOT NULL AND BTRIM(customfields->>'optimized_title') <> '')
         OR (customfields->>'optimized_description' IS NOT NULL AND BTRIM(customfields->>'optimized_description') <> '')
         OR (customfields->'optimized'->'gmc'->>'title' IS NOT NULL AND BTRIM(customfields->'optimized'->'gmc'->>'title') <> '')
@@ -4575,13 +4601,8 @@ function registerIngestionRoutes(app, {
         OR (customfields->'optimized'->'chatgpt'->>'title' IS NOT NULL AND BTRIM(customfields->'optimized'->'chatgpt'->>'title') <> '')
         OR (customfields->'optimized'->'chatgpt'->>'description' IS NOT NULL AND BTRIM(customfields->'optimized'->'chatgpt'->>'description') <> '')
         OR (jsonb_typeof(customfields->'optimized'->'chatgpt'->'highlights') = 'array' AND jsonb_array_length(customfields->'optimized'->'chatgpt'->'highlights') > 0)
-      )`;
-      const missingCoreExpr = `(
-        (title IS NULL OR BTRIM(title) = '')
-        OR imageurl IS NULL
-        OR brand IS NULL OR BTRIM(brand) = ''
-        OR ${categoryExpr} IS NULL
-      )`;
+      ), false)`;
+      const missingCoreExpr = missingRequiredOutputSql();
 
       const rows = await prisma.$queryRawUnsafe(`
         SELECT
@@ -4641,40 +4662,18 @@ function registerIngestionRoutes(app, {
         return res.status(403).json({ message: 'Acces refuse a ce flux' });
       }
 
-      const categoryExpr = `COALESCE(
-        NULLIF(BTRIM(customfields->>'product_type'), ''),
-        NULLIF(BTRIM(customfields->>'google_product_category'), ''),
-        NULLIF(BTRIM(customfields->>'category'), '')
-      )`;
-      const identifierExpr = `COALESCE(NULLIF(BTRIM(gtin), ''), NULLIF(BTRIM(mpn), ''), NULLIF(BTRIM(sku), ''))`;
-      const readyExpr = `(
-        title IS NOT NULL AND BTRIM(title) <> ''
-        AND (descriptiontext IS NOT NULL AND BTRIM(descriptiontext) <> '' OR descriptionhtml IS NOT NULL AND BTRIM(descriptionhtml) <> '')
-        AND imageurl IS NOT NULL
-        AND price IS NOT NULL
-        AND url IS NOT NULL AND BTRIM(url) <> ''
-        AND (brand IS NOT NULL AND BTRIM(brand) <> '')
-        AND ${categoryExpr} IS NOT NULL
-        AND ${identifierExpr} IS NOT NULL
-      )`;
-      const blockingExpr = `(
-        title IS NULL OR BTRIM(title) = ''
-        OR imageurl IS NULL
-        OR price IS NULL
-        OR url IS NULL OR BTRIM(url) = ''
-        OR brand IS NULL OR BTRIM(brand) = ''
-        OR ${categoryExpr} IS NULL
-      )`;
+      const categoryExpr = categorySql();
+      const effectiveDescriptionExpr = descriptionSql();
+      const identifierExpr = identifierSql();
+      const blockingExpr = missingRequiredOutputSql();
+      const readyExpr = `(NOT ${blockingExpr})`;
 
       const [summaryRows, sampleItems] = await Promise.all([
         prisma.$queryRawUnsafe(`
           SELECT
             COUNT(*)::int AS total,
             COUNT(*) FILTER (WHERE title IS NULL OR BTRIM(title) = '')::int AS missing_title,
-            COUNT(*) FILTER (
-              WHERE (descriptiontext IS NULL OR BTRIM(descriptiontext) = '')
-                AND (descriptionhtml IS NULL OR BTRIM(descriptionhtml) = '')
-            )::int AS missing_description,
+            COUNT(*) FILTER (WHERE ${effectiveDescriptionExpr} IS NULL)::int AS missing_description,
             COUNT(*) FILTER (WHERE imageurl IS NULL)::int AS missing_image,
             COUNT(*) FILTER (WHERE brand IS NULL OR BTRIM(brand) = '')::int AS missing_brand,
             COUNT(*) FILTER (WHERE ${categoryExpr} IS NULL)::int AS missing_category,
@@ -4707,7 +4706,7 @@ function registerIngestionRoutes(app, {
         }
         const normalizedItem = {
           ...item,
-          descriptionText: item.descriptiontext || item.descriptionText,
+          descriptionText: item.descriptiontext || item.descriptionText || customFields.description,
           descriptionHtml: item.descriptionhtml || item.descriptionHtml,
           imageUrl: item.imageurl || item.imageUrl,
           price: item.price !== null && item.price !== undefined ? Number(item.price) : null,

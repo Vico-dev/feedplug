@@ -84,7 +84,7 @@ function registerPublicFeedsRoutes(app, { getPrisma, getPrismaReady, exportDeps,
       const feed = await resolveFeedByPublicToken(prisma, token);
       if (!feed) return notFound();
 
-      const { filename, contentType, body } = await buildFeedExport({
+      const { filename, contentType, body, ruleExecution } = await buildFeedExport({
         prisma,
         feed: { id: feed.id, accountId: feed.accountId },
         platform,
@@ -99,6 +99,10 @@ function registerPublicFeedsRoutes(app, { getPrisma, getPrismaReady, exportDeps,
 
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+      res.setHeader('X-FeedPlug-Active-Rules', String(ruleExecution?.activeRules || 0));
+      res.setHeader('X-FeedPlug-Rule-Transformations', String(ruleExecution?.transformations || 0));
+      res.setHeader('X-FeedPlug-Rule-Exclusions', String(ruleExecution?.excluded || 0));
+      res.setHeader('X-FeedPlug-Output-Products', String(ruleExecution?.outputProducts || 0));
       // Les régies pullent 1×/h-1×/j : 30 min de cache absorbent les pulls
       // agressifs tout en gardant le flux frais.
       res.setHeader('Cache-Control', 'public, max-age=1800');

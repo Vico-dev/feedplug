@@ -26,6 +26,7 @@ const SUPPORTED_PLATFORMS = [
 
 // Plateformes dont l'export peut être servi en JSON (en plus du CSV).
 const JSON_PLATFORMS = ['chatgpt'];
+const { prepareItemsForOutput } = require('../../rules/output-pipeline');
 
 /** Erreur métier d'export, portant le status HTTP à renvoyer (4xx). */
 class ExportError extends Error {
@@ -122,44 +123,26 @@ async function buildFeedExport({
   `, id, boundedLimit);
   items = await filterItemsForDestinationActivation(items, destinationContext);
 
-  // Appliquer les règles Optimiser à la volée (sans modifier la DB) pour cet export
+  // Préparer exactement le même catalogue que le push direct. Une erreur de
+  // règles bloque l'export : servir le brut ferait croire à tort au marchand
+  // que ses transformations ont été prises en compte.
   const channelKey = platform === 'gmc' ? 'gmc' : (platform === 'amazon' ? (channel || 'amazon') : (platform === 'chatgpt' ? 'chatgpt' : platform));
+  let ruleExecution;
   try {
-    const { applyRules, getActiveRules } = require('../../rules/engine');
-    const rules = await prisma.$queryRawUnsafe(`
-      SELECT id, conditionjson, actionjson, feedids, channelids, priority, isactive, startdate, enddate
-      FROM "Rule" WHERE accountid = $1::text AND isactive = true ORDER BY priority ASC
-    `, accountId);
-    const activeRules = getActiveRules(rules);
-    const ruleIds = activeRules.map(r => r.id).filter(Boolean);
-    let ruleAbAssignments = null;
-    if (ruleIds.length > 0) {
-      const runningRuleTests = await prisma.aBTest.findMany({
-        where: { accountId, status: 'RUNNING', ruleId: { in: ruleIds } }
-      });
-      if (runningRuleTests.length > 0) {
-        const itemIds = items.map(i => i.id);
-        ruleAbAssignments = new Map();
-        for (const test of runningRuleTests) {
-          const assignments = await prisma.aBTestAssignment.findMany({
-            where: { testId: test.id, itemId: { in: itemIds } }
-          });
-          const byItem = new Map(assignments.map(a => [a.itemId, a.arm]));
-          ruleAbAssignments.set(test.ruleId, byItem);
-        }
-      }
-    }
-    const itemsCopy = items.map(it => {
-      const cf = typeof it.customfields === 'string' ? JSON.parse(it.customfields || '{}') : (it.customfields || {});
-      return { ...it, customfields: cf, feedid: it.feedid || it.feedId };
-    });
-    applyRules(itemsCopy, activeRules, id, channelKey, {
-      ruleAbAssignments,
+    const prepared = await prepareItemsForOutput({
+      prisma,
+      accountId,
+      feedId: id,
+      channelId: channelKey,
       destinationId: destinationContext?.id || null,
+      items,
     });
-    items = itemsCopy.filter(it => !it._excluded);
+    items = prepared.items;
+    ruleExecution = prepared.summary;
+    console.log(`[export-rules] account=${accountId} feed=${id} channel=${channelKey} rules=${ruleExecution.activeRules} transformations=${ruleExecution.transformations} excluded=${ruleExecution.excluded} output=${ruleExecution.outputProducts}`);
   } catch (rulesErr) {
-    console.warn('⚠️ Règles non appliquées à l\'export:', rulesErr.message);
+    console.error('Export interrompu avant diffusion :', rulesErr.cause?.message || rulesErr.message);
+    throw new ExportError(503, rulesErr.message);
   }
 
   // Tests A/B (titres, descriptions, images) : si un test RUNNING existe, overlay control = original, variant = variantValue
@@ -414,6 +397,7 @@ async function buildFeedExport({
         filename: `feed-chatgpt-${id}.json`,
         contentType: 'application/json; charset=utf-8',
         body: JSON.stringify(jsonPayload, null, 2),
+        ruleExecution,
       };
     }
     headers = chatgptHeaders;
@@ -516,6 +500,7 @@ async function buildFeedExport({
     filename,
     contentType: 'text/csv; charset=utf-8',
     body: csv,
+    ruleExecution,
   };
 }
 

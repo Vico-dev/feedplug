@@ -61,6 +61,7 @@
   "GET /api/v1/enrichment/ai-usage",
   "GET /api/v1/enrichment/score/:itemId",
   "GET /api/v1/enrichment/segments",
+  "GET /api/v1/enrichment/suggestions",
   "GET /api/v1/health",
   "GET /api/v1/ingestion/catalogue/score",
   "GET /api/v1/ingestion/feeds",

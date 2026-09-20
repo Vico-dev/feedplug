@@ -1,5 +1,7 @@
 'use strict';
 
+const { prepareItemsForOutput } = require('../../rules/output-pipeline');
+
 /**
  * domains/gmc/push.js — Domaine Google Merchant Center (GMC) push.
  *
@@ -350,32 +352,25 @@ function createGmcPush(deps) {
     const itemsBeforeDestFilter = items.length;
     items = await filterItemsForDestinationActivation(items, destinationContext);
 
-    // Le push direct doit produire exactement le même catalogue que l'export
-    // CSV : règles globales, règles GMC et règles de destination sont évaluées
-    // dans l'ordre avant la traduction et l'envoi Merchant API.
+    // Le push direct consomme le même pipeline bloquant que l'export CSV.
+    // Si une règle ne peut pas être préparée, aucun appel Merchant API ne part.
+    let ruleExecution;
     try {
-      const { applyRules, getActiveRules } = require('../../rules/engine');
-      const rules = await prisma.$queryRawUnsafe(`
-        SELECT id, conditionjson, actionjson, feedids, channelids, priority, isactive, startdate, enddate
-        FROM "Rule"
-        WHERE accountid = $1::text AND isactive = true
-        ORDER BY priority ASC, createdat DESC
-      `, accountId);
-      const activeRules = getActiveRules(rules);
-      const itemsCopy = items.map(item => ({
-        ...item,
-        customfields: typeof item.customfields === 'string'
-          ? JSON.parse(item.customfields || '{}')
-          : (item.customfields || {}),
-      }));
-      applyRules(itemsCopy, activeRules, feedId, 'gmc', {
+      const prepared = await prepareItemsForOutput({
+        prisma,
+        accountId,
+        feedId,
+        channelId: 'gmc',
         destinationId: destinationContext?.id || null,
+        items,
       });
-      items = itemsCopy.filter(item => !item._excluded);
+      items = prepared.items;
+      ruleExecution = prepared.summary;
     } catch (rulesError) {
-      console.warn('⚠️ Règles non appliquées au push GMC:', rulesError?.message);
+      console.error('Push GMC interrompu avant diffusion :', rulesError.cause?.message || rulesError.message);
+      throw createPushError(rulesError.message, 503, { code: rulesError.code || 'RULE_OUTPUT_PIPELINE_FAILED' });
     }
-    console.log(`[gmc-push] account=${accountId} feed=${feedId} merchantId=${conn.merchantid} itemsAfterSqlFilter=${itemsBeforeDestFilter} itemsAfterDestActivation=${items.length} destinationContext=${destinationContext ? destinationContext.slug || destinationContext.id : 'default'}`);
+    console.log(`[gmc-push] account=${accountId} feed=${feedId} merchantId=${conn.merchantid} itemsAfterSqlFilter=${itemsBeforeDestFilter} itemsAfterRules=${items.length} activeRules=${ruleExecution.activeRules} transformations=${ruleExecution.transformations} excluded=${ruleExecution.excluded} destinationContext=${destinationContext ? destinationContext.slug || destinationContext.id : 'default'}`);
 
     // Traduction par marché — best-effort.
     // `translationApplied` conditionne la résolution du contenu optimisé plus
@@ -405,6 +400,7 @@ function createGmcPush(deps) {
         failed: 0,
         destinationId: destinationContext?.id || null,
         destinationSlug: destinationContext?.slug || null,
+        ruleExecution,
       };
     }
 
@@ -493,7 +489,7 @@ function createGmcPush(deps) {
     return {
       message: isMcaError
         ? `Compte MCA détecté : le compte Merchant Center sélectionné est un agrégateur. Reconnectez en choisissant un sous-compte enfant.`
-        : `Push ${destinationLabel || 'Google Merchant Center'} terminé : ${succeeded} produits envoyés, ${failed} erreurs`,
+        : `Push ${destinationLabel || 'Google Merchant Center'} terminé : ${succeeded} produits envoyés, ${failed} erreurs. ${ruleExecution.activeRules} règle(s) active(s), ${ruleExecution.transformations} transformation(s), ${ruleExecution.excluded} exclusion(s).`,
       total: items.length,
       succeeded,
       failed,
@@ -504,6 +500,7 @@ function createGmcPush(deps) {
       destinationSlug: destinationContext?.slug || null,
       targetCountry,
       contentLanguage,
+      ruleExecution,
     };
   }
 

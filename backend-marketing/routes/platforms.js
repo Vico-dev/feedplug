@@ -1540,6 +1540,7 @@ app.post('/api/v1/platforms/amazon/push/:feedId', requireAuth, async (req, res) 
     res.status(error.statusCode || 500).json({
       message: error.message,
       reconnect: error.reconnect === true || undefined,
+      code: error.code || undefined,
     });
   }
 });
@@ -1570,6 +1571,7 @@ app.post('/api/v1/platforms/gmc/push/:feedId', authenticateJwtOrShopifySession, 
     res.status(error.statusCode || 500).json({
       message: error.message,
       reconnect: error.reconnect === true || undefined,
+      code: error.code || undefined,
     });
   }
 });
@@ -1598,6 +1600,7 @@ app.post('/api/v1/platforms/gmc/push', authenticateJwtOrShopifySession, async (r
     res.status(error.statusCode || 500).json({
       message: error.message,
       reconnect: error.reconnect === true || undefined,
+      code: error.code || undefined,
     });
   }
 });

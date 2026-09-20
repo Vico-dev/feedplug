@@ -832,7 +832,14 @@ export default function ProductDetailPage() {
   const missingRequiredCount = requiredChecklistEntries.filter((entry) => !entry.ok).length;
   const missingRecommendedCount = recommendedChecklistEntries.filter((entry) => !entry.ok).length;
   const recommendationMessages = (productScore?.qualityDetails?.recommendations ?? productScore?.qualityDetails?.issues ?? []).slice(0, 6);
-  const currentDescription = stripHtml(String(editedItem.descriptionText ?? item.descriptionText ?? item.descriptionHtml ?? ''));
+  const sourceCustomFields = parseProductCustomFields(item.customfields);
+  const currentDescription = stripHtml(String(
+    editedItem.descriptionText
+    || item.descriptionText
+    || item.descriptionHtml
+    || sourceCustomFields.description
+    || ''
+  ));
   const optimizedContentInfo = item ? getPreferredOptimizedPlatformContent(item.customfields, 'gmc') : null;
   const effectiveDescription = stripHtml(optimizedContentInfo?.description ?? currentDescription);
   const descriptionPreview = effectiveDescription.length > 240 ? `${effectiveDescription.slice(0, 240)}…` : effectiveDescription;

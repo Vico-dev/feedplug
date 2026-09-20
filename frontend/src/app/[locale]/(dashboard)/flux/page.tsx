@@ -50,6 +50,13 @@ interface PushResult {
   reconnect?: boolean;
   mcaError?: boolean;
   errors?: Array<{ productId?: string; errors?: string[]; batch?: string; error?: string }>;
+  ruleExecution?: {
+    activeRules: number;
+    transformations: number;
+    excluded: number;
+    inputProducts: number;
+    outputProducts: number;
+  };
 }
 
 interface GmcStatus {
@@ -1007,6 +1014,11 @@ export default function FluxPage() {
               </p>
               {firstError && (
                 <p style={{ fontSize: '12px', color: textColor, margin: '6px 0 0', fontStyle: 'italic' }}>{firstError}</p>
+              )}
+              {pushResult.ruleExecution && (
+                <p style={{ fontSize: '12px', color: subColor, margin: '6px 0 0' }}>
+                  Règles vérifiées : {pushResult.ruleExecution.activeRules} actives · {pushResult.ruleExecution.transformations} transformations · {pushResult.ruleExecution.excluded} exclusions · {pushResult.ruleExecution.outputProducts} produits préparés
+                </p>
               )}
               {isMca && (
                 <button

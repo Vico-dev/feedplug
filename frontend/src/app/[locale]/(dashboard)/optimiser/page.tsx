@@ -960,6 +960,7 @@ export default function OptimiserPage() {
       {tab === 'ia' && (
         <IASuggestionsTab
           feeds={feeds}
+          destinations={destinations}
           onRuleCreated={() => { fetchRules(); setTab('rules'); }}
         />
       )}
@@ -1245,38 +1246,39 @@ interface IASuggestion {
   impact: 'high' | 'medium' | 'low';
   affectedProducts: number;
   actionLabel: string;
+  mode: 'rule' | 'browse';
+  smartView: 'missing_category' | 'weak_title' | 'thin_description' | 'missing_image' | 'missing_price';
   example?: { before: string; after: string };
 }
 
 interface IASuggestionsTabProps {
   feeds: { id: string; name: string }[];
+  destinations: RuleDestinationOption[];
   onRuleCreated: () => void;
 }
 
-function IASuggestionsTab({ feeds, onRuleCreated }: IASuggestionsTabProps) {
+function IASuggestionsTab({ feeds, destinations, onRuleCreated }: IASuggestionsTabProps) {
+  const locale = useLocale();
   const [loading, setLoading] = useState(true);
   const [suggestions, setSuggestions] = useState<IASuggestion[]>([]);
-  const [applying, setApplying] = useState<string | null>(null);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
   const [selectedFeed, setSelectedFeed] = useState<string>('');
   const [showCreateRule, setShowCreateRule] = useState(false);
   const [editingSuggestion, setEditingSuggestion] = useState<IASuggestion | null>(null);
 
   const fetchSuggestions = useCallback(async () => {
     setLoading(true);
+    setSuggestionsError(null);
     try {
       const params = new URLSearchParams();
       if (selectedFeed) params.set('feedId', selectedFeed);
-      const res = await apiClient.get<{ suggestions: IASuggestion[] }>(`/enrichment/suggestions?${params}`);
-      if (res.data?.suggestions) {
-        setSuggestions(res.data.suggestions);
-      } else {
-        setSuggestions(getDefaultSuggestions());
-      }
+      const query = params.toString();
+      const res = await apiClient.get<{ suggestions: IASuggestion[] }>(`/enrichment/suggestions${query ? `?${query}` : ''}`);
+      setSuggestions(Array.isArray(res.data?.suggestions) ? res.data.suggestions : []);
     } catch (e) {
-      // C6 — fallback sur des suggestions génériques (pas de fausses données
-      // catalogue : affectedProducts=0), mais on loggue l'échec (plus silencieux).
       console.error('fetchSuggestions failed:', e);
-      setSuggestions(getDefaultSuggestions());
+      setSuggestions([]);
+      setSuggestionsError("L'analyse du catalogue est indisponible. Aucune suggestion n'a ete appliquee.");
     } finally {
       setLoading(false);
     }
@@ -1286,74 +1288,49 @@ function IASuggestionsTab({ feeds, onRuleCreated }: IASuggestionsTabProps) {
     fetchSuggestions();
   }, [fetchSuggestions]);
 
-  const getDefaultSuggestions = (): IASuggestion[] => [
-    { id: '1', type: 'category', title: 'Catégories Google manquantes', description: 'Complétez automatiquement les catégories Google Shopping pour vos produits.', impact: 'high', affectedProducts: 0, actionLabel: 'Compléter les catégories' },
-    { id: '2', type: 'title', title: 'Titres optimisables', description: 'Ajoutez la marque et des mots-clés stratégiques à vos titres.', impact: 'medium', affectedProducts: 0, actionLabel: 'Optimiser les titres' },
-    { id: '3', type: 'description', title: 'Descriptions courtes', description: 'Générez des descriptions concises et percutantes pour les marketplaces.', impact: 'medium', affectedProducts: 0, actionLabel: 'Générer des descriptions' },
-    { id: '4', type: 'image', title: 'Images manquantes', description: 'Certains produits n\'ont pas d\'image. Ajoutez-en pour améliorer les conversions.', impact: 'high', affectedProducts: 0, actionLabel: 'Voir les produits' },
-    { id: '5', type: 'price', title: 'Prix à vérifier', description: 'Des produits ont des prix suspects ou manquants.', impact: 'low', affectedProducts: 0, actionLabel: 'Vérifier les prix' },
-  ];
-
-  const handleApply = async (suggestion: IASuggestion) => {
-    setApplying(suggestion.id);
-    try {
-      // Each suggestion type maps to (a) the field to fill, (b) a default
-      // condition that scopes the rule to the products actually missing
-      // that field. The backend requires a non-empty `conditions` array,
-      // and these defaults make the rules semantically meaningful — we
-      // only optimize what's actually broken.
-      const TYPE_TO_FIELD: Record<IASuggestion['type'], string> = {
-        category: 'google_product_category',
-        title: 'title',
-        description: 'description',
-        image: 'image_link',
-        price: 'price',
-      };
-      const targetField = TYPE_TO_FIELD[suggestion.type] || suggestion.type;
-      const feedIds = selectedFeed ? [selectedFeed] : [];
-
-      let ruleData: Partial<Rule> = { name: suggestion.title, isActive: true, runOnIngestion: true, feedIds };
-      switch (suggestion.type) {
-        case 'category':
-          ruleData = {
-            ...ruleData,
-            conditionJson: { operator: 'AND', conditions: [{ field: 'google_product_category', operator: 'is_empty' }] },
-            actionJson: { type: 'ai_fill', params: { field: 'google_product_category' } },
-            channelIds: ['gmc'],
-          };
-          break;
-        case 'title':
-          ruleData = {
-            ...ruleData,
-            conditionJson: { operator: 'AND', conditions: [{ field: 'brand', operator: 'is_not_empty' }] },
-            actionJson: { type: 'template', params: { field: 'title', template: '{brand} - {title}' } },
-          };
-          break;
-        case 'description':
-        case 'image':
-        case 'price':
-        default:
-          ruleData = {
-            ...ruleData,
-            // Only apply to products where the target field is empty —
-            // this satisfies the backend's "non-empty conditions" rule
-            // AND scopes the optimization to the products that need it.
-            conditionJson: { operator: 'AND', conditions: [{ field: targetField, operator: 'is_empty' }] },
-            actionJson: { type: 'ai_fill', params: { field: targetField } },
-          };
-      }
-
-      await apiClient.post('/rules', ruleData);
-      onRuleCreated();
-    } catch (e) {
-      const message = e instanceof Error && e.message ? e.message : 'Erreur lors de la création de la règle';
-      // Surface the actual backend reason (e.g. validation details) so
-      // future failures don't hide behind a generic message.
-      console.error('POST /rules failed:', e);
-      alert(message);
-    } finally {
-      setApplying(null);
+  const handleApply = (suggestion: IASuggestion) => {
+    if (suggestion.mode === 'browse') {
+      const params = new URLSearchParams({ smartView: suggestion.smartView });
+      if (selectedFeed) params.set('feed', selectedFeed);
+      window.location.assign(`/${locale}/catalogue?${params.toString()}`);
+      return;
     }
+    setEditingSuggestion(suggestion);
+    setShowCreateRule(true);
+  };
+
+  const suggestedRule = useMemo<Rule | null>(() => {
+    if (!editingSuggestion || editingSuggestion.mode !== 'rule') return null;
+    const common = {
+      name: editingSuggestion.title,
+      feedIds: selectedFeed ? [selectedFeed] : [],
+      destinationIds: [],
+      runOnIngestion: true,
+    };
+    if (editingSuggestion.type === 'category') return {
+      ...common,
+      conditionJson: { operator: 'AND', conditions: [{ field: 'google_product_category', operator: 'is_empty' }] },
+      actionJson: { type: 'ai_fill', params: { field: 'google_product_category' } },
+      channelIds: ['gmc'],
+    };
+    if (editingSuggestion.type === 'title') return {
+      ...common,
+      conditionJson: { operator: 'AND', conditions: [{ field: 'title', operator: 'length_lt', value: 45 }, { field: 'brand', operator: 'is_not_empty' }] },
+      actionJson: { type: 'template', params: { field: 'title', template: '{brand} {title}' } },
+      channelIds: [],
+    };
+    return {
+      ...common,
+      conditionJson: { operator: 'OR', conditions: [{ field: 'descriptionText', operator: 'is_empty' }, { field: 'descriptionText', operator: 'length_lt', value: 220 }] },
+      actionJson: { type: 'ai_fill', params: { field: 'descriptionText' } },
+      channelIds: [],
+    };
+  }, [editingSuggestion, selectedFeed]);
+
+  const saveSuggestedRule = async (data: Partial<Rule>): Promise<{ id: string } | void> => {
+    const response = await apiClient.post<Rule>('/rules', { ...data, isActive: true });
+    onRuleCreated();
+    return response.data?.id ? { id: response.data.id } : undefined;
   };
 
   const getSuggestionIcon = (type: IASuggestion['type']) => {
@@ -1426,7 +1403,12 @@ function IASuggestionsTab({ feeds, onRuleCreated }: IASuggestionsTabProps) {
         </PageCard>
       )}
 
-      {suggestions.length === 0 ? (
+      {suggestionsError ? (
+        <PageError
+          message={suggestionsError}
+          onRetry={fetchSuggestions}
+        />
+      ) : suggestions.length === 0 ? (
         <PageCard className="text-center py-12">
           <Bot size={48} style={{ color: 'var(--accent)', margin: '0 auto 16px' }} />
           <h3 style={{ margin: '0 0 8px', fontSize: 18, fontWeight: 600 }}>Aucune suggestion</h3>
@@ -1466,14 +1448,23 @@ function IASuggestionsTab({ feeds, onRuleCreated }: IASuggestionsTabProps) {
                     </div>
                   </div>
                 )}
-                <Button onClick={() => handleApply(suggestion)} disabled={applying === suggestion.id} style={{ width: '100%' }}>
-                  {applying === suggestion.id ? <Loader2 size={14} className="animate-spin" /> : <><Wand2 size={14} /> {suggestion.actionLabel}</>}
+                <Button onClick={() => handleApply(suggestion)} style={{ width: '100%' }}>
+                  {suggestion.mode === 'browse' ? <Eye size={14} /> : <Wand2 size={14} />} {suggestion.actionLabel}
                 </Button>
               </PageCard>
             );
           })}
         </div>
       )}
+      <RuleModal
+        open={showCreateRule}
+        onClose={() => { setShowCreateRule(false); setEditingSuggestion(null); }}
+        onSave={saveSuggestedRule}
+        rule={suggestedRule}
+        feeds={feeds}
+        channels={CHANNELS}
+        destinations={destinations}
+      />
     </div>
   );
 }

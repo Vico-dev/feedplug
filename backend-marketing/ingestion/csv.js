@@ -203,6 +203,37 @@ function computeHash(obj) {
 	return crypto.createHash('sha256').update(s).digest('hex');
 }
 
+function stripDescriptionHtml(value) {
+	return String(value || '')
+		.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+		.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+		.replace(/<[^>]+>/g, ' ')
+		.replace(/&nbsp;/gi, ' ')
+		.replace(/&amp;/gi, '&')
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>')
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;/gi, "'")
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+function normalizeMappedDescription(item) {
+	const mappedDescription = item.description ?? item.descriptionHtml ?? item.descriptionText;
+	if (mappedDescription == null || String(mappedDescription).trim() === '') return item;
+	const raw = String(mappedDescription).trim();
+	if (!item.descriptionText || !String(item.descriptionText).trim()) {
+		item.descriptionText = stripDescriptionHtml(raw);
+	}
+	if ((!item.descriptionHtml || !String(item.descriptionHtml).trim()) && /<[^>]+>/.test(raw)) {
+		item.descriptionHtml = raw;
+	}
+	return item;
+}
+
+module.exports.normalizeMappedDescription = normalizeMappedDescription;
+module.exports.stripDescriptionHtml = stripDescriptionHtml;
+
 /** Découpe une grande chaîne en tranches pour alimenter le parser en streaming. */
 function* stringChunks(s, size) {
 	for (let i = 0; i < s.length; i += size) yield s.slice(i, i + size);
@@ -355,6 +386,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				if (!item.imageUrl) item.imageUrl = getRowValueCaseInsensitive(rowNorm, ['image_link', 'image', 'image_url', 'imageurl', 'photo']);
 				if (!item.brand) item.brand = getRowValueCaseInsensitive(rowNorm, ['brand', 'marque', 'vendor']);
 				if (!item.description) item.description = getRowValueCaseInsensitive(rowNorm, ['description', 'desc', 'product_description']);
+				normalizeMappedDescription(item);
 
 				if (!item.sku && item.id) item.sku = item.id;
 				let originId = item.sku || item.url || item.title ||

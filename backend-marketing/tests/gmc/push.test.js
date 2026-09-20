@@ -221,6 +221,7 @@ function makeDeps(overrides = {}) {
     queries: [],
     async $queryRawUnsafe(sql, ...args) {
       this.queries.push({ sql, args });
+      if (/FROM "Rule"/.test(sql)) return [];
       return overrides.items || [
         { id: 'i1', originid: 'O1', title: 'P1', price: 10, currency: 'EUR', inventory: 1, customfields: {} },
       ];
@@ -229,6 +230,8 @@ function makeDeps(overrides = {}) {
       this.queries.push({ sql, args, write: true });
       return 1;
     },
+    aBTest: { async findMany() { return []; } },
+    aBTestAssignment: { async findMany() { return []; } },
   };
   // Stub fetch routé par URL : dataSources.list → une source API primaire ;
   // productInputs:insert → 200.
@@ -319,6 +322,30 @@ test('executeGmcPush applique les règles GMC persistées avant l’envoi Mercha
   const insert = fetchCalls.find(call => /productInputs:insert/.test(call.url));
   assert.ok(insert);
   assert.equal(JSON.parse(insert.opts.body).productAttributes.title, 'Titre optimisé GMC');
+  assert.deepEqual(result.ruleExecution, {
+    activeRules: 1,
+    activeRuleIds: ['rule-1'],
+    transformations: 1,
+    excluded: 0,
+    aiQueued: 0,
+    inputProducts: 1,
+    outputProducts: 1,
+  });
+});
+
+test('executeGmcPush bloque tout envoi si la préparation des règles échoue', async () => {
+  const { deps, fetchCalls, prisma } = makeDeps();
+  prisma.$queryRawUnsafe = async function (sql) {
+    if (/FROM "Rule"/.test(sql)) throw new Error('database unavailable');
+    return [{ id: 'i1', originid: 'O1', title: 'Titre source', price: 10, currency: 'EUR', inventory: 1, customfields: {} }];
+  };
+
+  const { executeGmcPush } = createGmcPush(deps);
+  await assert.rejects(
+    executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' }),
+    (error) => error.statusCode === 503 && error.code === 'RULE_OUTPUT_PIPELINE_FAILED',
+  );
+  assert.equal(fetchCalls.filter((call) => /productInputs:insert/.test(call.url)).length, 0);
 });
 
 test('executeGmcPush counts per-product failures', async () => {

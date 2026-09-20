@@ -72,6 +72,8 @@ interface FeedItem {
   url: string | null;
   imageUrl: string | null;
   descriptionText: string | null;
+  descriptionHtml?: string | null;
+  gtin?: string | null;
   createdAt: string;
   updatedAt: string;
   customfields?: Record<string, unknown> | string | null;
@@ -126,7 +128,7 @@ type FilterOptimized = "all" | "optimized" | "not_optimized";
 type FilterChannel = "all" | "google_on" | "google_off";
 type FilterStock = "all" | "in_stock" | "out_of_stock";
 type BulkPlatform = "gmc" | "meta" | "amazon" | "chatgpt";
-type SmartViewKey = "all" | "to_fix" | "to_optimize" | "ready_google" | "google_off" | "missing_category" | "missing_brand" | "missing_image";
+type SmartViewKey = "all" | "to_fix" | "to_optimize" | "ready_google" | "google_off" | "missing_category" | "missing_brand" | "missing_image" | "missing_identifier" | "weak_title" | "thin_description" | "missing_price";
 type BulkEditField = "brand" | "google_product_category" | "product_type" | "availability" | "optimized_title" | "optimized_description" | "optimized_highlights";
 type BulkApplyMode = "replace_all" | "only_empty";
 type ColumnKey = "product" | "status" | "brand" | "category" | "price" | "stock" | "channels" | "updated" | "actions";
@@ -314,7 +316,19 @@ function buildCatalogueDestinationOptions(markets: Market[], locale: string): Ca
 }
 
 function hasCoreMerchantData(item: FeedItem): boolean {
-  return Boolean(item.title?.trim() && item.imageUrl && item.brand?.trim() && getItemCategory(item));
+  const customfields = parseCustomFields(item.customfields);
+  const effectiveDescription = item.descriptionText || item.descriptionHtml || customfields.description;
+  const identifier = item.gtin || item.mpn || item.sku;
+  return Boolean(
+    item.title?.trim()
+    && typeof effectiveDescription === "string" && effectiveDescription.trim()
+    && item.imageUrl
+    && item.price !== null && item.price !== undefined
+    && item.url?.trim()
+    && item.brand?.trim()
+    && getItemCategory(item)
+    && identifier?.trim()
+  );
 }
 
 function createBulkGridDraft(item: FeedItem, platform: BulkPlatform): BulkGridDraft {
@@ -705,7 +719,7 @@ export function CatalogueWorkbench() {
     setDebouncedSearchQuery(value);
 
     const smartView = searchParams.get("smartView");
-    if (smartView && ["all", "to_fix", "to_optimize", "ready_google", "google_off", "missing_category", "missing_brand", "missing_image"].includes(smartView)) {
+    if (smartView && ["all", "to_fix", "to_optimize", "ready_google", "google_off", "missing_category", "missing_brand", "missing_image", "missing_identifier", "weak_title", "thin_description", "missing_price"].includes(smartView)) {
       setActiveSmartView(smartView as SmartViewKey);
     }
     const feedId = searchParams.get("feed");
@@ -2142,10 +2156,14 @@ export function CatalogueWorkbench() {
           to_fix: "A corriger",
           to_optimize: "A optimiser",
           ready_google: "Prets a diffuser",
-          google_off: "Hors diffusion",
+          google_off: "Exclus de Google",
           missing_category: "Sans categorie",
           missing_brand: "Sans marque",
           missing_image: "Sans image",
+          missing_identifier: "Sans identifiant",
+          weak_title: "Titres trop courts",
+          thin_description: "Descriptions a enrichir",
+          missing_price: "Prix invalides",
         } as const)[activeSmartView];
 
   const hasSearchContext = debouncedSearchQuery.trim().length > 0;
@@ -2168,7 +2186,7 @@ export function CatalogueWorkbench() {
     hasSearchContext ? `Recherche: ${debouncedSearchQuery}` : null,
     filterImage !== "all" ? `Image: ${filterImage === "with" ? "Avec image" : "Sans image"}` : null,
     filterOptimized !== "all" ? `Optimisation: ${filterOptimized === "optimized" ? "Deja optimises" : "A optimiser"}` : null,
-    filterChannel !== "all" ? `Diffusion: ${filterChannel === "google_on" ? "En diffusion" : "Hors diffusion"}` : null,
+    filterChannel !== "all" ? `Google: ${filterChannel === "google_on" ? "Selectionnes" : "Exclus"}` : null,
     filterStock !== "all" ? `Stock: ${filterStock === "in_stock" ? "En stock" : "Stock nul"}` : null,
     filterBrand !== "all" ? `Marque: ${filterBrand === "__missing__" ? "Manquante" : filterBrand}` : null,
     filterCategory !== "all" ? `Categorie: ${filterCategory === "__missing__" ? "Manquante" : filterCategory}` : null,
@@ -2822,7 +2840,7 @@ export function CatalogueWorkbench() {
               { key: "to_fix" as SmartViewKey, label: "A corriger", count: smartViewStats.to_fix, tone: "text-red-700" },
               { key: "to_optimize" as SmartViewKey, label: "A optimiser", count: smartViewStats.to_optimize, tone: "text-orange-700" },
               { key: "ready_google" as SmartViewKey, label: "Prets a diffuser", count: smartViewStats.ready_google, tone: "text-emerald-700" },
-              { key: "google_off" as SmartViewKey, label: "Hors diffusion", count: smartViewStats.google_off, tone: "text-blue-700" },
+              { key: "google_off" as SmartViewKey, label: "Exclus de Google", count: smartViewStats.google_off, tone: "text-blue-700" },
               { key: "missing_category" as SmartViewKey, label: "Sans categorie", count: smartViewStats.missing_category, tone: "text-foreground" },
               { key: "missing_brand" as SmartViewKey, label: "Sans marque", count: smartViewStats.missing_brand, tone: "text-foreground" },
               { key: "missing_image" as SmartViewKey, label: "Sans image", count: smartViewStats.missing_image, tone: "text-foreground" },
@@ -2935,8 +2953,8 @@ export function CatalogueWorkbench() {
                         <label className="mb-1 block text-sm font-medium text-foreground">Diffusion</label>
                         <Select value={filterChannel} onChange={(event) => setFilterChannel(event.target.value as FilterChannel)}>
                           <option value="all">Tous</option>
-                          <option value="google_on">En diffusion</option>
-                          <option value="google_off">Hors diffusion</option>
+                          <option value="google_on">Selectionnes pour Google</option>
+                          <option value="google_off">Exclus de Google</option>
                         </Select>
                       </div>
                       <div>
@@ -3220,7 +3238,7 @@ export function CatalogueWorkbench() {
                             {optimized ? "Optimise IA" : "A optimiser"}
                           </span>
                           <span className={cn("rounded-full px-2.5 py-1 text-xs font-medium", googleEnabled ? "bg-blue-100 text-blue-800" : "bg-zinc-200 text-zinc-700")}>
-                            {googleEnabled ? "En diffusion" : "Hors diffusion"}
+                            {googleEnabled ? "Selectionne pour Google" : "Exclu de Google"}
                           </span>
                         </div>
                         <div className="mt-2 space-y-1 text-sm text-muted-foreground">
@@ -3413,8 +3431,8 @@ export function CatalogueWorkbench() {
                       : !optimized
                         ? "A optimiser"
                         : !googleEnabled
-                          ? "Hors diffusion"
-                          : "Diffuse";
+                          ? "Exclu de Google"
+                          : "Pret a envoyer";
                     return (
                       <tr key={item.id} className={cn("border-b border-border/70 bg-background transition-colors hover:bg-muted/20", rowDirty && "bg-amber-50/40")}>
                         <td className="px-3 py-3 align-top">
@@ -3493,7 +3511,7 @@ export function CatalogueWorkbench() {
                         {visibleColumns.includes("channels") && (
                           <td className="px-3 py-3 align-top">
                             <span className={cn("inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-sm", googleEnabled ? "bg-blue-50 text-blue-800" : "bg-zinc-100 text-zinc-700")}>
-                              {googleEnabled ? "En diffusion" : "Hors diffusion"}
+                              {googleEnabled ? "Selectionne pour Google" : "Exclu de Google"}
                             </span>
                           </td>
                         )}

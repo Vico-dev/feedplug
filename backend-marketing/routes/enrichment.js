@@ -17,6 +17,7 @@ const { generateLifestyleImage, downloadImageAsBase64, PRESET_SCENES } = require
 const { getAiUsage, AI_SOFT_CAP_MONTHLY } = require('../lib/ai-quota');
 const { checkAiQuota, quotaMessage, getCap } = require('../lib/ai-caps');
 const { getAccountPlan } = require('../lib/plan-limits');
+const { categorySql, descriptionSql } = require('../lib/catalogue-readiness');
 
 function registerEnrichmentRoutes(app, {
   getPrisma,
@@ -31,6 +32,84 @@ function registerEnrichmentRoutes(app, {
   getDestinationPushContext,
   resolveItemId,
 }) {
+// Diagnostic actionnable du catalogue. Les volumes viennent exclusivement des
+// produits du compte courant : le front n'affiche donc jamais de suggestions
+// generiques qui ressemblent a des constats reels.
+app.get('/api/v1/enrichment/suggestions', async (req, res) => {
+  try {
+    const prisma = getPrisma();
+    if (!getPrismaReady?.() || !prisma) {
+      return res.status(503).json({ code: 'CATALOGUE_ANALYSIS_UNAVAILABLE', message: 'Analyse du catalogue indisponible' });
+    }
+
+    const feedId = typeof req.query.feedId === 'string' ? req.query.feedId.trim() : '';
+    const params = [req.accountId];
+    const feedFilter = feedId ? 'AND i.feedid = $2::text' : '';
+    if (feedId) params.push(feedId);
+    const effectiveDescription = descriptionSql();
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE ${categorySql()} IS NULL)::int AS missing_category,
+        COUNT(*) FILTER (WHERE title IS NOT NULL AND BTRIM(title) <> '' AND LENGTH(BTRIM(title)) < 45)::int AS weak_title,
+        COUNT(*) FILTER (
+          WHERE ${effectiveDescription} IS NULL
+             OR LENGTH(BTRIM(REGEXP_REPLACE(${effectiveDescription}, '<[^>]+>', ' ', 'g'))) < 220
+        )::int AS thin_description,
+        COUNT(*) FILTER (WHERE imageurl IS NULL OR BTRIM(imageurl) = '')::int AS missing_image,
+        COUNT(*) FILTER (WHERE price IS NULL OR price <= 0)::int AS missing_price
+      FROM "FeedItem" i
+      INNER JOIN "Feed" f ON f.id = i.feedid
+      WHERE f.accountid = $1::text
+        ${feedFilter}
+    `, ...params);
+    const counts = rows?.[0] || {};
+    const total = Number(counts.total || 0);
+
+    const candidates = [
+      {
+        id: 'missing-category', type: 'category', title: 'Catégories Google manquantes',
+        description: 'Complétez les catégories des produits concernés, puis vérifiez le résultat avant activation.',
+        impact: 'high', affectedProducts: Number(counts.missing_category || 0), actionLabel: 'Préparer la règle',
+        mode: 'rule', smartView: 'missing_category',
+      },
+      {
+        id: 'weak-title', type: 'title', title: 'Titres trop courts',
+        description: 'Structurez les titres courts avec la marque et le titre source.',
+        impact: 'medium', affectedProducts: Number(counts.weak_title || 0), actionLabel: 'Préparer la règle',
+        mode: 'rule', smartView: 'weak_title',
+      },
+      {
+        id: 'thin-description', type: 'description', title: 'Descriptions absentes ou trop courtes',
+        description: 'Générez une description uniquement pour les produits qui manquent de contenu utile.',
+        impact: 'medium', affectedProducts: Number(counts.thin_description || 0), actionLabel: 'Préparer la règle',
+        mode: 'rule', smartView: 'thin_description',
+      },
+      {
+        id: 'missing-image', type: 'image', title: 'Images manquantes',
+        description: 'Ouvrez la liste exacte des produits sans image pour compléter leur source.',
+        impact: 'high', affectedProducts: Number(counts.missing_image || 0), actionLabel: 'Voir les produits',
+        mode: 'browse', smartView: 'missing_image',
+      },
+      {
+        id: 'missing-price', type: 'price', title: 'Prix manquants ou invalides',
+        description: 'Contrôlez les produits dont le prix est absent, nul ou négatif avant diffusion.',
+        impact: 'high', affectedProducts: Number(counts.missing_price || 0), actionLabel: 'Vérifier les prix',
+        mode: 'browse', smartView: 'missing_price',
+      },
+    ];
+
+    return res.json({
+      feedId: feedId || null,
+      analysedProducts: total,
+      suggestions: candidates.filter((suggestion) => suggestion.affectedProducts > 0),
+    });
+  } catch (error) {
+    console.error('Erreur suggestions catalogue:', error);
+    return res.status(500).json({ code: 'CATALOGUE_ANALYSIS_FAILED', message: "Impossible d'analyser le catalogue" });
+  }
+});
+
 // Optimiser le titre d'un produit (optionnel: savePlatform = gmc|meta|amazon|chatgpt pour sauvegarder dans optimized[platform])
 // Compteur de consommation IA du mois courant (soft cap — affichage front).
 app.get('/api/v1/enrichment/ai-usage', async (req, res) => {
