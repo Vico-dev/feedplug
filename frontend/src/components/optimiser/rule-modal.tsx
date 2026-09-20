@@ -953,7 +953,7 @@ export function RuleModal({
                       : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 hover:bg-white"
                   }`}
                 >
-                  <p className="text-sm font-semibold">{label}</p>
+                  <p className={`text-sm font-semibold ${isActive ? "text-white" : "text-slate-700"}`}>{label}</p>
                   <p className={`mt-1 text-xs leading-5 ${isActive ? "text-slate-200" : "text-slate-500"}`}>
                     {step === 1 ? "Déclencheur métier" : step === 2 ? "Transformation à appliquer" : "Portée et activation"}
                   </p>
@@ -1179,7 +1179,7 @@ export function RuleModal({
                             : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                         }`}
                       >
-                        <p className="text-sm font-semibold">{action.label}</p>
+                        <p className={`text-sm font-semibold ${selected ? "text-white" : "text-slate-700"}`}>{action.label}</p>
                         <p className={`mt-1 text-xs leading-5 ${selected ? "text-slate-200" : "text-slate-500"}`}>
                           {action.description}
                         </p>
@@ -1459,7 +1459,7 @@ export function RuleModal({
                         : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    <p className="text-sm font-semibold">Tous les flux</p>
+                    <p className={`text-sm font-semibold ${feedIds.length === 0 ? "text-white" : "text-slate-700"}`}>Tous les flux</p>
                     <p className={`mt-1 text-xs ${feedIds.length === 0 ? "text-slate-200" : "text-slate-500"}`}>
                       La règle s&apos;applique à l&apos;ensemble du catalogue.
                     </p>
@@ -1473,7 +1473,7 @@ export function RuleModal({
                         : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    <p className="text-sm font-semibold">Tous les canaux</p>
+                    <p className={`text-sm font-semibold ${channelIds.length === 0 ? "text-white" : "text-slate-700"}`}>Tous les canaux</p>
                     <p className={`mt-1 text-xs ${channelIds.length === 0 ? "text-slate-200" : "text-slate-500"}`}>
                       Pas de canal spécifique, la règle reste globale.
                     </p>
@@ -1487,7 +1487,7 @@ export function RuleModal({
                         : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
                     }`}
                   >
-                    <p className="text-sm font-semibold">Toutes les destinations</p>
+                    <p className={`text-sm font-semibold ${destinationIds.length === 0 ? "text-white" : "text-slate-700"}`}>Toutes les destinations</p>
                     <p className={`mt-1 text-xs ${destinationIds.length === 0 ? "text-slate-200" : "text-slate-500"}`}>
                       Ideal pour une regle globale avant specialisation par marche.
                     </p>
