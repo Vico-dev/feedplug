@@ -195,14 +195,6 @@ const FIELD_OPTIONS: FieldOption[] = [
   { value: "customfields.tax", label: "Taxe" },
 ].map((field) => ({ ...field, source: "preset" as const }));
 
-const AI_FIELD_OPTIONS = FIELD_OPTIONS.filter((field) =>
-  ["title", "descriptionText", "brand", "google_product_category", "product_type"].includes(field.value),
-);
-
-const CALCULATED_FIELD_OPTIONS = FIELD_OPTIONS.filter((field) =>
-  ["price", "sale_price"].includes(field.value),
-);
-
 type WizardStep = 1 | 2 | 3;
 
 interface RuleModalProps {
@@ -229,7 +221,7 @@ interface ApiError {
 interface DynamicFieldOption {
   key: string;
   label: string;
-  source: string;
+  source: "mapping" | "item" | "customfield" | "mixed";
   feedIds: string[];
 }
 
@@ -476,39 +468,46 @@ function FieldPicker({
   className,
 }: FieldPickerProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   const filteredOptions = useMemo(() => {
-    const query = (value || "").trim().toLowerCase();
-    const ranked = query.length === 0
+    const normalizedQuery = query.trim().toLowerCase();
+    return normalizedQuery.length === 0
       ? options
       : options.filter((field) =>
-          field.value.toLowerCase().includes(query) || field.label.toLowerCase().includes(query),
+          field.value.toLowerCase().includes(normalizedQuery) || field.label.toLowerCase().includes(normalizedQuery),
         );
-
-    return ranked.slice(0, 14);
-  }, [options, value]);
+  }, [options, query]);
 
   const detectedOptions = filteredOptions.filter((field) => field.source && field.source !== "preset");
   const suggestedOptions = filteredOptions.filter((field) => !field.source || field.source === "preset");
+  const selectedOption = options.find((field) => field.value === value);
+  const displayedValue = open ? query : (selectedOption?.label || value || "");
 
   return (
     <div className={`relative ${className || ""}`}>
       <Input
-        value={value || ""}
-        onChange={(event) => onChange(event.target.value)}
+        value={displayedValue}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          onChange(event.target.value);
+        }}
         placeholder={placeholder}
-        onFocus={() => setOpen(true)}
+        onFocus={() => {
+          setQuery("");
+          setOpen(true);
+        }}
         onBlur={() => {
           window.setTimeout(() => setOpen(false), 120);
         }}
       />
 
       {open ? (
-        <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div className="absolute left-0 top-[calc(100%+8px)] z-50 max-h-80 w-full min-w-[280px] overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
           {detectedOptions.length > 0 ? (
             <div className="border-b border-slate-100 p-2">
               <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-                Champs détectés
+                Champs détectés dans le flux · {detectedOptions.length}
               </p>
               <div className="space-y-1">
                 {detectedOptions.map((field) => (
@@ -518,6 +517,7 @@ function FieldPicker({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       onChange(field.value);
+                      setQuery("");
                       setOpen(false);
                     }}
                     className="flex w-full items-start justify-between rounded-xl px-3 py-2 text-left hover:bg-slate-50"
@@ -548,6 +548,7 @@ function FieldPicker({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
                       onChange(field.value);
+                      setQuery("");
                       setOpen(false);
                     }}
                     className="flex w-full items-start justify-between rounded-xl px-3 py-2 text-left hover:bg-slate-50"
@@ -589,7 +590,7 @@ export function RuleModal({
   const [name, setName] = useState("");
   const [conditionJson, setConditionJson] = useState<ConditionJson>({
     operator: "AND",
-    conditions: [{ field: "brand", operator: "equals", value: "" }],
+    conditions: [{ field: "", operator: "equals", value: "" }],
   });
   const [actionJson, setActionJson] = useState<ActionJson>({
     type: "set_value",
@@ -611,7 +612,9 @@ export function RuleModal({
   const [abTestVariantPercent, setAbTestVariantPercent] = useState(50);
   const [showAdvancedOperators, setShowAdvancedOperators] = useState(false);
   const [fieldOptionsLoading, setFieldOptionsLoading] = useState(false);
+  const [fieldOptionsError, setFieldOptionsError] = useState<string | null>(null);
   const [dynamicFieldOptions, setDynamicFieldOptions] = useState<DynamicFieldOption[]>([]);
+  const [concatFieldCandidate, setConcatFieldCandidate] = useState("");
 
   // Fenêtre de validité (soldes…) — valeurs "YYYY-MM-DD" des inputs date.
   const [validFrom, setValidFrom] = useState("");
@@ -634,7 +637,7 @@ export function RuleModal({
   useEffect(() => {
     if (rule) {
       setName(rule.name);
-      setConditionJson(rule.conditionJson || { operator: "AND", conditions: [{ field: "brand", operator: "equals", value: "" }] });
+      setConditionJson(rule.conditionJson || { operator: "AND", conditions: [{ field: "", operator: "equals", value: "" }] });
       setActionJson(rule.actionJson || { type: "set_value", params: { field: "title", value: "" } });
       setFeedIds(rule.feedIds || []);
       setChannelIds(rule.channelIds || []);
@@ -650,7 +653,7 @@ export function RuleModal({
       setAbTestVariantPercent(50);
     } else {
       setName("");
-      setConditionJson({ operator: "AND", conditions: [{ field: "brand", operator: "equals", value: "" }] });
+      setConditionJson({ operator: "AND", conditions: [{ field: "", operator: "equals", value: "" }] });
       setActionJson({ type: "set_value", params: { field: "title", value: "" } });
       setFeedIds([]);
       setChannelIds([]);
@@ -670,6 +673,7 @@ export function RuleModal({
     setError(null);
     setImpactData(null);
     setImpactError(null);
+    setConcatFieldCandidate("");
   }, [channels, destinations, open, rule]);
 
   const stepSummary = useMemo(() => {
@@ -687,6 +691,7 @@ export function RuleModal({
       merged.set(field.key, {
         value: field.key,
         label: field.label || fieldSelectLabel(field.key),
+        source: field.source,
       });
     }
 
@@ -716,6 +721,7 @@ export function RuleModal({
 
     const loadDynamicFields = async () => {
       setFieldOptionsLoading(true);
+      setFieldOptionsError(null);
       try {
         const searchParams = new URLSearchParams();
         if (feedIds.length > 0) {
@@ -731,6 +737,7 @@ export function RuleModal({
       } catch {
         if (!cancelled) {
           setDynamicFieldOptions([]);
+          setFieldOptionsError("Impossible de charger les champs du catalogue. Réessayez en fermant puis en rouvrant la règle.");
         }
       } finally {
         if (!cancelled) {
@@ -762,7 +769,7 @@ export function RuleModal({
   const addCondition = () => {
     setConditionJson((current) => ({
       ...current,
-      conditions: [...current.conditions, { field: "brand", operator: "equals", value: "" }],
+      conditions: [...current.conditions, { field: "", operator: "equals", value: "" }],
     }));
   };
 
@@ -1146,7 +1153,9 @@ export function RuleModal({
                   {" "}
                   <span className="font-medium">customfields.size</span>.
                 </p>
-                <p className="text-xs text-slate-500">{dynamicFieldHint}</p>
+                <p className={fieldOptionsError ? "text-xs text-red-600" : "text-xs text-slate-500"}>
+                  {fieldOptionsError || dynamicFieldHint}
+                </p>
               </section>
             ) : null}
 
@@ -1240,21 +1249,20 @@ export function RuleModal({
 
                   {actionJson.type === "calculate" ? (
                     <>
-                      <Select
-                        value={actionJson.params?.field || ""}
-                        onChange={(event) => updateActionParams({ field: event.target.value })}
-                      >
-                        {CALCULATED_FIELD_OPTIONS.map((field) => (
-                          <option key={field.value} value={field.value}>
-                            {field.label}
-                          </option>
-                        ))}
-                      </Select>
+                      <FieldPicker
+                        value={actionJson.params?.field}
+                        onChange={(value) => updateActionParams({ field: value })}
+                        placeholder="Champ numérique à calculer"
+                        options={availableFieldOptions}
+                      />
                       <Input
                         placeholder="Formule (ex: price * 0.9)"
                         value={actionJson.params?.formula ?? ""}
                         onChange={(event) => updateActionParams({ formula: event.target.value })}
                       />
+                      <p className="text-xs text-slate-500">
+                        Le calcul s&apos;applique aux champs dont la valeur est numérique, y compris les champs personnalisés.
+                      </p>
                     </>
                   ) : null}
 
@@ -1299,6 +1307,30 @@ export function RuleModal({
                           })
                         }
                       />
+                      <div className="flex items-end gap-2">
+                        <FieldPicker
+                          value={concatFieldCandidate}
+                          onChange={setConcatFieldCandidate}
+                          placeholder="Ajouter un champ source"
+                          options={availableFieldOptions}
+                          className="flex-1"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={!concatFieldCandidate.trim()}
+                          onClick={() => {
+                            const nextField = concatFieldCandidate.trim();
+                            const currentFields = Array.isArray(actionJson.params?.fields) ? actionJson.params.fields : [];
+                            if (!currentFields.includes(nextField)) {
+                              updateActionParams({ fields: [...currentFields, nextField] });
+                            }
+                            setConcatFieldCandidate("");
+                          }}
+                        >
+                          Ajouter
+                        </Button>
+                      </div>
                       <Input
                         placeholder="Séparateur"
                         value={actionJson.params?.separator ?? " "}
@@ -1406,21 +1438,17 @@ export function RuleModal({
 
                   {actionJson.type === "ai_fill" ? (
                     <>
-                      <Select
-                        value={actionJson.params?.field || ""}
-                        onChange={(event) => updateActionParams({ field: event.target.value })}
-                      >
-                        {AI_FIELD_OPTIONS.map((field) => (
-                          <option key={field.value} value={field.value}>
-                            {field.label}
-                          </option>
-                        ))}
-                      </Select>
+                      <FieldPicker
+                        value={actionJson.params?.field}
+                        onChange={(value) => updateActionParams({ field: value })}
+                        placeholder="Champ à compléter avec l'IA"
+                        options={availableFieldOptions}
+                      />
                       <p className="text-xs text-gray-500">
                         Utilisez cette action pour ne lancer l&apos;IA que sur les cas où elle apporte vraiment quelque chose.
                       </p>
                       <p className="text-xs text-slate-500">
-                        Ici la liste reste volontairement courte: seuls les champs déjà bien supportés par le moteur IA sont proposés.
+                        Tous les champs détectés sont disponibles. Les titres, descriptions, marques et catégories utilisent des traitements spécialisés ; les autres champs utilisent l&apos;enrichissement générique.
                       </p>
                     </>
                   ) : null}

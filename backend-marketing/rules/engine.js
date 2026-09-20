@@ -287,11 +287,14 @@ function applyAction(actionJson, item) {
     case 'calculate': {
       const formula = params.formula;
       const current = getFieldValue(item, field);
-      if (current == null || typeof current !== 'number') break;
+      const numericValue = typeof current === 'number'
+        ? current
+        : Number(String(current ?? '').trim().replace(',', '.'));
+      if (!Number.isFinite(numericValue)) break;
       try {
         const expr = formula
-          .replace(/\bprice\b/gi, String(current))
-          .replace(/\bvalue\b/gi, String(current));
+          .replace(/\bprice\b/gi, String(numericValue))
+          .replace(/\bvalue\b/gi, String(numericValue));
         const computed = Function('"use strict"; return (' + expr + ')')();
         if (typeof computed === 'number' && !Number.isNaN(computed)) {
           setFieldValue(item, field, Math.round(computed * 100) / 100);

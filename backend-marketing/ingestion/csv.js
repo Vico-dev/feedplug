@@ -57,6 +57,24 @@ function readRowChunkSize() {
 	return Math.max(1, Number(process.env.INGEST_ROW_CHUNK || 2000));
 }
 
+const UNSAFE_CUSTOM_FIELD_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+/**
+ * Conserve les colonnes source non mappées dans customfields afin qu'elles
+ * restent utilisables par le moteur de règles. Les champs sémantiques déjà
+ * construits par le mapping gardent la priorité.
+ */
+function copySourceColumnsToCustomFields(customFields, rowNorm) {
+	const target = customFields && typeof customFields === 'object' ? customFields : {};
+	for (const [rawKey, value] of Object.entries(rowNorm || {})) {
+		const key = String(rawKey || '').trim();
+		if (!key || key.startsWith('_') || key.length > 160 || UNSAFE_CUSTOM_FIELD_KEYS.has(key)) continue;
+		if (value === undefined || value === null || value === '') continue;
+		if (!(key in target)) target[key] = value;
+	}
+	return target;
+}
+
 // Colonnes préchargées par tranche : celles dont le pipeline a réellement besoin
 // (comparaison contenthash/customfields + snapshot de révision du chemin
 // « customFields seuls »). Pas de SELECT * : descriptions comprises, la tranche
@@ -233,6 +251,7 @@ function normalizeMappedDescription(item) {
 
 module.exports.normalizeMappedDescription = normalizeMappedDescription;
 module.exports.stripDescriptionHtml = stripDescriptionHtml;
+module.exports.copySourceColumnsToCustomFields = copySourceColumnsToCustomFields;
 
 /** Découpe une grande chaîne en tranches pour alimenter le parser en streaming. */
 function* stringChunks(s, size) {
@@ -472,6 +491,10 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 						}
 					}
 				}
+
+				// Rendre également accessibles aux règles les colonnes présentes dans
+				// le fichier mais non retenues par le mapping standard.
+				copySourceColumnsToCustomFields(customFields, rowNorm);
 
 				// Ensuite, ajouter aussi tous les autres champs de item qui ne sont pas dans les colonnes standards
 				for (const [key, value] of Object.entries(item)) {

@@ -106,6 +106,15 @@ test('lookup_table : keepUnmatched (défaut true) laisse la valeur, false la vid
   assert.strictEqual(item2.brand, '');
 });
 
+test('calculate : accepte un champ personnalisé numérique issu du CSV', () => {
+  const item = { customfields: { marge: '32,5' } };
+  applyAction({
+    type: 'calculate',
+    params: { field: 'customfields.marge', formula: 'value * 1.1' },
+  }, item);
+  assert.strictEqual(item.customfields.marge, 35.75);
+});
+
 // ---------------------------------------------------------------------------
 // Action text_transform
 // ---------------------------------------------------------------------------

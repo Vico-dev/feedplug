@@ -8,7 +8,7 @@ const {
   mapRowToItem,
   normalizeColumnName,
 } = require('../../ingestion/csv-mapping');
-const { normalizeMappedDescription } = require('../../ingestion/csv');
+const { normalizeMappedDescription, copySourceColumnsToCustomFields } = require('../../ingestion/csv');
 
 test('normalizeColumnName strips BOM and normalizes casing', () => {
   assert.equal(normalizeColumnName('\uFEFF Title '), 'title');
@@ -53,4 +53,18 @@ test('une description CSV mappée alimente la colonne texte dédiée', () => {
   const html = normalizeMappedDescription({ description: '<p>Description <strong>riche</strong></p>' });
   assert.equal(html.descriptionText, 'Description riche');
   assert.equal(html.descriptionHtml, '<p>Description <strong>riche</strong></p>');
+});
+
+test('les colonnes source non mappées restent disponibles pour les règles dynamiques', () => {
+  const customFields = copySourceColumnsToCustomFields(
+    { color: 'Rouge', title: 'Titre mappé' },
+    { title: 'Titre source', color: 'Bleu', collection_saison: 'Été', marge: 32.5, _interne: 'secret' }
+  );
+
+  assert.deepEqual(customFields, {
+    color: 'Rouge',
+    title: 'Titre mappé',
+    collection_saison: 'Été',
+    marge: 32.5,
+  });
 });
