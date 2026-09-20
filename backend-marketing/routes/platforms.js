@@ -16,6 +16,10 @@
  */
 const { decryptObjectSecrets } = require('../lib/secret-crypto');
 const { parseGmcMerchantOptions } = require('../domains/gmc/push');
+const {
+  fetchAggregateProductStatuses,
+  summarizeAggregateProductStatuses,
+} = require('../domains/gmc/status');
 
 function registerPlatformsRoutes(app, {
   getPrisma,
@@ -61,6 +65,8 @@ function registerPlatformsRoutes(app, {
   executeAmazonPush,
   executeGmcPush,
   executeLiaShopifySync,
+  fetch,
+  getActivePlatformConnectionForPush,
   getDestinationPushContext,
   getShopifyAdminAccessForAccount,
   normalizeAppLocale,
@@ -69,6 +75,7 @@ function registerPlatformsRoutes(app, {
   parseJsonObject,
   readOAuthEphemeralState,
   requireAuth,
+  refreshGMCToken,
   resolveDefaultFeedIdForAccount,
   respondLiaScopeMissing,
   revokeGoogleOAuthToken,
@@ -408,6 +415,69 @@ app.get('/api/v1/platforms/gmc/status', authenticateJwtOrShopifySession, async (
     });
   } catch (error) {
     res.json({ connected: false, error: error.message });
+  }
+});
+
+// Résultat réellement observé par Google après traitement asynchrone du push.
+// Les compteurs viennent d'AggregateProductStatuses et sont séparés du nombre
+// d'insertions HTTP réussies : "envoyé" ne veut donc plus dire "accepté".
+app.get('/api/v1/platforms/gmc/outcome', authenticateJwtOrShopifySession, async (req, res) => {
+  try {
+    const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    if (!prismaReady || !prisma) {
+      return res.status(503).json({ message: 'Service non disponible' });
+    }
+
+    const connection = await getActivePlatformConnectionForPush(req.accountId, 'gmc');
+    if (!connection?.merchantid) {
+      return res.status(409).json({
+        connected: false,
+        message: 'Connectez Google Merchant Center pour consulter le résultat de diffusion.',
+      });
+    }
+
+    let accessToken = connection.accesstoken;
+    if (!accessToken || (connection.tokenexpiry && new Date(connection.tokenexpiry) < new Date())) {
+      accessToken = await refreshGMCToken(connection);
+    }
+
+    let aggregate;
+    try {
+      aggregate = await fetchAggregateProductStatuses({
+        fetch,
+        merchantId: connection.merchantid,
+        accessToken,
+      });
+    } catch (error) {
+      if (error?.statusCode !== 401) throw error;
+      accessToken = await refreshGMCToken(connection);
+      aggregate = await fetchAggregateProductStatuses({
+        fetch,
+        merchantId: connection.merchantid,
+        accessToken,
+      });
+    }
+
+    const summary = summarizeAggregateProductStatuses(aggregate.rows);
+    return res.json({
+      connected: true,
+      merchantId: connection.merchantid,
+      checkedAt: new Date().toISOString(),
+      partial: aggregate.partial,
+      ...summary,
+      message: summary.available
+        ? 'Statut calculé par Google Merchant Center après traitement des produits.'
+        : 'Google ne remonte pas encore de statut Shopping Ads. Le traitement peut prendre quelques minutes après un envoi.',
+    });
+  } catch (error) {
+    console.error('GMC outcome error:', error?.message || error);
+    const reconnect = error?.statusCode === 401 || /refresh token|reconnect/i.test(error?.message || '');
+    return res.status(reconnect ? 401 : 502).json({
+      message: reconnect
+        ? 'La connexion Google Merchant Center doit être renouvelée.'
+        : 'Le résultat Google Merchant Center est temporairement indisponible.',
+      reconnect: reconnect || undefined,
+    });
   }
 });
 

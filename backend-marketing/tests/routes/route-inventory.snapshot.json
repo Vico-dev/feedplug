@@ -112,6 +112,7 @@
   "GET /api/v1/platforms/gmc/callback",
   "GET /api/v1/platforms/gmc/last-push",
   "GET /api/v1/platforms/gmc/oauth-config",
+  "GET /api/v1/platforms/gmc/outcome",
   "GET /api/v1/platforms/gmc/selection/:selectionId",
   "GET /api/v1/platforms/gmc/status",
   "GET /api/v1/platforms/google-ads/auth-url",

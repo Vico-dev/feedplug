@@ -66,6 +66,32 @@ interface GmcStatus {
   email?: string;
 }
 
+interface GmcOutcomeIssue {
+  code: string;
+  severity: string;
+  description: string;
+  productCount: number;
+}
+
+interface GmcOutcomeCountry {
+  countryCode: string;
+  active: number;
+  pending: number;
+  disapproved: number;
+  expiring: number;
+  total: number;
+  issues: GmcOutcomeIssue[];
+}
+
+interface GmcOutcome {
+  connected: boolean;
+  available: boolean;
+  checkedAt?: string;
+  partial?: boolean;
+  message?: string;
+  countries: GmcOutcomeCountry[];
+}
+
 interface GmcSelectionOption {
   merchantId: string;
   merchantName?: string;
@@ -109,6 +135,9 @@ export default function FluxPage() {
   // GMC connection
   const [gmcStatus, setGmcStatus] = useState<GmcStatus>({ connected: false });
   const [gmcLoading, setGmcLoading] = useState(false);
+  const [gmcOutcome, setGmcOutcome] = useState<GmcOutcome | null>(null);
+  const [gmcOutcomeLoading, setGmcOutcomeLoading] = useState(false);
+  const [gmcOutcomeError, setGmcOutcomeError] = useState<string | null>(null);
   const [gmcSelection, setGmcSelection] = useState<GmcSelectionState | null>(null);
   const [gmcSelectionLoading, setGmcSelectionLoading] = useState(false);
   const [gmcPushMenuFeedId, setGmcPushMenuFeedId] = useState<string | null>(null);
@@ -143,6 +172,28 @@ export default function FluxPage() {
       setGmcStatus({ connected: false });
     }
   }, []);
+
+  const refreshGmcOutcome = useCallback(async () => {
+    setGmcOutcomeLoading(true);
+    setGmcOutcomeError(null);
+    try {
+      const { data } = await apiClient.get<GmcOutcome>('/platforms/gmc/outcome');
+      setGmcOutcome(data);
+    } catch (e) {
+      setGmcOutcomeError(e instanceof Error ? e.message : 'Résultat Google temporairement indisponible.');
+    } finally {
+      setGmcOutcomeLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (gmcStatus.connected) {
+      void refreshGmcOutcome();
+      return;
+    }
+    setGmcOutcome(null);
+    setGmcOutcomeError(null);
+  }, [gmcStatus.connected, refreshGmcOutcome]);
 
   const loadGmcSelection = useCallback(async (selectionId: string) => {
     setGmcSelectionLoading(true);
@@ -348,6 +399,9 @@ export default function FluxPage() {
         } else {
           showToast(data.message || `Push GMC terminé: ${succeeded} produits envoyés.`, 'success');
         }
+        // Google calcule l'acceptation de façon asynchrone. On recharge l'état
+        // connu sans transformer le succès HTTP du push en fausse acceptation.
+        void refreshGmcOutcome();
       }
     } catch (e) {
       const message = e && typeof e === 'object' && 'message' in e ? String((e as { message?: unknown }).message || 'Erreur') : 'Erreur';
@@ -944,15 +998,65 @@ export default function FluxPage() {
                   </div>
                 </div>
                 {gmcStatus.connected ? (
-                  <PageButtonSecondary onClick={requestDisconnectGMC} disabled={gmcLoading}>
-                    {gmcLoading ? 'Deconnexion...' : 'Deconnecter'}
-                  </PageButtonSecondary>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <PageButtonSecondary onClick={refreshGmcOutcome} disabled={gmcOutcomeLoading}>
+                      {gmcOutcomeLoading ? 'Vérification...' : 'Actualiser le résultat'}
+                    </PageButtonSecondary>
+                    <PageButtonSecondary onClick={requestDisconnectGMC} disabled={gmcLoading}>
+                      {gmcLoading ? 'Deconnexion...' : 'Deconnecter'}
+                    </PageButtonSecondary>
+                  </div>
                 ) : (
                   <PageButtonPrimary onClick={handleConnectGMC} disabled={gmcLoading}>
                     {gmcLoading ? t("fluxPage.connecting") : t("fluxPage.connectGoogle")}
                   </PageButtonPrimary>
                 )}
               </div>
+              {gmcStatus.connected && (
+                <div style={{ marginTop: '16px', paddingTop: '14px', borderTop: '1px solid var(--line)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'baseline', flexWrap: 'wrap' }}>
+                    <p style={{ margin: 0, fontSize: '13px', fontWeight: 700, color: 'var(--ink)' }}>
+                      Résultat Google après traitement
+                    </p>
+                    {gmcOutcome?.checkedAt && (
+                      <span style={{ fontSize: '11px', color: 'var(--ink-3)' }}>
+                        Vérifié le {new Date(gmcOutcome.checkedAt).toLocaleString('fr-FR')}
+                      </span>
+                    )}
+                  </div>
+                  {gmcOutcomeLoading && !gmcOutcome ? (
+                    <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--ink-3)' }}>Lecture du statut Merchant Center…</p>
+                  ) : gmcOutcomeError ? (
+                    <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--warning)' }}>{gmcOutcomeError}</p>
+                  ) : gmcOutcome?.available ? (
+                    <div style={{ display: 'grid', gap: '8px', marginTop: '10px' }}>
+                      {gmcOutcome.countries.map((country) => (
+                        <div key={country.countryCode} style={{ padding: '9px 10px', borderRadius: '10px', background: '#ffffff', border: '1px solid var(--line)' }}>
+                          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+                            <strong style={{ minWidth: '24px', fontSize: '12px', color: 'var(--ink)' }}>{country.countryCode}</strong>
+                            <span style={{ fontSize: '12px', color: 'var(--success)' }}>{country.active} actifs</span>
+                            <span style={{ fontSize: '12px', color: 'var(--warning)' }}>{country.pending} en attente</span>
+                            <span style={{ fontSize: '12px', color: country.disapproved > 0 ? 'var(--danger)' : 'var(--ink-3)' }}>{country.disapproved} refusés</span>
+                            {country.expiring > 0 && <span style={{ fontSize: '12px', color: 'var(--ink-3)' }}>{country.expiring} expirants</span>}
+                          </div>
+                          {country.issues[0] && (
+                            <p style={{ margin: '6px 0 0 36px', fontSize: '11px', color: country.issues[0].severity === 'DISAPPROVED' ? 'var(--danger)' : 'var(--ink-3)' }}>
+                              Cause principale : {country.issues[0].description} · {country.issues[0].productCount} produits concernés
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ margin: '8px 0 0', fontSize: '12px', color: 'var(--ink-3)' }}>
+                      {gmcOutcome?.message || 'Aucun résultat Shopping Ads disponible pour le moment.'}
+                    </p>
+                  )}
+                  <p style={{ margin: '8px 0 0', fontSize: '11px', color: 'var(--ink-3)' }}>
+                    Un produit envoyé peut rester en attente plusieurs minutes avant d’être accepté ou refusé par Google.
+                  </p>
+                </div>
+              )}
             </PageCard>
 
             <PageCard style={{ borderColor: amazonStatus.connected ? 'var(--warning)' : 'var(--line)', backgroundColor: amazonStatus.connected ? 'var(--warning-bg)' : '#ffffff', boxShadow: '0 10px 28px rgba(15,23,42,0.04)' }}>
@@ -1012,6 +1116,11 @@ export default function FluxPage() {
                   ? (pushResult.message || 'Ce flux ne contient actuellement aucun produit eligible pour Google Merchant Center.')
                   : t("fluxPage.totalProducts", { total: pushResult.total ?? 0 })}
               </p>
+              {!isMca && (pushResult.succeeded ?? 0) > 0 && (
+                <p style={{ fontSize: '12px', color: subColor, margin: '6px 0 0' }}>
+                  Envoi accepté par l’API. L’état actif, en attente ou refusé est confirmé séparément par Google dans le bloc Merchant Center.
+                </p>
+              )}
               {firstError && (
                 <p style={{ fontSize: '12px', color: textColor, margin: '6px 0 0', fontStyle: 'italic' }}>{firstError}</p>
               )}
