@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { useState, useEffect, useCallback } from 'react';
 import { apiClient } from '@/lib/api';
+import { runAndTrackIngestion, isIngestionPending } from '@/lib/ingestion-run';
 import FeedPublicUrl from '@/components/sources/feed-public-url';
 import { 
   Database, Plus, CheckCircle, AlertCircle, Play, RefreshCw, Pause,
@@ -23,7 +24,7 @@ import {
   PageButtonPrimary,
   PageButtonSecondary,
 } from '@/components/layout';
-import { getIngestionSyncToastMessage, getIngestionEmptyFileMessage } from '@/lib/ingestion-sync-message';
+import { getIngestionSyncToastMessage } from '@/lib/ingestion-sync-message';
 import { ALL_MAPPING_FIELDS, CHANNEL_OPTIONS, MAPPING_FIELDS_GROUPS, getMappingFieldsForChannel, type MappingOutputChannel } from '@/lib/mapping-field-groups';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { buildLocalizedPath, getLocalePrefixForLocale } from '@/lib/locale-navigation';
@@ -195,7 +196,7 @@ function getSourceReadiness(source: FeedSource, primaryFeed?: Feed) {
 
   const syncCoverage = getSyncKeyCoverage(mappingJson);
 
-  if (mappingCount === 0 || !syncCoverage.hasMinimumSyncFields) {
+  if (source.connector === 'CSV' && (mappingCount === 0 || !syncCoverage.hasMinimumSyncFields)) {
     return {
       tone: 'var(--danger)',
       bg: 'var(--danger-bg)',
@@ -487,7 +488,7 @@ export default function SourcesPage() {
     const mappingJson = primaryFeed.mappingJson || {};
     const mappingCount = Object.keys(mappingJson).length;
     const syncCoverage = getSyncKeyCoverage(mappingJson);
-    if (mappingCount === 0 || !syncCoverage.hasMinimumSyncFields) {
+    if (source.connector === 'CSV' && (mappingCount === 0 || !syncCoverage.hasMinimumSyncFields)) {
       showToast(
         mappingCount === 0
           ? 'Complétez d’abord le mapping avant de synchroniser ce flux.'
@@ -500,25 +501,12 @@ export default function SourcesPage() {
 
     try {
       setRunningIngestion(source.id);
-      const res = await apiClient.post<{
-        message?: string;
-        totalFetched?: number;
-        totalInserted?: number;
-        totalUpdated?: number;
-        totalSkipped?: number;
-        diagnostic?: { sampleColumns?: string[]; skipReason?: string; skipReasonMessage?: string; mappingKeysCount?: number };
-      }>(`/ingestion/feeds/${primaryFeed.id}/runs`, {});
-      const data = res.data ?? {};
-      const totalFetched = data.totalFetched ?? 0;
-      const added = (data.totalInserted ?? 0) + (data.totalUpdated ?? 0);
-
-      if (added > 0 || totalFetched > 0 || (data.totalSkipped ?? 0) > 0) {
-        const { message, type } = getIngestionSyncToastMessage(data, 'sources');
-        showToast(message, type);
-      } else {
-        showToast(getIngestionEmptyFileMessage(), 'error');
-      }
-      setTimeout(() => fetchData(), 2000);
+      const data = await runAndTrackIngestion(primaryFeed.id, () => {
+        showToast('Import en cours… Les produits apparaîtront à la fin du traitement.', 'info');
+      });
+      const { message, type } = getIngestionSyncToastMessage(data, 'sources');
+      showToast(message, type);
+      await fetchData();
     } catch (err: unknown) {
       showToast(getErrorMessage(err, 'Erreur lors de la synchronisation'), 'error');
     } finally {
@@ -951,18 +939,6 @@ export default function SourcesPage() {
       const feedsResponse = await apiClient.get<Feed[]>('/ingestion/feeds');
       const createdFeed = feedsResponse.data.find(f => f.sourceId === response.data.id);
 
-      if (createdFeed && Object.keys(mapping).length > 0) {
-        try {
-          await apiClient.put(`/ingestion/feeds/${createdFeed.id}`, {
-            ...createdFeed,
-            mappingJson: mapping
-          });
-        } catch (putErr: unknown) {
-          console.warn('Mise à jour du mapping du flux (fallback):', putErr);
-          showToast('Source créée. Si le catalogue reste vide après synchro, modifiez le mapping du flux.', 'info');
-        }
-      }
-
       // P0-7 — Source connectée avec succès (CSV ou PrestaShop).
       trackEvent('store_connected', {
         connector: selectedConnector || 'unknown',
@@ -971,14 +947,27 @@ export default function SourcesPage() {
 
       resetModal();
       await fetchData();
-      showToast('Source créée avec succès ! Le flux a été configuré automatiquement.', 'success');
-
-      // P0-6 — Rediriger vers l'écran de douleur (produits à corriger) plutôt
-      // qu'une vue neutre. On conserve le feed en query pour cibler le bon flux.
-      if (createdFeed?.id) {
-        router.push(buildLocalizedPath(`/catalogue?feed=${createdFeed.id}&smartView=to_fix`, localePrefix));
-      } else {
-        router.push(buildLocalizedPath('/catalogue?smartView=to_fix', localePrefix));
+      if (!createdFeed) {
+        showToast('Source créée. Rechargez Sources pour retrouver le flux et lancer son premier import.', 'info');
+        return;
+      }
+      setRunningIngestion(response.data.id);
+      showToast('Source connectée. Premier import en cours…', 'info');
+      try {
+        const result = await runAndTrackIngestion(createdFeed.id, () => {
+          showToast('Premier import en cours… Les produits apparaîtront à la fin du traitement.', 'info');
+        });
+        const { message, type } = getIngestionSyncToastMessage(result, 'sources');
+        showToast(message, type);
+        await fetchData();
+        if (!isIngestionPending(result) && ((result.totalInserted ?? 0) + (result.totalUpdated ?? 0) > 0)) {
+          router.push(buildLocalizedPath(`/catalogue?feed=${createdFeed.id}&smartView=to_fix`, localePrefix));
+        }
+      } catch (importError: unknown) {
+        showToast(`Source créée, mais le premier import a échoué : ${getErrorMessage(importError, 'vérifiez la source puis relancez la synchronisation.')}`, 'error');
+        await fetchData();
+      } finally {
+        setRunningIngestion(null);
       }
     } catch (err: unknown) {
       console.error('Error creating source:', err);

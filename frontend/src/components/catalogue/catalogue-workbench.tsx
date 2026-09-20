@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { getLocalePrefixFromPathname } from "@/lib/locale-navigation";
+import { runAndTrackIngestion } from "@/lib/ingestion-run";
 import { apiClient } from "@/lib/api";
 import {
   EmptyState,
@@ -50,7 +51,7 @@ import {
 } from "@/components/ui/dialog";
 import { getAvailableFields, getFieldLabel } from "@/lib/catalogue-field-labels";
 import { cn } from "@/lib/utils";
-import { getIngestionEmptyFileMessage, getIngestionSyncToastMessage } from "@/lib/ingestion-sync-message";
+import { getIngestionSyncToastMessage } from "@/lib/ingestion-sync-message";
 import { formatLocaleLabel, getPlatformLabel } from "@/lib/markets";
 import { getMarkets, type Market } from "@/lib/services/markets.service";
 import {
@@ -703,6 +704,10 @@ export function CatalogueWorkbench() {
     setSearchQuery(value);
     setDebouncedSearchQuery(value);
 
+    const smartView = searchParams.get("smartView");
+    if (smartView && ["all", "to_fix", "to_optimize", "ready_google", "google_off", "missing_category", "missing_brand", "missing_image"].includes(smartView)) {
+      setActiveSmartView(smartView as SmartViewKey);
+    }
     const feedId = searchParams.get("feed");
     if (feedId) {
       setSelectedFeedId((current) => (current === feedId ? current : feedId));
@@ -769,7 +774,7 @@ export function CatalogueWorkbench() {
       if (Array.isArray(prefs.gridAttributeColumns)) {
         setGridAttributeColumns(prefs.gridAttributeColumns.filter((value) => typeof value === "string"));
       }
-      if (prefs.activeSmartView) setActiveSmartView(prefs.activeSmartView);
+      if (prefs.activeSmartView && !new URLSearchParams(window.location.search).has("smartView")) setActiveSmartView(prefs.activeSmartView);
       if (prefs.columnWidths && typeof prefs.columnWidths === "object") {
         setColumnWidths((current) => ({
           ...current,
@@ -1132,23 +1137,12 @@ export function CatalogueWorkbench() {
     try {
       setSyncing(true);
       setError(null);
-      const response = await apiClient.post<{
-        message?: string;
-        totalFetched?: number;
-        totalInserted?: number;
-        totalUpdated?: number;
-        totalSkipped?: number;
-      }>(`/ingestion/feeds/${selectedFeedId}/runs`, {});
-      const data = response.data ?? {};
-      const totalFetched = data.totalFetched ?? 0;
-      if (totalFetched > 0 || (data.totalSkipped ?? 0) > 0 || (data.totalInserted ?? 0) > 0 || (data.totalUpdated ?? 0) > 0) {
-        const { message, type } = getIngestionSyncToastMessage(data, "catalogue");
-        showToast(message, type);
-      } else {
-        showToast(getIngestionEmptyFileMessage(), "error");
-      }
+      const data = await runAndTrackIngestion(selectedFeedId, () => {
+        showToast('Import en cours… Les produits apparaîtront à la fin du traitement.', 'info');
+      });
+      const { message, type } = getIngestionSyncToastMessage(data, "catalogue");
+      showToast(message, type);
 
-      await new Promise((resolve) => setTimeout(resolve, 2000));
       await fetchItems(selectedFeedId, false, debouncedSearchQuery);
       await fetchFeeds(true);
       await fetchCatalogueScore(selectedFeedId);

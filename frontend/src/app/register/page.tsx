@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/use-auth';
@@ -11,6 +11,8 @@ import TurnstileWidget from '@/components/auth/turnstile-widget';
 import AuthPageShell from '@/components/auth/AuthPageShell';
 import { trackEvent } from '@/components/analytics/GoogleAnalytics';
 import { buildLocalizedPath, getLocalePrefixFromPathname } from '@/lib/locale-navigation';
+import { planSelectionFromSearch, rememberPlanSelection, saveAccountPlanSelection } from '@/lib/plan-selection';
+import { ADDON_IA_PRICE_EUR, getPriceFromGrid } from '@/config/pricing-grid-v2';
 import { appendShopifyEmbeddedParams } from '@/lib/shopify-navigation';
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -80,6 +82,17 @@ function RegisterPageContent() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const selectedPlan = useMemo(() => planSelectionFromSearch(searchParams), [searchParams]);
+  useEffect(() => {
+    if (selectedPlan) rememberPlanSelection(selectedPlan);
+  }, [selectedPlan]);
+  const saveSelectedPlan = async () => {
+    if (!selectedPlan) return;
+    rememberPlanSelection(selectedPlan);
+    // La création du compte reste réussie si la sauvegarde réseau échoue.
+    // Le brouillon de session permet alors de retrouver le choix à la souscription.
+    await saveAccountPlanSelection(selectedPlan).catch(() => {});
+  };
   const localePrefix = getLocalePrefixFromPathname(pathname);
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '';
   const captchaEnabled = turnstileSiteKey.length > 0;
@@ -147,6 +160,7 @@ function RegisterPageContent() {
         method: 'email',
         source: searchParams.get('source') || 'direct',
       });
+      await saveSelectedPlan();
       redirectToOnboarding();
     } catch (error: unknown) {
       setError(getErrorMessage(error, 'Une erreur est survenue lors de l\'inscription'));
@@ -160,6 +174,7 @@ function RegisterPageContent() {
     setError('');
     try {
       await loginWithGoogle(credential);
+      await saveSelectedPlan();
       redirectToOnboarding();
     } catch (error: unknown) {
       setError(getErrorMessage(error, 'Erreur lors de la connexion avec Google'));
@@ -198,6 +213,18 @@ function RegisterPageContent() {
             30 jours d&apos;essai gratuit, sans carte bancaire
           </p>
         </div>
+
+        {selectedPlan && (
+          <div style={{ padding: '16px', marginBottom: '24px', border: '1px solid var(--line)', borderRadius: '8px', fontSize: '14px' }}>
+            <strong>Votre configuration mémorisée</strong>
+            <p style={{ margin: '8px 0' }}>
+              {selectedPlan.productTier.toLocaleString('fr-FR')} produits · {selectedPlan.channelCount} {selectedPlan.channelCount > 1 ? 'canaux' : 'canal'} · {selectedPlan.addonIA ? 'avec Pack IA' : 'sans Pack IA'}
+            </p>
+            <p style={{ margin: 0 }}>
+              {(getPriceFromGrid(selectedPlan.productTier, selectedPlan.channelCount) ?? 0) + (selectedPlan.addonIA ? ADDON_IA_PRICE_EUR : 0)} € HT/mois si vous souscrivez après l’essai. Aucun abonnement payant n’est activé à l’inscription.
+            </p>
+          </div>
+        )}
 
         {hasGoogleAuth && (
           <>

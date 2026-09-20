@@ -7,6 +7,7 @@ import { Link } from "@/i18n/routing";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import { formatCurrency } from "@/lib/format";
 import { getCurrencyForLocale } from "@/config/plans";
+import { buildPlanRegistrationHref } from "@/lib/plan-selection";
 import { trackEvent } from "@/components/analytics/GoogleAnalytics";
 import {
   PRODUCT_TIERS,
@@ -562,7 +563,7 @@ export default function TarifsPage() {
                     )}
                   </ul>
                   <Link
-                    href="/register"
+                    href={buildPlanRegistrationHref({ productTier, channelCount, addonIA })}
                     className="tarifs-cta-primary"
                     onClick={() => trackEvent("begin_checkout", {
                       currency: "EUR",

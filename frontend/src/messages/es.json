@@ -461,7 +461,7 @@
     "titleEnd": "e invisibles en Shopping",
     "description": "FeedPlug detecta las fichas bloqueadas, corrige los errores de conformidad y publica un feed limpio en Google Shopping, Meta y una decena de canales (Cdiscount, Rakuten, TikTok…) — para volver a poner tus productos delante de los compradores, no para hacerte perder el tiempo.",
     "ctaButton": "Comenzar mi prueba gratuita",
-    "ctaSub": "14 días de prueba gratuita · Sin tarjeta de crédito",
+    "ctaSub": "30 días de prueba gratuita · Sin tarjeta de crédito",
     "logosLabel": "Compatible con tus canales de venta",
     "channels": "Google Shopping · Meta · Cdiscount · Rakuten · TikTok · Bing · Pinterest · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Elige el número de productos y de canales. Tu plan se adapta — y tú mantienes el control.",
     "badge1": "Ahorro de tiempo en la preparación de feeds",
     "badge2": "Conformidad GMC, Meta, Cdiscount",
-    "badge3": "Prueba 14 días, sin tarjeta",
+    "badge3": "Prueba 30 días, sin tarjeta",
     "configureTitle": "Configura tu plan",
     "mostPopular": "El más elegido",
     "comingSoon": "Próximamente",
@@ -564,7 +564,7 @@
     "viewGridSummary": "Ver la grilla de precios (IVA no incl. / mes)",
     "products": "Productos",
     "addonGridNote": "Add-on Pack IA (títulos + imágenes): +49 € IVA no incl. / mes. Todos los precios en euros IVA no incl.",
-    "trialNote": "14 días de prueba gratuita, sin tarjeta. Facturación por transferencia o proforma."
+    "trialNote": "30 días de prueba gratuita, sin tarjeta. Suscripción con tarjeta o domiciliación SEPA mediante Stripe."
   },
   "integrations": {
     "title": "Integraciones y canales",
@@ -634,7 +634,7 @@
       },
       {
         "q": "¿Hay una prueba gratuita?",
-        "a": "Sí, 14 días de prueba gratuita sin tarjeta de crédito. Puedes probar todas las funciones: importación, scoring, enriquecimiento IA y exportación multi-canal."
+        "a": "Sí, 30 días de prueba gratuita sin tarjeta de crédito. Puedes probar la importación, el scoring, el enriquecimiento IA y la exportación multi-canal dentro de los límites de la prueba y las cuotas de IA. La prueba de Shopify sigue las condiciones indicadas en Shopify."
       }
     ]
   },
@@ -1100,13 +1100,13 @@
   },
   "midCta": {
     "title": "¿Listo para simplificar tus feeds de producto?",
-    "trust": "14 días de prueba gratuita · Sin tarjeta de crédito · Configuración en 5 min"
+    "trust": "30 días de prueba gratuita · Sin tarjeta de crédito · Configuración en 5 min"
   },
   "finalCta": {
     "title": "Tus competidores ya optimizan sus feeds.",
     "titleHighlight": "¿Y tú?",
     "subtitle": "Cada día sin FeedPlug son productos rechazados, ventas perdidas y tiempo desperdiciado.",
     "button": "Comenzar mi prueba gratuita",
-    "trust": "Configuración en 5 min · 14 días de prueba gratuita · Sin tarjeta de crédito"
+    "trust": "Configuración en 5 min · 30 días de prueba gratuita · Sin tarjeta de crédito"
   }
 }

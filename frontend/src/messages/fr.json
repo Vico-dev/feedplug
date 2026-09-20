@@ -461,7 +461,7 @@
     "titleEnd": "et invisibles sur Shopping",
     "description": "FeedPlug détecte les fiches bloquées, corrige les erreurs de conformité et publie un flux propre sur Google Shopping, Meta et une dizaine de canaux (Cdiscount, Rakuten, TikTok…) — pour remettre vos produits en diffusion, pas pour vous faire perdre du temps.",
     "ctaButton": "Démarrer mon essai gratuit",
-    "ctaSub": "14 jours d'essai gratuit · Sans carte bancaire",
+    "ctaSub": "30 jours d'essai gratuit · Sans carte bancaire",
     "logosLabel": "Compatible avec vos canaux de vente",
     "channels": "Google Shopping · Meta · Cdiscount · Rakuten · TikTok · Bing · Pinterest · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Choisissez le nombre de produits et de canaux. Votre forfait s'adapte — et vous gardez le contrôle.",
     "badge1": "Gain de temps sur la prépa des flux",
     "badge2": "Conformité GMC, Meta, Cdiscount",
-    "badge3": "14 jours d'essai gratuit, sans CB",
+    "badge3": "30 jours d'essai gratuit, sans CB",
     "configureTitle": "Configurez votre forfait",
     "mostPopular": "Le plus choisi",
     "comingSoon": "Bientôt",
@@ -564,7 +564,7 @@
     "viewGridSummary": "Voir la grille des prix (HT / mois)",
     "products": "Produits",
     "addonGridNote": "Add-on Pack IA (titres + images) : +49 € HT / mois. Tous les prix en euros HT.",
-    "trialNote": "14 jours d'essai gratuit, sans carte bancaire. Facturation par virement ou proforma."
+    "trialNote": "30 jours d'essai gratuit, sans carte bancaire. Souscription par carte bancaire ou prélèvement SEPA via Stripe."
   },
   "integrations": {
     "title": "Intégrations et canaux",
@@ -634,7 +634,7 @@
       },
       {
         "q": "Y a-t-il un essai gratuit ?",
-        "a": "Oui, 14 jours d'essai gratuit sans carte bancaire. Vous pouvez tester toutes les fonctionnalités : import, scoring, enrichissement IA et export multi-canal."
+        "a": "Oui, 30 jours d'essai gratuit sans carte bancaire. Vous pouvez tester l’import, le scoring, l’enrichissement IA et l’export multi-canal dans les limites de l’essai et des quotas IA. L’essai Shopify suit les conditions affichées dans Shopify."
       }
     ]
   },
@@ -1100,13 +1100,13 @@
   },
   "midCta": {
     "title": "Prêt à simplifier vos flux produits ?",
-    "trust": "14 jours d'essai gratuit · Sans carte bancaire · Configuration en 5 min"
+    "trust": "30 jours d'essai gratuit · Sans carte bancaire · Configuration en 5 min"
   },
   "finalCta": {
     "title": "Vos concurrents optimisent déjà leurs flux.",
     "titleHighlight": "Et vous ?",
     "subtitle": "Chaque jour sans FeedPlug, ce sont des produits rejetés, des ventes manquées et du temps perdu.",
     "button": "Démarrer mon essai gratuit",
-    "trust": "Configuration en 5 min · 14 jours d'essai gratuit · Sans carte bancaire"
+    "trust": "Configuration en 5 min · 30 jours d'essai gratuit · Sans carte bancaire"
   }
 }

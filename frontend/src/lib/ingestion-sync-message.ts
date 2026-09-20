@@ -3,6 +3,7 @@
  * afin qu'il comprenne exactement ce qui s'est passé (succès ou échec).
  */
 export interface IngestionRunResponse {
+  status?: string;
   totalFetched?: number;
   totalInserted?: number;
   totalUpdated?: number;
@@ -20,12 +21,22 @@ export function getIngestionSyncToastMessage(
   data: IngestionRunResponse,
   context: 'sources' | 'catalogue'
 ): { message: string; type: 'success' | 'error' | 'info' } {
+  if (data.status === 'PENDING' || data.status === 'RUNNING') {
+    return {
+      message: 'L’import continue en arrière-plan. Son résultat sera disponible dans Sources ; attendez sa fin avant de relancer une synchronisation.',
+      type: 'info',
+    };
+  }
   const totalFetched = data.totalFetched ?? 0;
   const totalInserted = data.totalInserted ?? 0;
   const totalUpdated = data.totalUpdated ?? 0;
   const totalSkipped = data.totalSkipped ?? 0;
   const added = totalInserted + totalUpdated;
   const diag = data.diagnostic;
+
+  if (totalFetched === 0 && added === 0 && totalSkipped === 0) {
+    return { message: getIngestionEmptyFileMessage(), type: 'error' };
+  }
 
   if (added > 0) {
     const parts =

@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { CHOOSE_PLAN_DRAFT_KEY, PLAN_SELECTION_KEY, parsePlanSelection } from "@/lib/plan-selection";
 import { apiClient } from "@/lib/api";
 import { ArrowRight, ArrowLeft } from "lucide-react";
 import { trackEvent } from "@/components/analytics/GoogleAnalytics";
@@ -29,8 +30,6 @@ function formatEur(amount: number): string {
     maximumFractionDigits: 2,
   }).format(amount);
 }
-
-const CHOOSE_PLAN_DRAFT_KEY = "feedplug_choose_plan_draft_v1";
 
 /** Configuration mise en avant (« Recommandé ») — équivalent au plan Pro Shopify. */
 const RECOMMENDED_CONFIG = { productTier: 1000 as ProductTier, channelCount: 2 as ChannelCount };
@@ -73,7 +72,7 @@ function ReassuranceBar() {
         color: "var(--ink-3)",
       }}
     >
-      <span style={{ fontWeight: 600, color: "#0a0a0a" }}>14 jours d&apos;essai gratuit</span>
+      <span style={{ fontWeight: 600, color: "#0a0a0a" }}>Essai web de 30 jours à l’inscription</span>
       <span style={{ opacity: 0.5 }}>·</span>
       <span>Sans engagement</span>
       <span style={{ opacity: 0.5 }}>·</span>
@@ -130,6 +129,9 @@ export default function ChoosePlanPage() {
   const [channelCount, setChannelCount] = useState<ChannelCount>(2);
   const [addonIA, setAddonIA] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const hasLocalSelection = useRef(false);
+  const selectionChanged = useRef(false);
   const [error, setError] = useState("");
   const [infoMessage, setInfoMessage] = useState("");
   const [billing, setBilling] = useState({
@@ -175,6 +177,7 @@ export default function ChoosePlanPage() {
 
   /** Applique une carte packagée au configurateur (sans quitter le flux Stripe). */
   const applyPreset = useCallback((preset: (typeof PLAN_PRESETS)[number]) => {
+    selectionChanged.current = true;
     setProductTier(preset.productTier);
     setChannelCount(preset.channelCount);
     setAddonIA(preset.addonIA);
@@ -184,9 +187,10 @@ export default function ChoosePlanPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = window.sessionStorage.getItem(CHOOSE_PLAN_DRAFT_KEY);
+      const raw = window.sessionStorage.getItem(CHOOSE_PLAN_DRAFT_KEY) || window.sessionStorage.getItem(PLAN_SELECTION_KEY);
       if (!raw) return;
       const draft = JSON.parse(raw) as Partial<ChoosePlanDraft>;
+      hasLocalSelection.current = parsePlanSelection(draft) !== null;
       if (draft.step === 1 || draft.step === 2 || draft.step === 3) {
         setStep(draft.step);
       }
@@ -204,6 +208,8 @@ export default function ChoosePlanPage() {
       }
     } catch {
       // Ignorer un brouillon corrompu
+    } finally {
+      setDraftReady(true);
     }
   }, []);
 
@@ -217,6 +223,7 @@ export default function ChoosePlanPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!draftReady) return;
     const draft: ChoosePlanDraft = {
       step,
       productTier,
@@ -224,8 +231,10 @@ export default function ChoosePlanPage() {
       addonIA,
       billing,
     };
-    window.sessionStorage.setItem(CHOOSE_PLAN_DRAFT_KEY, JSON.stringify(draft));
-  }, [step, productTier, channelCount, addonIA, billing]);
+    try {
+      window.sessionStorage.setItem(CHOOSE_PLAN_DRAFT_KEY, JSON.stringify(draft));
+    } catch { /* Stockage privé indisponible. */ }
+  }, [step, productTier, channelCount, addonIA, billing, draftReady]);
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -239,12 +248,20 @@ export default function ChoosePlanPage() {
     let cancelled = false;
     (async () => {
       try {
-        const [billingResponse, companyInfoResponse] = await Promise.all([
+        const [billingResponse, companyInfoResponse, progressResponse] = await Promise.all([
           apiClient.get<BillingFormState | null>("/billing").catch(() => ({ data: null })),
           apiClient.get<CompanyInfoResponse>("/account/company-info").catch(() => ({ data: null })),
+          apiClient.get<{ collectedData?: { planSelection?: unknown } }>("/onboarding/progress").catch(() => ({ data: null })),
         ]);
         if (cancelled) return;
 
+        const savedSelection = parsePlanSelection(progressResponse.data?.collectedData?.planSelection);
+        if (savedSelection && !hasLocalSelection.current && !selectionChanged.current) {
+          setProductTier(savedSelection.productTier);
+          setChannelCount(savedSelection.channelCount);
+          setAddonIA(savedSelection.addonIA);
+          hasLocalSelection.current = true;
+        }
         const billingData = billingResponse.data;
         if (billingData) {
           mergeBillingState(billingData);
@@ -519,7 +536,7 @@ export default function ChoosePlanPage() {
                   <button
                     key={tier}
                     type="button"
-                    onClick={() => setProductTier(tier)}
+                    onClick={() => { selectionChanged.current = true; setProductTier(tier); }}
                     style={{
                       padding: "10px 16px",
                       border: `2px solid ${productTier === tier ? "#0a0a0a" : "var(--line)"}`,
@@ -543,7 +560,7 @@ export default function ChoosePlanPage() {
                   <button
                     key={n}
                     type="button"
-                    onClick={() => setChannelCount(n)}
+                    onClick={() => { selectionChanged.current = true; setChannelCount(n); }}
                     style={{
                       padding: "10px 18px",
                       border: `2px solid ${channelCount === n ? "#0a0a0a" : "var(--line)"}`,
@@ -568,7 +585,7 @@ export default function ChoosePlanPage() {
                 <input
                   type="checkbox"
                   checked={addonIA}
-                  onChange={(e) => setAddonIA(e.target.checked)}
+                  onChange={(e) => { selectionChanged.current = true; setAddonIA(e.target.checked); }}
                   style={{ width: "18px", height: "18px" }}
                 />
                 <span style={{ fontSize: "15px", color: "#0a0a0a" }}>

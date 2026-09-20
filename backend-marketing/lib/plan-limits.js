@@ -63,6 +63,31 @@ const PLAN_FEATURES = {
   },
 };
 
+// Le scoring et l'enrichissement par source secondaire ne consomment pas d'IA.
+// Ils sont inclus dans toutes les tranches V2 ; seule la génération est en option.
+function getPlanFeatures(plan, addonIA = false) {
+  const features = TIER_IDS.includes(plan)
+    ? { ...PLAN_FEATURES.STARTER, aiEnrichment: true, qualityScore: true }
+    : (PLAN_FEATURES[plan] || PLAN_FEATURES.STARTER);
+  const generationIncluded = addonIA || plan === 'PROFESSIONAL' || plan === 'ENTERPRISE';
+  return {
+    ...features,
+    aiEnrichment: features.aiEnrichment || !!addonIA,
+    qualityScore: features.qualityScore || !!addonIA,
+    addonIA: !!generationIncluded,
+  };
+}
+
+function hasWebTrialAccess(account, now = Date.now()) {
+  const trialEndsAt = new Date(account?.trialendsat).getTime();
+  // Un délai de grâce de paiement n'est pas un essai gratuit. Shopify garde
+  // les droits de ses propres abonnements et sa durée d'essai distincte.
+  return account?.billing_provider !== 'SHOPIFY'
+    && !account?.billingstatus
+    && Number.isFinite(trialEndsAt)
+    && trialEndsAt > now;
+}
+
 /**
  * Récupère le plan d'un compte (depuis la BDD).
  * @param {object} prisma - client Prisma
@@ -108,11 +133,13 @@ async function getAccountAddonIA(prisma, accountId) {
   if (!prisma || !accountId) return false;
   try {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT COALESCE(addonia, false) AS addonia, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
+      `SELECT COALESCE(addonia, false) AS addonia, plan, trialendsat, billing_provider, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
     if (isPendingGraceExpired(rows?.[0])) return false;
-    return rows?.[0]?.addonia === true;
+    const account = rows?.[0];
+    return account?.addonia === true || hasWebTrialAccess(account)
+      || account?.plan === 'PROFESSIONAL' || account?.plan === 'ENTERPRISE';
   } catch (e) {
     if (e?.code === '42703') return false;
     if (/billingstatus|paymentgraceuntil/i.test(e?.message || '')) {
@@ -259,21 +286,17 @@ async function checkPlanLimit(prisma, accountId, limitKey, currentCount) {
  * @returns {Promise<{ allowed: boolean, plan: string, message?: string }>}
  */
 async function canUseFeature(prisma, accountId, featureKey) {
-  if (featureKey === 'addonIA') {
-    const allowed = await getAccountAddonIA(prisma, accountId);
-    const plan = await getAccountPlan(prisma, accountId);
-    return {
-      allowed,
-      plan,
-      message: allowed ? undefined : 'Le pack IA (génération titres + images) est disponible en add-on (+49 € HT/mois).',
-    };
-  }
-  const plan = await getAccountPlan(prisma, accountId);
-  const features = PLAN_FEATURES[plan] || PLAN_FEATURES.STARTER;
+  const [plan, addonIA] = await Promise.all([
+    getAccountPlan(prisma, accountId),
+    getAccountAddonIA(prisma, accountId),
+  ]);
+  const features = getPlanFeatures(plan, addonIA);
   const allowed = features[featureKey] === true;
   let message;
-  if (!allowed && (featureKey === 'aiEnrichment' || featureKey === 'qualityScore')) {
-    message = 'Cette fonctionnalité est disponible à partir du plan Professional.';
+  if (!allowed) {
+    message = featureKey === 'addonIA'
+      ? 'Le pack IA (génération titres + images) est disponible en add-on (+49 € HT/mois).'
+      : 'Cette fonctionnalité est incluse dans les forfaits actuels et pendant votre essai. Consultez votre abonnement.';
   }
   return { allowed, plan, message };
 }
@@ -327,8 +350,7 @@ function getPlanCapabilitiesForApi(plan, addonIA = false, maxChannelsFromAccount
   const limits = PLAN_LIMITS[p] || (TIER_MAX_PRODUCTS[p] != null ? { maxProducts: TIER_MAX_PRODUCTS[p], maxFeedSources: null, maxFeeds: null } : PLAN_LIMITS.STARTER);
   const maxChannels = maxChannelsFromAccount === undefined ? MAX_CHANNELS_DEFAULT : maxChannelsFromAccount; // null = illimité (sur devis)
   const limitsWithChannels = { ...limits, maxChannels };
-  const features = PLAN_FEATURES[p] || PLAN_FEATURES.STARTER;
-  const featuresWithAddon = { ...features, addonIA: !!addonIA };
+  const featuresWithAddon = getPlanFeatures(p, addonIA);
   return {
     plan: p,
     limits: limitsWithChannels,

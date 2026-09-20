@@ -5,7 +5,7 @@ import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
 import { getLocalePrefixForLocale, localizeAppHref } from "@/lib/locale-navigation";
 
-const LAST_UPDATED_ISO = "2026-06-11";
+const LAST_UPDATED_ISO = "2026-09-18";
 
 // Entité opérant le service FeedPlug.
 // ⚠️ TODO AVANT SOUMISSION SHOPIFY APP STORE : compléter avec les données
@@ -29,7 +29,7 @@ export default function TermsPage() {
       }
       bullets={[
         isEn ? "Subscription via Shopify Managed Pricing or Stripe depending on signup channel." : "Abonnement via Shopify Managed Pricing ou Stripe selon le canal d'inscription.",
-        isEn ? "14-day free trial on every plan, no commitment, cancel anytime." : "14 jours d'essai gratuit sur tous les plans, sans engagement, résiliable à tout moment.",
+        isEn ? "30-day free trial for web signups; Shopify trial terms are displayed in Shopify. No commitment, cancel anytime." : "30 jours d'essai gratuit à l'inscription web ; conditions d'essai Shopify affichées dans Shopify. Sans engagement, résiliable à tout moment.",
         isEn ? "Read-only access to product data — never customer data or orders." : "Accès en lecture seule aux données produits — jamais aux clients ni commandes.",
         isEn ? "French law applies, dispute resolution before the competent French court." : "Droit français applicable, juridiction française compétente.",
       ]}
@@ -95,7 +95,7 @@ function TermsContent({ isEn, localePrefix }: { isEn: boolean; localePrefix: str
           : "FeedPlug est proposé via des plans définis dans Shopify Partners (Managed Pricing) pour les merchants Shopify, ou directement via Stripe pour les merchants s'inscrivant sur feedplug.com."}
       </p>
       <ul>
-        <li>{isEn ? "All plans include a 14-day free trial." : "Tous les plans incluent un essai gratuit de 14 jours."}</li>
+        <li>{isEn ? "Web signups include a 30-day free trial. Shopify signups follow the trial duration displayed in Shopify (14 days by default)." : "Les inscriptions web incluent un essai gratuit de 30 jours. Les inscriptions Shopify suivent la durée affichée dans Shopify (14 jours par défaut)."}</li>
         <li>{isEn ? "Billing is monthly, recurring, automatically renewed unless cancelled." : "Facturation mensuelle, récurrente, automatiquement renouvelée sauf résiliation."}</li>
         <li>{isEn ? "For Shopify merchants: charges are processed by Shopify Billing and appear on your Shopify bill. Cancelling the Shopify subscription cancels FeedPlug automatically." : "Pour les merchants Shopify : les charges sont gérées par Shopify Billing et apparaissent sur votre facture Shopify. Annuler l'abonnement Shopify annule FeedPlug automatiquement."}</li>
         <li>{isEn ? "For Stripe merchants: charges are processed by Stripe; cancellation from the FeedPlug account interface." : "Pour les merchants Stripe : les charges sont gérées par Stripe ; résiliation depuis l'interface du compte FeedPlug."}</li>

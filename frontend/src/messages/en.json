@@ -461,7 +461,7 @@
     "titleEnd": "and invisible on Shopping",
     "description": "FeedPlug spots blocked listings, fixes compliance errors, and publishes a clean feed to Google Shopping, Meta and about ten channels (Cdiscount, Rakuten, TikTok…) — to get your products back in front of shoppers, not to waste your time.",
     "ctaButton": "Start my free trial",
-    "ctaSub": "14-day free trial · No credit card required",
+    "ctaSub": "30-day free trial · No credit card required",
     "logosLabel": "Compatible with your sales channels",
     "channels": "Google Shopping · Meta · Cdiscount · Rakuten · TikTok · Bing · Pinterest · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Choose your product and channel count. Your plan adapts — and you stay in control.",
     "badge1": "Save time on feed preparation",
     "badge2": "GMC, Meta, Cdiscount compliance",
-    "badge3": "14-day trial, no credit card",
+    "badge3": "30-day trial, no credit card",
     "configureTitle": "Configure your plan",
     "mostPopular": "Most popular",
     "comingSoon": "Coming soon",
@@ -564,7 +564,7 @@
     "viewGridSummary": "View price grid (excl. VAT / month)",
     "products": "Products",
     "addonGridNote": "AI Pack add-on (titles + images): +€49 excl. VAT/month. All prices in EUR excl. VAT.",
-    "trialNote": "14-day free trial, no credit card. Billing by transfer or proforma."
+    "trialNote": "30-day free trial, no credit card. Subscribe by card or SEPA direct debit via Stripe."
   },
   "integrations": {
     "title": "Integrations and channels",
@@ -634,7 +634,7 @@
       },
       {
         "q": "Is there a free trial?",
-        "a": "Yes, 14-day free trial with no credit card required. You can test all features: import, scoring, AI enrichment, and multi-channel export."
+        "a": "Yes, 30-day free trial with no credit card required. You can test import, scoring, AI enrichment, and multi-channel export within the trial limits and AI quotas. Shopify trials follow the terms displayed in Shopify."
       }
     ]
   },
@@ -1100,13 +1100,13 @@
   },
   "midCta": {
     "title": "Ready to simplify your product feeds?",
-    "trust": "14-day free trial · No credit card · Setup in 5 min"
+    "trust": "30-day free trial · No credit card · Setup in 5 min"
   },
   "finalCta": {
     "title": "Your competitors are already optimizing their feeds.",
     "titleHighlight": "Are you?",
     "subtitle": "Every day without FeedPlug means rejected products, missed sales, and wasted time.",
     "button": "Start my free trial",
-    "trust": "Setup in 5 min · 14-day free trial · No credit card"
+    "trust": "Setup in 5 min · 30-day free trial · No credit card"
   }
 }

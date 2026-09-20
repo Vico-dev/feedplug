@@ -6,6 +6,7 @@ const {
   checkChannelLimit,
   checkPlanLimit,
   getAccountPlan,
+  getAccountAddonIA,
   getPlanCapabilitiesForApi,
 } = require('../../lib/plan-limits');
 
@@ -77,4 +78,58 @@ test('canUseFeature exposes addon IA and plan capabilities consistently', async 
   assert.equal(capabilities.features.addonIA, true);
   assert.equal(capabilities.limits.maxProducts, 500);
   assert.equal(capabilities.limits.maxChannels, 4);
+});
+
+function accountPrisma(account) {
+  return { async $queryRawUnsafe() { return [account]; } };
+}
+
+test('all V2 tiers include scores and secondary sources; paid generation requires the pack', async () => {
+  for (const tier of [100, 500, 1000, 2500, 10000, 50000]) {
+    for (const addonia of [false, true]) {
+      const plan = `TIER_${tier}`;
+      const prisma = accountPrisma({ plan, addonia, billingstatus: 'active' });
+      const capabilities = getPlanCapabilitiesForApi(plan, addonia, 3);
+      for (const feature of ['qualityScore', 'aiEnrichment', 'addonIA']) {
+        const expected = feature === 'addonIA' ? addonia : true;
+        const result = await canUseFeature(prisma, 'acc', feature);
+        assert.equal(result.allowed, expected, `${plan} ${feature}, pack=${addonia}`);
+        assert.equal(capabilities.features[feature], expected);
+        assert.doesNotMatch(result.message || '', /Professional/);
+      }
+    }
+  }
+});
+
+test('a new web trial grants generation and diagnostics only while active', async () => {
+  const account = { plan: 'STARTER', addonia: false, billingstatus: null, billing_provider: 'STRIPE' };
+  for (const active of [true, false]) {
+    const prisma = accountPrisma({ ...account, trialendsat: new Date(Date.now() + (active ? 86400000 : -86400000)) });
+    for (const feature of ['addonIA', 'aiEnrichment', 'qualityScore']) {
+      assert.equal((await canUseFeature(prisma, 'trial', feature)).allowed, active);
+      const apiCapabilities = getPlanCapabilitiesForApi('STARTER', await getAccountAddonIA(prisma, 'trial'));
+      assert.equal(apiCapabilities.features[feature], active);
+    }
+  }
+});
+
+test('Shopify trials and payment grace are not mistaken for a web IA trial', async () => {
+  for (const overrides of [
+    { billing_provider: 'SHOPIFY' },
+    { billingstatus: 'pending', paymentgraceuntil: new Date(Date.now() + 86400000) },
+    { billingstatus: 'payment_failed', paymentgraceuntil: null },
+  ]) {
+    const prisma = accountPrisma({ plan: 'STARTER', addonia: false, trialendsat: new Date(Date.now() + 86400000), ...overrides });
+    assert.equal((await canUseFeature(prisma, 'trial', 'addonIA')).allowed, false);
+  }
+});
+
+test('legacy Professional and Enterprise include IA, but expired payment grace revokes access', async () => {
+  for (const plan of ['PROFESSIONAL', 'ENTERPRISE']) {
+    const prisma = accountPrisma({ plan, addonia: false, billingstatus: 'active' });
+    assert.equal((await canUseFeature(prisma, 'legacy', 'addonIA')).allowed, true);
+    assert.equal(getPlanCapabilitiesForApi(plan, false).features.addonIA, true);
+    const blocked = accountPrisma({ plan, addonia: true, billingstatus: 'payment_failed', paymentgraceuntil: '2020-01-01' });
+    assert.equal((await canUseFeature(blocked, 'legacy', 'addonIA')).allowed, false);
+  }
 });
