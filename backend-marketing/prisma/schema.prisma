@@ -178,6 +178,9 @@ model FeedItem {
   mpn             String?
   condition       String?
   customFields    Json?      @map("customfields")
+  lastSeenAt      DateTime?  @map("lastseenat")
+  sourceActive    Boolean    @default(true) @map("sourceactive")
+  sourceAbsentAt  DateTime?  @map("sourceabsentat")
 
   // Comparateur CSS : rattachement à un produit canonique (chaque FeedItem = une offre marchand).
   groupId         String?       @map("groupid")
@@ -275,6 +278,11 @@ model IngestionRun {
   totalInserted Int              @default(0) @map("totalinserted")
   totalUpdated  Int              @default(0) @map("totalupdated")
   totalSkipped  Int              @default(0) @map("totalskipped")
+  totalUnchanged Int             @default(0) @map("totalunchanged")
+  totalArchived Int              @default(0) @map("totalarchived")
+  totalReactivated Int           @default(0) @map("totalreactivated")
+  reconciliationStatus String?   @map("reconciliationstatus")
+  reconciliationMessage String?  @map("reconciliationmessage")
   errorMessage  String?          @map("errormessage")
 
   errors        FeedError[]

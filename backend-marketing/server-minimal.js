@@ -1988,7 +1988,7 @@ async function verifyItemAccess(itemId, accountId) {
   if (!prismaReady || !prisma) return false;
   try {
     const result = await prisma.$queryRawUnsafe(
-      `SELECT i.id FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id WHERE i.id = $1::text AND f.accountid = $2::text`,
+      `SELECT i.id FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id WHERE i.id = $1::text AND f.accountid = $2::text AND i.sourceactive = true`,
       itemId, accountId
     );
     return result && result.length > 0;

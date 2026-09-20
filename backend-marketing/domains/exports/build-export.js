@@ -117,7 +117,7 @@ async function buildFeedExport({
            contenthash AS "contentHash", createdat AS "createdAt",
            gtin, mpn, condition, customfields
     FROM "FeedItem"
-    WHERE feedid = $1::text ${excludeOverrides}
+    WHERE feedid = $1::text AND sourceactive = true ${excludeOverrides}
     ORDER BY createdat DESC
     LIMIT $2::int
   `, id, boundedLimit);

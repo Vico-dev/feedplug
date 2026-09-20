@@ -273,6 +273,8 @@ function getLatestRunSummary(feed?: Feed, locale = 'fr-FR') {
   const updated = Number(run.totalUpdated ?? 0);
   const fetched = Number(run.totalFetched ?? 0);
   const skipped = Number(run.totalSkipped ?? 0);
+  const archived = Number(run.totalArchived ?? 0);
+  const reactivated = Number(run.totalReactivated ?? 0);
   const changed = inserted + updated;
 
   if (run.status === 'FAILED') {
@@ -287,13 +289,29 @@ function getLatestRunSummary(feed?: Feed, locale = 'fr-FR') {
     };
   }
 
-  if (changed > 0) {
+  if (changed > 0 || archived > 0 || reactivated > 0) {
+    const parts = [
+      inserted > 0 ? `${inserted} importé(s)` : null,
+      updated > 0 ? `${updated} mis à jour` : null,
+      archived > 0 ? `${archived} archivé(s)` : null,
+      reactivated > 0 ? `${reactivated} réactivé(s)` : null,
+    ].filter(Boolean);
     return {
       tone: 'var(--success)',
       bg: 'var(--success-bg)',
       border: '#BBF7D0',
       label: 'Dernière synchro utile',
-      text: `${inserted} importé(s), ${updated} mis à jour • ${finishedAt}`,
+      text: `${parts.join(', ')} • ${finishedAt}`,
+    };
+  }
+
+  if (run.reconciliationStatus === 'SKIPPED_SUSPICIOUS' || run.reconciliationStatus === 'SKIPPED_CONCURRENT') {
+    return {
+      tone: 'var(--warning)',
+      bg: 'var(--warning-bg)',
+      border: '#FDE68A',
+      label: run.reconciliationStatus === 'SKIPPED_CONCURRENT' ? 'Synchronisations simultanées' : 'Flux incomplet détecté',
+      text: run.reconciliationMessage || `Les produits absents ont été conservés • ${finishedAt}`,
     };
   }
 

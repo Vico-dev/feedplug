@@ -180,6 +180,7 @@ function createJobHandlers(deps) {
                  customfields, gtin, mpn, price, currency
           FROM "FeedItem"
           WHERE feedid = $1::text
+            AND sourceactive = true
             AND (
               customfields IS NULL
               OR customfields->'optimized'->'gmc'->>'title' IS NULL

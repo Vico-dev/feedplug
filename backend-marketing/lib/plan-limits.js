@@ -327,7 +327,7 @@ async function countProductsForAccount(prisma, accountId) {
   if (!prisma || !accountId) return 0;
   try {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT COUNT(*)::int AS c FROM "FeedItem" i JOIN "Feed" f ON f.id = i.feedid WHERE f.accountid = $1::text`,
+      `SELECT COUNT(*)::int AS c FROM "FeedItem" i JOIN "Feed" f ON f.id = i.feedid WHERE f.accountid = $1::text AND i.sourceactive = true`,
       accountId
     );
     return rows?.[0]?.c ?? 0;

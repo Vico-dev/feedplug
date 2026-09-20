@@ -36,6 +36,11 @@ export interface FeedLatestRun {
   totalInserted?: number | null;
   totalUpdated?: number | null;
   totalSkipped?: number | null;
+  totalUnchanged?: number | null;
+  totalArchived?: number | null;
+  totalReactivated?: number | null;
+  reconciliationStatus?: string | null;
+  reconciliationMessage?: string | null;
   errorMessage?: string | null;
   finishedAt?: string | null;
 }

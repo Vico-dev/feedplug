@@ -276,7 +276,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 
 	const run = { id: runId, feedId: feed.id, status: 'RUNNING', startedAt: new Date(now) };
 
-	let totalFetched = 0, totalInserted = 0, totalUpdated = 0, totalSkipped = 0;
+	let totalFetched = 0, totalInserted = 0, totalUpdated = 0, totalSkipped = 0, totalUnchanged = 0;
 	// Identifiants VUS dans le flux — y compris les produits inchangés, que l'ingestion
 	// skippe (donc dont `updatedat` ne bouge pas). C'est le seul marqueur fiable de
 	// « présent dans le flux », et il conditionne la purge des produits délistés.
@@ -729,6 +729,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 							console.log(`⏭️  Produit ${i+1} SKIP (customFields identiques, ${existingCustomFieldsCount} champs)`);
 						}
 						totalSkipped++;
+						totalUnchanged++;
 					}
 				}
 
@@ -830,11 +831,27 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 		await flushPendingWrites();
 
 		const finishedAt = new Date().toISOString();
-		await prisma.$executeRawUnsafe(`
-			UPDATE "IngestionRun"
-			SET status = $1::text, finishedat = $2::timestamptz, totalfetched = $3::int, totalinserted = $4::int, totalupdated = $5::int, totalskipped = $6::int
-			WHERE id = $7::text
-		`, 'SUCCESS', finishedAt, totalFetched, totalInserted, totalUpdated, totalSkipped, run.id);
+		const runSeenAt = new Date();
+		const seenList = Array.from(seenOriginIds);
+		let reconciliation = {
+			status: 'ERROR',
+			message: 'La présence des produits n’a pas pu être réconciliée. Aucun produit absent n’a été archivé.',
+			archived: 0,
+			reactivated: 0,
+		};
+		try {
+			const { reconcileSourcePresence } = require('../domains/ingestion/source-presence');
+			reconciliation = await reconcileSourcePresence(prisma, {
+				feedId: feed.id,
+				runId: run.id,
+				runStartedAt: now,
+				seenOriginIds: seenList,
+			});
+			console.log(`🗂️  Présence source: ${reconciliation.status} — archivés=${reconciliation.archived}, réactivés=${reconciliation.reactivated}. ${reconciliation.message}`);
+		} catch (seenErr) {
+			console.warn('⚠️  Réconciliation de présence non appliquée (migrations 072/077 ?):', seenErr.message);
+			reconciliation.message = `${reconciliation.message} (${String(seenErr.message || seenErr).substring(0, 300)})`;
+		}
 
 		// Mettre à jour lastRunAt de la source associée au feed
 		try {
@@ -856,7 +873,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			const { updateAdvancedQualityScore } = require('../scoring/quality-advanced');
 			const limit = Math.min(totalInserted + totalUpdated, 1000); // Limiter à 1000 pour éviter les timeouts
 			const itemsToScore = await prisma.$queryRawUnsafe(`
-				SELECT * FROM "FeedItem" WHERE feedid = $1::text ORDER BY updatedat DESC LIMIT $2::int
+				SELECT * FROM "FeedItem" WHERE feedid = $1::text AND sourceactive = true ORDER BY updatedat DESC LIMIT $2::int
 			`, feed.id, limit);
 
 			let scoredCount = 0;
@@ -907,7 +924,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				SELECT ROUND(AVG(ps.qualityscore))::int as avgscore
 				FROM "ProductScore" ps
 				JOIN "FeedItem" fi ON fi.id = ps.itemid
-				WHERE fi.feedid = $1::text
+				WHERE fi.feedid = $1::text AND fi.sourceactive = true
 			`, feed.id);
 			const avgScoreAfter = avgResult?.[0]?.avgscore ?? null;
 			if (avgScoreAfter != null) {
@@ -920,24 +937,23 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			console.warn('⚠️  avg_score_after non mis à jour:', avgErr.message?.substring(0, 80));
 		}
 
-		// Marque VUS tous les produits présents dans ce flux — y compris les inchangés, que
-		// l'ingestion skippe (leur `updatedat` ne bouge pas). C'est ce marqueur, et non
-		// `updatedat`, qui permet ensuite de distinguer « délisté » de « prix stable ».
-		// Défensif : no-op tant que la migration 072 n'est pas appliquée.
-		const runSeenAt = new Date();
-		const seenList = Array.from(seenOriginIds);
-		try {
-			const CHUNK = 5000;
-			for (let s = 0; s < seenList.length; s += CHUNK) {
-				await prisma.$executeRawUnsafe(
-					`UPDATE "FeedItem" SET lastseenat = $1::timestamptz
-					 WHERE feedid = $2::text AND originid = ANY($3::text[])`,
-					runSeenAt.toISOString(), feed.id, seenList.slice(s, s + CHUNK),
-				);
-			}
-		} catch (seenErr) {
-			console.warn('⚠️  lastseenat non mis à jour (migration 072 appliquée ?):', seenErr.message);
-		}
+		await prisma.$executeRawUnsafe(`
+			UPDATE "IngestionRun"
+			SET status = $1::text,
+				finishedat = $2::timestamptz,
+				totalfetched = $3::int,
+				totalinserted = $4::int,
+				totalupdated = $5::int,
+				totalskipped = $6::int,
+				totalunchanged = $7::int,
+				totalarchived = $8::int,
+				totalreactivated = $9::int,
+				reconciliationstatus = $10::text,
+				reconciliationmessage = $11::text
+			WHERE id = $12::text
+		`, 'SUCCESS', finishedAt, totalFetched, totalInserted, totalUpdated, totalSkipped,
+			totalUnchanged, reconciliation.archived, reconciliation.reactivated,
+			reconciliation.status, reconciliation.message, run.id);
 
 		// Comparateur CSS : réconcilier les offres avec leur produit canonique (ProductGroup).
 		// Gardé par compte « comparator » (env COMPARATOR_ACCOUNT_ID) → no-op pour l'ingestion client.
@@ -1016,7 +1032,19 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 			diagnostic.skipReasonMessage = 'Le fichier est vide ou n\'a pas de ligne d\'en-têtes valide. Utilisez un CSV/TSV avec une première ligne contenant les noms des colonnes (ex: Title, ID, Link, Price).';
 		}
 
-		return { runId: run.id, totalFetched, totalInserted, totalUpdated, totalSkipped, diagnostic };
+		return {
+			runId: run.id,
+			totalFetched,
+			totalInserted,
+			totalUpdated,
+			totalSkipped,
+			totalUnchanged,
+			totalArchived: reconciliation.archived,
+			totalReactivated: reconciliation.reactivated,
+			reconciliationStatus: reconciliation.status,
+			reconciliationMessage: reconciliation.message,
+			diagnostic,
+		};
 	} catch (e) {
 		await prisma.$executeRawUnsafe(`
 			UPDATE "IngestionRun"

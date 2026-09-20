@@ -561,7 +561,7 @@ async function applyRulesOnIngestion(prisma, feedId, accountId, createRevision) 
   const items = await prisma.$queryRawUnsafe(`
     SELECT i.*, i.feedid
     FROM "FeedItem" i
-    WHERE i.feedid = $1::text
+    WHERE i.feedid = $1::text AND i.sourceactive = true
   `, feedId);
   if (!items || items.length === 0) return { applied: 0, excluded: 0, rulesCount: activeRules.length };
   const itemsToProcess = items.map(it => {

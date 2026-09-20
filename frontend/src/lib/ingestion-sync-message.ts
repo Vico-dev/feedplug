@@ -8,6 +8,11 @@ export interface IngestionRunResponse {
   totalInserted?: number;
   totalUpdated?: number;
   totalSkipped?: number;
+  totalUnchanged?: number;
+  totalArchived?: number;
+  totalReactivated?: number;
+  reconciliationStatus?: string;
+  reconciliationMessage?: string;
   diagnostic?: {
     sampleColumns?: string[];
     skipReason?: string | null;
@@ -31,8 +36,15 @@ export function getIngestionSyncToastMessage(
   const totalInserted = data.totalInserted ?? 0;
   const totalUpdated = data.totalUpdated ?? 0;
   const totalSkipped = data.totalSkipped ?? 0;
+  const totalArchived = data.totalArchived ?? 0;
+  const totalReactivated = data.totalReactivated ?? 0;
   const added = totalInserted + totalUpdated;
   const diag = data.diagnostic;
+  const presenceParts = [
+    totalArchived > 0 ? `${totalArchived} produit(s) absent(s) archivé(s)` : null,
+    totalReactivated > 0 ? `${totalReactivated} produit(s) réactivé(s)` : null,
+  ].filter(Boolean);
+  const presenceSuffix = presenceParts.length > 0 ? ` ${presenceParts.join(', ')}.` : '';
 
   if (totalFetched === 0 && added === 0 && totalSkipped === 0) {
     return { message: getIngestionEmptyFileMessage(), type: 'error' };
@@ -45,7 +57,18 @@ export function getIngestionSyncToastMessage(
         : totalInserted > 0
           ? `${totalInserted} produit(s) importé(s).`
           : `${totalUpdated} produit(s) mis à jour.`;
-    return { message: parts, type: 'success' };
+    return { message: `${parts}${presenceSuffix}`, type: 'success' };
+  }
+
+  if (presenceParts.length > 0) {
+    return { message: `Synchronisation terminée. ${presenceParts.join(', ')}.`, type: 'success' };
+  }
+
+  if (data.reconciliationStatus === 'SKIPPED_SUSPICIOUS' || data.reconciliationStatus === 'SKIPPED_CONCURRENT') {
+    return {
+      message: data.reconciliationMessage || 'Les produits absents ont été conservés par sécurité.',
+      type: 'info',
+    };
   }
 
   if (totalFetched > 0 && totalSkipped === 0) {

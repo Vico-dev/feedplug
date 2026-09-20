@@ -23,7 +23,7 @@ function buildCsv(rows) {
 // Stub Prisma instrumenté : compte les requêtes par "type" pour prouver l'absence
 // de SELECT par produit et le bornage du préchargement à la tranche.
 function createInstrumentedPrisma(existing) {
-  const stats = { perProductSelect: 0, bulkPreload: 0, fullFeedPreload: 0, preloadIdCounts: [], inserts: 0, updates: 0, otherSelect: 0, lastSeenBulk: 0 };
+  const stats = { perProductSelect: 0, bulkPreload: 0, fullFeedPreload: 0, preloadIdCounts: [], inserts: 0, updates: 0, otherSelect: 0, lastSeenBulk: 0, sourcePresenceArchive: 0 };
   const existingRows = existing.map((e, i) => ({
     id: `existing-${i}`,
     feedid: 'f1',
@@ -53,6 +53,12 @@ function createInstrumentedPrisma(existing) {
         stats.perProductSelect++;
         return [];
       }
+      if (/COUNT\(\*\)::int AS n[\s\S]*sourceactive = true/.test(s)) {
+        return [{ n: existingRows.length }];
+      }
+      if (/COUNT\(\*\)::int AS n[\s\S]*sourceactive = false/.test(s)) {
+        return [{ n: 0 }];
+      }
       stats.otherSelect++;
       return [];
     },
@@ -63,6 +69,7 @@ function createInstrumentedPrisma(existing) {
       // (jamais une par produit). Compté à part pour ne pas le confondre avec les
       // mises à jour de produits.
       else if (/^\s*UPDATE "FeedItem"\s+SET lastseenat/.test(s)) stats.lastSeenBulk++;
+      else if (/SET sourceactive = false/.test(s)) stats.sourcePresenceArchive++;
       else if (/^\s*UPDATE "FeedItem"/.test(s)) stats.updates++;
       return 1;
     },

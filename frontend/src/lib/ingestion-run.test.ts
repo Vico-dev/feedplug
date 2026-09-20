@@ -66,4 +66,27 @@ describe('tracking an import', () => {
     expect(getIngestionSyncToastMessage({ totalFetched: 0 }, 'sources').message).toContain('Aucune ligne lue');
     expect(getIngestionSyncToastMessage({ status: 'PENDING' }, 'sources').type).toBe('info');
   });
+
+  it('résume les produits archivés et réactivés', () => {
+    const result = getIngestionSyncToastMessage({
+      totalFetched: 18,
+      totalInserted: 1,
+      totalArchived: 3,
+      totalReactivated: 2,
+    }, 'sources');
+    expect(result.type).toBe('success');
+    expect(result.message).toContain('3 produit(s) absent(s) archivé(s)');
+    expect(result.message).toContain('2 produit(s) réactivé(s)');
+  });
+
+  it('explique pourquoi une chute suspecte ne désactive rien', () => {
+    const result = getIngestionSyncToastMessage({
+      totalFetched: 10,
+      totalSkipped: 10,
+      reconciliationStatus: 'SKIPPED_SUSPICIOUS',
+      reconciliationMessage: 'Flux potentiellement incomplet : aucun produit existant n’a été archivé.',
+    }, 'sources');
+    expect(result.type).toBe('info');
+    expect(result.message).toContain('aucun produit existant n’a été archivé');
+  });
 });

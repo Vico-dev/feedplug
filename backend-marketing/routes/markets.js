@@ -622,7 +622,7 @@ app.get('/api/v1/markets/:marketId/preview', authenticateToken, async (req, res)
       `SELECT i.id, i.title, i.descriptionhtml, i.descriptiontext, i.brand, i.sku, i.imageurl, i.url, i.price, i.currency
        FROM "FeedItem" i
        JOIN "Feed" f ON f.id = i.feedid
-       WHERE i.id = $1::text AND f.accountid = $2::text
+       WHERE i.id = $1::text AND f.accountid = $2::text AND i.sourceactive = true
        LIMIT 1`,
       productId,
       accountId

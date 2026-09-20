@@ -166,6 +166,7 @@ function createAmazonPush(deps) {
                brand, sku, price, currency, inventory, customfields, gtin, mpn
         FROM "FeedItem"
         WHERE feedid = $1::text
+          AND sourceactive = true
           ${legacyAmazonFilter}
       `,
       feedId
@@ -195,6 +196,7 @@ function createAmazonPush(deps) {
             )::int AS amazon_disabled
           FROM "FeedItem"
           WHERE feedid = $1::text
+            AND sourceactive = true
         `,
         feedId
       );
