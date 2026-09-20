@@ -64,12 +64,12 @@ function getCap(plan, kind) {
  * @param {number} [requestedCount=1] - nombre d'opérations qu'on s'apprête à faire
  * @returns {Promise<{ allowed: boolean, used: number, cap: number, remaining: number, plan: string, kind: string, requested: number, period: string }>}
  */
-async function checkAiQuota(prisma, accountId, kind, requestedCount = 1) {
+async function checkAiQuota(prisma, accountId, kind, requestedCount = 1, options = {}) {
   const k = normalizeKind(kind);
   const period = currentPeriod();
   const requested = Number.isFinite(requestedCount) && requestedCount > 0 ? Math.floor(requestedCount) : 1;
 
-  const plan = await getAccountPlan(prisma, accountId);
+  const plan = await getAccountPlan(prisma, accountId, options);
   const cap = getCap(plan, k);
   const usage = await getAiUsageByKind(prisma, accountId, period);
   const used = usage[k] || 0;

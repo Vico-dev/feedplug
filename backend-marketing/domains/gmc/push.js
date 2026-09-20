@@ -349,6 +349,32 @@ function createGmcPush(deps) {
     );
     const itemsBeforeDestFilter = items.length;
     items = await filterItemsForDestinationActivation(items, destinationContext);
+
+    // Le push direct doit produire exactement le même catalogue que l'export
+    // CSV : règles globales, règles GMC et règles de destination sont évaluées
+    // dans l'ordre avant la traduction et l'envoi Merchant API.
+    try {
+      const { applyRules, getActiveRules } = require('../../rules/engine');
+      const rules = await prisma.$queryRawUnsafe(`
+        SELECT id, conditionjson, actionjson, feedids, channelids, priority, isactive, startdate, enddate
+        FROM "Rule"
+        WHERE accountid = $1::text AND isactive = true
+        ORDER BY priority ASC, createdat DESC
+      `, accountId);
+      const activeRules = getActiveRules(rules);
+      const itemsCopy = items.map(item => ({
+        ...item,
+        customfields: typeof item.customfields === 'string'
+          ? JSON.parse(item.customfields || '{}')
+          : (item.customfields || {}),
+      }));
+      applyRules(itemsCopy, activeRules, feedId, 'gmc', {
+        destinationId: destinationContext?.id || null,
+      });
+      items = itemsCopy.filter(item => !item._excluded);
+    } catch (rulesError) {
+      console.warn('⚠️ Règles non appliquées au push GMC:', rulesError?.message);
+    }
     console.log(`[gmc-push] account=${accountId} feed=${feedId} merchantId=${conn.merchantid} itemsAfterSqlFilter=${itemsBeforeDestFilter} itemsAfterDestActivation=${items.length} destinationContext=${destinationContext ? destinationContext.slug || destinationContext.id : 'default'}`);
 
     // Traduction par marché — best-effort.

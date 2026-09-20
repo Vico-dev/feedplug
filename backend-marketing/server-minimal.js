@@ -6465,6 +6465,7 @@ registerEnrichmentRoutes(app, {
   bucketName,
   normalizePlatformKey,
   canUseFeature,
+  isStaffUser,
   trackAiUsage,
   verifyItemAccess,
   getDestinationPushContext,
@@ -6524,6 +6525,7 @@ registerAccountSettingsRoutes(app, {
   getAccountMaxChannels,
   getAccountPlan,
   getPlanCapabilitiesForApi,
+  isStaffUser,
   requirePrismaForRequest,
 });
 
@@ -6586,6 +6588,7 @@ registerOptimizationRoutes(app, {
   getPrismaReady: () => prismaReady,
   authenticateToken,
   canUseFeature,
+  isStaffUser,
   checkAiQuota,
   optimizeTitleWithAI,
   quotaMessage,

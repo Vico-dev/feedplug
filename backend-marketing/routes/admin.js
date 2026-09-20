@@ -135,7 +135,6 @@ app.patch('/api/v1/admin/accounts/:accountId', authenticateToken, requireStaffAc
       params.push(trialEndsAt === null || trialEndsAt === '' ? null : new Date(trialEndsAt));
       paramIdx++;
     }
-    let addonIASkipped = false;
     if (addonIA !== undefined) {
       setClauses.push(`addonia = $${paramIdx}::boolean`);
       params.push(!!addonIA);
@@ -154,40 +153,10 @@ app.patch('/api/v1/admin/accounts/:accountId', authenticateToken, requireStaffAc
       return res.status(404).json({ message: 'Compte non trouvé' });
     }
 
-    try {
-      await prisma.$executeRawUnsafe(
-        `UPDATE "Account" SET ${setClauses.join(', ')} WHERE id = $1::text`,
-        ...params
-      );
-    } catch (updateErr) {
-      if (addonIA !== undefined && updateErr?.message && /addonia|column.*does not exist|42703/i.test(updateErr.message)) {
-        addonIASkipped = true;
-        const retryClauses = [];
-        const retryParams = [accountId];
-        let ri = 2;
-        if (plan !== undefined) {
-          retryClauses.push(`plan = $${ri}::text`);
-          retryParams.push(plan);
-          ri++;
-        }
-        if (trialEndsAt !== undefined) {
-          retryClauses.push(`trialendsat = $${ri}::timestamptz`);
-          retryParams.push(trialEndsAt === null || trialEndsAt === '' ? null : new Date(trialEndsAt));
-          ri++;
-        }
-        if (retryClauses.length === 0) {
-          return res.status(400).json({ message: 'Indiquez au moins plan ou trialEndsAt pour enregistrer sans Pack IA' });
-        }
-        retryClauses.push('updatedat = NOW()');
-        retryParams.push(accountId);
-        await prisma.$executeRawUnsafe(
-          `UPDATE "Account" SET ${retryClauses.join(', ')} WHERE id = $${ri}::text`,
-          ...retryParams
-        );
-      } else {
-        throw updateErr;
-      }
-    }
+    await prisma.$executeRawUnsafe(
+      `UPDATE "Account" SET ${setClauses.join(', ')} WHERE id = $1::text`,
+      ...params
+    );
 
     let updated;
     try {
@@ -208,7 +177,7 @@ app.patch('/api/v1/admin/accounts/:accountId', authenticateToken, requireStaffAc
     }
     const toIso = (d) => (d && (d.toISOString ? d.toISOString() : d)) || null;
     return res.json({
-      message: addonIASkipped ? 'Compte mis à jour. Pack IA non enregistré : exécutez la migration 024 (colonne addonia) en base.' : 'Compte mis à jour',
+      message: 'Compte mis à jour',
       account: {
         id: updated.id,
         plan: updated.plan || 'STARTER',
@@ -219,6 +188,11 @@ app.patch('/api/v1/admin/accounts/:accountId', authenticateToken, requireStaffAc
     });
   } catch (err) {
     console.error('Erreur PATCH /admin/accounts/:accountId:', err);
+    if (err?.message && /addonia|column.*does not exist|42703/i.test(err.message)) {
+      return res.status(503).json({
+        message: 'Le Pack IA ne peut pas être enregistré : la migration de base de données 024 est absente.',
+      });
+    }
     const msg = err?.message || 'Erreur lors de la mise à jour du compte';
     return res.status(500).json({ message: msg });
   }

@@ -23,15 +23,15 @@ function createPrismaStub(rowsBySql) {
   };
 }
 
-test('getAccountPlan falls back to STARTER when pending grace is expired', async () => {
+test('getAccountPlan suspends normal access but can expose configured entitlements to staff', async () => {
   const prisma = createPrismaStub([
     ['SELECT plan, billingstatus, paymentgraceuntil FROM "Account"', [
       { plan: 'PROFESSIONAL', billingstatus: 'pending', paymentgraceuntil: '2020-01-01T00:00:00.000Z' },
     ]],
   ]);
 
-  const plan = await getAccountPlan(prisma, 'acc_1');
-  assert.equal(plan, 'STARTER');
+  assert.equal(await getAccountPlan(prisma, 'acc_1'), 'STARTER');
+  assert.equal(await getAccountPlan(prisma, 'acc_1', { ignoreBillingStatus: true }), 'PROFESSIONAL');
 });
 
 test('checkPlanLimit enforces product caps for tier plans', async () => {
@@ -124,12 +124,13 @@ test('Shopify trials and payment grace are not mistaken for a web IA trial', asy
   }
 });
 
-test('legacy Professional and Enterprise include IA, but expired payment grace revokes access', async () => {
+test('legacy Professional and Enterprise include IA; staff can retain assigned rights on a suspended admin account', async () => {
   for (const plan of ['PROFESSIONAL', 'ENTERPRISE']) {
     const prisma = accountPrisma({ plan, addonia: false, billingstatus: 'active' });
     assert.equal((await canUseFeature(prisma, 'legacy', 'addonIA')).allowed, true);
     assert.equal(getPlanCapabilitiesForApi(plan, false).features.addonIA, true);
     const blocked = accountPrisma({ plan, addonia: true, billingstatus: 'payment_failed', paymentgraceuntil: '2020-01-01' });
     assert.equal((await canUseFeature(blocked, 'legacy', 'addonIA')).allowed, false);
+    assert.equal((await canUseFeature(blocked, 'legacy', 'addonIA', { ignoreBillingStatus: true })).allowed, true);
   }
 });

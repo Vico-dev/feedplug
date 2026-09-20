@@ -12,7 +12,6 @@ import {
   TestTube,
   Wand2,
   Workflow,
-  Zap,
   ArrowRight,
   Settings,
   Eye,
@@ -120,8 +119,8 @@ interface PreviewItem {
   itemId: string;
   title: string;
   matches: boolean;
-  before: { title?: string; price?: number; brand?: string } | null;
-  after: { title?: string; price?: number; brand?: string } | null;
+  before: { field?: string | null; value?: string | number | null; title?: string; price?: number; brand?: string } | null;
+  after: { field?: string | null; value?: string | number | null; title?: string; price?: number; brand?: string } | null;
 }
 
 interface RuleDestinationOption {
@@ -298,7 +297,14 @@ export default function OptimiserPage() {
   const [startingAbTestId, setStartingAbTestId] = useState<string | null>(null);
   const [view, setView] = useState<FilterView>("all");
   const [search, setSearch] = useState("");
-  const [previewData, setPreviewData] = useState<{ ruleName: string; preview: PreviewItem[] } | null>(null);
+  const [previewData, setPreviewData] = useState<{
+    ruleName: string;
+    preview: PreviewItem[];
+    pipelinePosition?: number | null;
+    previousRulesApplied?: number;
+  } | null>(null);
+  const [reordering, setReordering] = useState(false);
+  const [rulesMessage, setRulesMessage] = useState<string | null>(null);
 
   const [showAbModal, setShowAbModal] = useState(false);
   const [abConfig, setAbConfig] = useState<ABTestConfig>({
@@ -447,14 +453,65 @@ export default function OptimiserPage() {
     });
   }, [destinations, rules, search, view]);
 
+  const rulePositions = useMemo(
+    () => new Map(rules.map((rule, index) => [rule.id, index + 1])),
+    [rules],
+  );
+  const reorderDisabled = reordering || view !== "all" || search.trim().length > 0;
+
   const handleApply = async () => {
     setApplying(true);
     try {
       const res = await apiClient.post<{ applied: number; excluded: number }>("/rules/apply", {});
-      alert(`Règles appliquées : ${res.data.applied} modifications, ${res.data.excluded} exclusions.`);
+      setRulesMessage(`Exécution terminée : ${res.data.applied} modification(s), ${res.data.excluded} exclusion(s).`);
       fetchRules();
     } catch (e) { alert("Erreur : " + (e instanceof Error ? e.message : "Erreur")); }
     finally { setApplying(false); }
+  };
+
+  const handleMoveRule = async (rule: Rule, direction: -1 | 1) => {
+    if (!rule.id || reorderDisabled) return;
+    const currentIndex = rules.findIndex((entry) => entry.id === rule.id);
+    const nextIndex = currentIndex + direction;
+    if (currentIndex < 0 || nextIndex < 0 || nextIndex >= rules.length) return;
+
+    const previous = rules;
+    const next = [...rules];
+    [next[currentIndex], next[nextIndex]] = [next[nextIndex], next[currentIndex]];
+    setRules(next.map((entry, index) => ({ ...entry, priority: (index + 1) * 10 })));
+    setReordering(true);
+    setRulesMessage(null);
+    try {
+      await apiClient.patch("/rules/reorder", { orderedRuleIds: next.map((entry) => entry.id) });
+      setRulesMessage("Ordre d’exécution enregistré.");
+    } catch (error: unknown) {
+      setRules(previous);
+      const apiError = error as ApiError;
+      alert(apiError.response?.data?.message || apiError.message || "Impossible de modifier l’ordre");
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const handleDuplicateRule = async (rule: Rule) => {
+    try {
+      await apiClient.post("/rules", {
+        name: `Copie de ${rule.name}`,
+        conditionJson: rule.conditionJson,
+        actionJson: rule.actionJson,
+        feedIds: rule.feedIds || [],
+        channelIds: rule.channelIds || [],
+        destinationIds: rule.destinationIds || [],
+        startDate: rule.startDate || null,
+        endDate: rule.endDate || null,
+        runOnIngestion: rule.runOnIngestion !== false,
+      });
+      setRulesMessage("Règle dupliquée en fin de séquence.");
+      await fetchRules();
+    } catch (error: unknown) {
+      const apiError = error as ApiError;
+      alert(apiError.response?.data?.message || apiError.message || "Impossible de dupliquer la règle");
+    }
   };
 
   const openBlankAutomation = () => { setEditingRule(null); setShowModal(true); };
@@ -498,12 +555,17 @@ export default function OptimiserPage() {
     setPreviewRuleId(rule.id);
     setPreviewData(null);
     try {
-      const res = await apiClient.post<{ ruleName: string; preview: PreviewItem[] }>(`/rules/${rule.id}/preview`, {
+      const res = await apiClient.post<{ ruleName: string; preview: PreviewItem[]; pipelinePosition?: number | null; previousRulesApplied?: number }>(`/rules/${rule.id}/preview`, {
         limit: 5,
         channelId: rule.channelIds?.[0],
         destinationId: rule.destinationIds?.[0],
       });
-      setPreviewData({ ruleName: res.data.ruleName, preview: res.data.preview });
+      setPreviewData({
+        ruleName: res.data.ruleName,
+        preview: res.data.preview,
+        pipelinePosition: res.data.pipelinePosition,
+        previousRulesApplied: res.data.previousRulesApplied,
+      });
     } catch (e) { alert("Erreur : " + (e instanceof Error ? e.message : "Erreur")); setPreviewRuleId(null); }
   };
 
@@ -734,31 +796,23 @@ export default function OptimiserPage() {
       {/* RULES TAB */}
       {tab === 'rules' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-          {/* Hero */}
-          <PageCard style={{ padding: 0, overflow: 'hidden' }}>
-            <div style={{ background: 'linear-gradient(135deg, #e0f2ee 0%, #ffffff 100%)', padding: 28 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-                <div style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: 'var(--app-accent)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white' }}>
-                  <Zap size={22} />
-                </div>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>Moteur de transformation</h2>
-                  <p style={{ margin: 0, fontSize: 13, color: 'var(--app-text-muted)' }}>IF-THEN multi-canal avec IA intégrée</p>
-                </div>
-              </div>
-              <p style={{ margin: '0 0 20px', fontSize: 14, lineHeight: 1.6, color: 'var(--app-text-muted)' }}>
-                Créez des règles pour transformer vos produits automatiquement.
+          <section className="flex flex-col gap-5 border-b border-slate-200 pb-6 md:flex-row md:items-end md:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-emerald-700">Pipeline de transformation</p>
+              <h2 className="mt-2 text-2xl font-semibold text-slate-950">Préparez chaque produit avant sa diffusion</h2>
+              <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
+                Les règles actives s’exécutent de haut en bas. Une règle utilise donc le résultat des étapes placées avant elle.
               </p>
-              <Button onClick={openBlankAutomation}><Plus size={16} /> Nouvelle règle</Button>
             </div>
-          </PageCard>
+            <Button onClick={openBlankAutomation}><Plus size={16} /> Nouvelle règle</Button>
+          </section>
 
           {/* Templates */}
           <div>
-            <PageSectionTitle style={{ marginBottom: 16 }}>Templates</PageSectionTitle>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
+            <PageSectionTitle style={{ marginBottom: 12 }}>Démarrer avec un modèle</PageSectionTitle>
+            <div className="grid overflow-hidden rounded-2xl border border-slate-200 bg-white md:grid-cols-2 xl:grid-cols-4">
               {AUTOMATION_TEMPLATES.map(template => (
-                <button key={template.id} onClick={() => openTemplate(template)} style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20, background: 'white', border: '1px solid var(--app-border)', borderRadius: 'var(--card-radius)', cursor: 'pointer', textAlign: 'left', transition: 'all 0.2s' }}>
+                <button key={template.id} onClick={() => openTemplate(template)} className="flex flex-col gap-3 border-b border-slate-200 p-4 text-left transition-colors hover:bg-slate-50 md:border-r xl:border-b-0">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span style={{ padding: '4px 10px', borderRadius: 999, backgroundColor: 'var(--app-accent-soft)', color: 'var(--app-accent)', fontSize: 11, fontWeight: 600 }}>{template.badge}</span>
                     <ArrowRight size={16} style={{ color: 'var(--app-text-muted)' }} />
@@ -767,13 +821,7 @@ export default function OptimiserPage() {
                     <h3 style={{ margin: '0 0 4px', fontSize: 15, fontWeight: 600 }}>{template.title}</h3>
                     <p style={{ margin: 0, fontSize: 13, color: 'var(--app-text-muted)' }}>{template.description}</p>
                   </div>
-                  {template.example && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 8, alignItems: 'center', padding: 12, backgroundColor: 'var(--paper-2)', borderRadius: 10, fontSize: 12 }}>
-                      <div style={{ color: 'var(--app-text-muted)' }}><div style={{ fontSize: 10, marginBottom: 2 }}>AVANT</div><div style={{ fontWeight: 500 }}>{template.example.before}</div></div>
-                      <div style={{ color: 'var(--app-accent)' }}>→</div>
-                      <div style={{ color: 'var(--app-text-muted)' }}><div style={{ fontSize: 10, marginBottom: 2 }}>APRÈS</div><div style={{ fontWeight: 500, color: 'var(--app-accent)' }}>{template.example.after}</div></div>
-                    </div>
-                  )}
+                  <p className="mt-auto text-xs leading-5 text-slate-500">{template.helper}</p>
                 </button>
               ))}
             </div>
@@ -789,18 +837,25 @@ export default function OptimiserPage() {
                 ))}
               </div>
             </div>
-            <PageCard>
-              <div style={{ display: 'flex', gap: 12, marginBottom: 20, flexWrap: 'wrap' }}>
+            <PageCard style={{ padding: 0, overflow: 'hidden' }}>
+              <div className="border-b border-slate-200 bg-slate-50 px-5 py-4">
+                <p className="text-sm font-semibold text-slate-900">Ordre d’exécution</p>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  Utilisez les flèches pour déplacer une règle. Les règles en pause gardent leur place et sont ignorées à l’exécution.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 12, padding: 20, flexWrap: 'wrap' }}>
                 <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Rechercher..." style={{ minWidth: 240, flex: 1 }} />
-                <Button variant="outline" onClick={handleApply} disabled={applying}><Play size={14} /> Lancer</Button>
+                <Button variant="outline" onClick={handleApply} disabled={applying}><Play size={14} /> Appliquer maintenant</Button>
                 <Button onClick={openBlankAutomation}><Plus size={14} /> Nouvelle</Button>
               </div>
+              {rulesMessage ? <p className="border-y border-emerald-100 bg-emerald-50 px-5 py-3 text-sm font-medium text-emerald-800">{rulesMessage}</p> : null}
               {filteredRules.length === 0 ? (
                 <EmptyState icon={Sparkles} title="Aucune règle" description="Commencez avec un template." action={<Button onClick={() => openTemplate(AUTOMATION_TEMPLATES[0])}>Utiliser un template</Button>} />
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div>
                   {filteredRules.map(rule => (
-                    <AutomationCard key={rule.id} rule={rule} summary={formatAutomationSummary(rule)} feedLabel={getFeedLabel(rule.feedIds || [])} channelLabel={getRuleScopeLabel(rule)} localePrefix={localePrefix} previewLoading={previewRuleId === rule.id} startingAbTestId={startingAbTestId} onToggleActive={handleToggleActive} onPreview={handlePreview} onEdit={r => { setEditingRule(r); setShowModal(true); }} onDelete={handleDelete} onStartAbTest={handleStartAbTest} />
+                    <AutomationCard key={rule.id} rule={rule} summary={formatAutomationSummary(rule)} feedLabel={getFeedLabel(rule.feedIds || [])} channelLabel={getRuleScopeLabel(rule)} localePrefix={localePrefix} previewLoading={previewRuleId === rule.id} startingAbTestId={startingAbTestId} position={rulePositions.get(rule.id) || 0} total={rules.length} reorderDisabled={reorderDisabled} onMove={handleMoveRule} onDuplicate={handleDuplicateRule} onToggleActive={handleToggleActive} onPreview={handlePreview} onEdit={r => { setEditingRule(r); setShowModal(true); }} onDelete={handleDelete} onStartAbTest={handleStartAbTest} />
                   ))}
                 </div>
               )}
@@ -918,13 +973,21 @@ export default function OptimiserPage() {
           <DialogContent style={{ maxWidth: 640 }}>
             <DialogHeader>
               <DialogTitle>Prévisualisation</DialogTitle>
-              <DialogDescription>{previewMatches.length} produit(s) touché(s)</DialogDescription>
+              <DialogDescription>
+                Étape {previewData.pipelinePosition ?? "—"} · {previewData.previousRulesApplied ?? 0} règle(s) précédente(s) simulée(s) · {previewMatches.length} produit(s) touché(s)
+              </DialogDescription>
             </DialogHeader>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
               {previewMatches.slice(0, 5).map(item => (
                 <div key={item.itemId} style={{ padding: 16, backgroundColor: 'var(--paper-2)', borderRadius: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <div><div style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--app-text-muted)', marginBottom: 4 }}>Avant</div><div style={{ fontSize: 13 }}>{item.before?.title || '—'}</div></div>
-                  <div style={{ backgroundColor: 'var(--app-accent-soft)', padding: 12, borderRadius: 8 }}><div style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--app-accent)', marginBottom: 4 }}>Après</div><div style={{ fontSize: 13, fontWeight: 500 }}>{item.after?.title || '—'}</div></div>
+                  <div>
+                    <div style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--app-text-muted)', marginBottom: 4 }}>Avant · {item.before?.field || "produit"}</div>
+                    <div style={{ fontSize: 13 }}>{item.before?.value ?? item.before?.title ?? '—'}</div>
+                  </div>
+                  <div style={{ backgroundColor: 'var(--app-accent-soft)', padding: 12, borderRadius: 8 }}>
+                    <div style={{ fontSize: 10, textTransform: 'uppercase', color: 'var(--app-accent)', marginBottom: 4 }}>Après</div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>{item.after?.value ?? item.after?.title ?? (previewedRule?.actionJson.type === "exclude" ? "Exclu du flux" : "—")}</div>
+                  </div>
                 </div>
               ))}
             </div>

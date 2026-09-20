@@ -13,7 +13,7 @@ const { splitScopeIds, mergeScopeIds } = require('./scope');
 function registerRulesRoutes(app, prisma, getPrismaReady) {
   if (!app || !prisma) return;
 
-  async function buildRulePreview({ rule, accountId, limit = 5, feedId, channelId, destinationId }) {
+  async function buildRulePreview({ rule, accountId, limit = 5, feedId, channelId, destinationId, previousRules = [] }) {
     const previewLimit = Math.min(Number(limit) || 5, 20);
     const feedFilter = feedId ? `AND i.feedid = $3::text` : '';
     const params = feedId ? [accountId, previewLimit, feedId] : [accountId, previewLimit];
@@ -60,6 +60,25 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
     for (const it of items) {
       const customfields = typeof it.customfields === 'string' ? JSON.parse(it.customfields || '{}') : (it.customfields || {});
       const item = { ...it, customfields };
+      item.customFields = item.customfields;
+      if (previousRules.length > 0) {
+        applyRules([item], previousRules, item.feedid || feedId || null, channelId || null, {
+          destinationId: destinationId || null,
+        });
+      }
+      // Un produit exclu par une étape précédente n'atteint jamais cette règle.
+      if (item._excluded) {
+        preview.push({
+          itemId: item.id,
+          originId: item.originid,
+          title: item.title,
+          matches: false,
+          before: null,
+          after: null,
+          excludedByPreviousRule: true,
+        });
+        continue;
+      }
       const matches = evaluateCondition(conditionJson, item);
 
       if (!matches) {
@@ -290,13 +309,21 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
       const channelIds = JSON.stringify(mergeScopeIds(body.channelIds || [], body.destinationIds || []));
       const conditionJson = JSON.stringify(body.conditionJson || {});
       const actionJson = JSON.stringify(body.actionJson || {});
+      let priority = body.priority;
+      if (priority === undefined) {
+        const [lastRule] = await prisma.$queryRawUnsafe(
+          `SELECT COALESCE(MAX(priority), 0)::int AS priority FROM "Rule" WHERE accountid = $1::text`,
+          accountId
+        );
+        priority = (Number(lastRule?.priority) || 0) + 10;
+      }
       await prisma.$executeRawUnsafe(`
         INSERT INTO "Rule" (id, accountid, name, conditionjson, actionjson, feedids, channelids,
           startdate, enddate, runoningestion, priority, isactive, createdat, updatedat)
         VALUES ($1::text, $2::text, $3::text, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb,
           $8::timestamptz, $9::timestamptz, $10::boolean, $11::int, true, $12::timestamptz, $12::timestamptz)
       `, id, accountId, body.name.trim(), conditionJson, actionJson, feedIds, channelIds,
-        body.startDate || null, body.endDate || null, body.runOnIngestion !== false, body.priority ?? 0,
+        body.startDate || null, body.endDate || null, body.runOnIngestion !== false, priority,
         now);
       const [created] = await prisma.$queryRawUnsafe(`SELECT * FROM "Rule" WHERE id = $1::text`, id);
       res.status(201).json({
@@ -412,6 +439,52 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
     } catch (e) {
       console.error('POST /rules/preview error:', e);
       res.status(500).json({ message: 'Erreur prévisualisation', error: e.message });
+    }
+  });
+
+  // PATCH /api/v1/rules/reorder - l'ordre affiché est l'ordre d'exécution.
+  // Une seule écriture atomique évite les priorités intermédiaires en double.
+  app.patch('/api/v1/rules/reorder', async (req, res) => {
+    try {
+      if (!getPrismaReady() || !prisma) {
+        return res.status(503).json({ message: 'Base de données non disponible' });
+      }
+      const accountId = req.accountId;
+      const orderedRuleIds = req.body?.orderedRuleIds;
+      if (!Array.isArray(orderedRuleIds) || orderedRuleIds.length === 0) {
+        return res.status(400).json({ message: 'orderedRuleIds doit contenir toutes les règles dans l’ordre souhaité.' });
+      }
+      if (new Set(orderedRuleIds).size !== orderedRuleIds.length || orderedRuleIds.some(id => typeof id !== 'string' || !id.trim())) {
+        return res.status(400).json({ message: 'orderedRuleIds contient une valeur vide ou dupliquée.' });
+      }
+
+      const storedRules = await prisma.$queryRawUnsafe(
+        `SELECT id FROM "Rule" WHERE accountid = $1::text ORDER BY priority ASC, createdat DESC`,
+        accountId
+      );
+      const storedIds = (storedRules || []).map(rule => rule.id);
+      const submitted = new Set(orderedRuleIds);
+      if (storedIds.length !== orderedRuleIds.length || storedIds.some(id => !submitted.has(id))) {
+        return res.status(409).json({
+          message: 'La liste des règles a changé. Rechargez la page avant de modifier l’ordre.',
+        });
+      }
+
+      const params = [accountId, ...orderedRuleIds];
+      const cases = orderedRuleIds
+        .map((_, index) => `WHEN $${index + 2}::text THEN ${(index + 1) * 10}`)
+        .join(' ');
+      const ids = orderedRuleIds.map((_, index) => `$${index + 2}::text`).join(', ');
+      await prisma.$executeRawUnsafe(
+        `UPDATE "Rule"
+         SET priority = CASE id ${cases} ELSE priority END, updatedat = NOW()
+         WHERE accountid = $1::text AND id IN (${ids})`,
+        ...params
+      );
+      return res.json({ orderedRuleIds });
+    } catch (e) {
+      console.error('PATCH /rules/reorder error:', e);
+      return res.status(500).json({ message: 'Erreur lors du changement d’ordre', error: e.message });
     }
   });
 
@@ -576,6 +649,16 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
         SELECT * FROM "Rule" WHERE id = $1::text AND accountid = $2::text
       `, id, accountId);
       if (!rule) return res.status(404).json({ message: 'Règle non trouvée' });
+      const orderedRules = await prisma.$queryRawUnsafe(`
+        SELECT id, conditionjson, actionjson, feedids, channelids, priority, isactive, startdate, enddate
+        FROM "Rule"
+        WHERE accountid = $1::text
+        ORDER BY priority ASC, createdat DESC
+      `, accountId);
+      const pipelineIndex = (orderedRules || []).findIndex(candidate => candidate.id === id);
+      const previousRules = pipelineIndex > 0
+        ? getActiveRules(orderedRules.slice(0, pipelineIndex))
+        : [];
       const previewResult = await buildRulePreview({
         rule,
         accountId,
@@ -583,8 +666,17 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
         feedId,
         channelId,
         destinationId: destinationId || splitScopeIds(rule.channelids || []).destinationIds[0] || null,
+        previousRules,
       });
-      res.json({ ruleId: id, ruleName: rule.name, preview: previewResult.preview, affectedCount: previewResult.affectedCount, message: previewResult.message || null });
+      res.json({
+        ruleId: id,
+        ruleName: rule.name,
+        preview: previewResult.preview,
+        affectedCount: previewResult.affectedCount,
+        pipelinePosition: pipelineIndex >= 0 ? pipelineIndex + 1 : null,
+        previousRulesApplied: previousRules.length,
+        message: previewResult.message || null,
+      });
     } catch (e) {
       console.error('POST /rules/:id/preview error:', e);
       res.status(500).json({ message: 'Erreur prévisualisation', error: e.message });

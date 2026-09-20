@@ -24,6 +24,7 @@ function registerAccountSettingsRoutes(app, {
   getAccountMaxChannels,
   getAccountPlan,
   getPlanCapabilitiesForApi,
+  isStaffUser,
   requirePrismaForRequest,
 }) {
 app.get('/api/v1/account/capabilities', authenticateToken, async (req, res) => {
@@ -36,10 +37,11 @@ app.get('/api/v1/account/capabilities', authenticateToken, async (req, res) => {
     if (!accountId) {
       return res.status(403).json({ message: 'Compte non associé' });
     }
+    const entitlementOptions = { ignoreBillingStatus: isStaffUser?.(req) === true };
     const [plan, addonIA, maxChannelsFromAccount, sourcesRows, feedsRows, productCount, channelsCount] = await Promise.all([
-      getAccountPlan(prisma, accountId),
-      getAccountAddonIA(prisma, accountId),
-      getAccountMaxChannels(prisma, accountId),
+      getAccountPlan(prisma, accountId, entitlementOptions),
+      getAccountAddonIA(prisma, accountId, entitlementOptions),
+      getAccountMaxChannels(prisma, accountId, entitlementOptions),
       prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "FeedSource" WHERE accountid = $1::text`, accountId),
       prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "Feed" WHERE accountid = $1::text`, accountId),
       countProductsForAccount(prisma, accountId),

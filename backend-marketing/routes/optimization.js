@@ -15,6 +15,7 @@ function registerOptimizationRoutes(app, {
   getPrismaReady,
   authenticateToken,
   canUseFeature,
+  isStaffUser,
   checkAiQuota,
   optimizeTitleWithAI,
   quotaMessage,
@@ -37,12 +38,13 @@ app.post('/api/v1/optimization/titles/generate', authenticateToken, async (req, 
       return res.status(503).json({ message: 'Service non disponible' });
     }
     const accountId = req.accountId;
-    const addonIA = await canUseFeature(prisma, accountId, 'addonIA');
+    const entitlementOptions = { ignoreBillingStatus: isStaffUser?.(req) === true };
+    const addonIA = await canUseFeature(prisma, accountId, 'addonIA', entitlementOptions);
     if (!addonIA.allowed) {
       return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });
     }
     // A3 — hard cap texte avant les appels Gemini (1 op = 1 titre / produit).
-    const quota = await checkAiQuota(prisma, accountId, 'text', itemIds.length);
+    const quota = await checkAiQuota(prisma, accountId, 'text', itemIds.length, entitlementOptions);
     if (!quota.allowed) {
       return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quota), used: quota.used, cap: quota.cap, remaining: quota.remaining, requested: itemIds.length });
     }

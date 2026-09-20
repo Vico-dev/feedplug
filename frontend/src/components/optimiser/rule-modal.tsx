@@ -810,7 +810,7 @@ export function RuleModal({
         channelIds,
         destinationIds,
         runOnIngestion,
-        priority,
+        ...(isEditing ? { priority } : {}),
         // Fenêtre de validité : début à 00:00 UTC, fin incluse jusqu'à 23:59 UTC.
         // null = effacer la fenêtre côté API.
         validFrom: validFrom ? `${validFrom}T00:00:00.000Z` : null,
@@ -869,7 +869,7 @@ export function RuleModal({
           channelIds,
           destinationIds,
           runOnIngestion,
-          priority,
+          ...(isEditing ? { priority } : {}),
           // validFrom/validTo volontairement omis : on simule ce que la règle
           // fera PENDANT sa fenêtre, même si celle-ci n'a pas encore commencé.
         },
@@ -1556,16 +1556,9 @@ export function RuleModal({
                     <Switch checked={runOnIngestion} onCheckedChange={setRunOnIngestion} />
                     Appliquer automatiquement à l&apos;ingestion
                   </label>
-                  <div>
-                    <label className="mb-1 block text-xs text-gray-500">Priorité (0 = max)</label>
-                    <Input
-                      type="number"
-                      min={0}
-                      value={priority}
-                      onChange={(event) => setPriority(parseInt(event.target.value, 10) || 0)}
-                      className="w-24"
-                    />
-                  </div>
+                  <p className="max-w-md text-xs leading-5 text-slate-500">
+                    L&apos;ordre d&apos;exécution se règle ensuite depuis la liste. Les règles sont jouées de haut en bas.
+                  </p>
                 </div>
 
                 <div

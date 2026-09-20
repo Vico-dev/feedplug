@@ -276,6 +276,31 @@ test('applyRules ignore une règle hors fenêtre (options.now)', () => {
   assert.strictEqual(outOfWindow[0].title, 'original');
 });
 
+test('applyRules exécute les règles issues des lignes SQL brutes et respecte leur portée', () => {
+  const rawRule = {
+    id: 'r-sql',
+    conditionjson: cond('brand', 'equals', 'nike'),
+    actionjson: { type: 'set_value', params: { field: 'title', value: 'Titre Google' } },
+    feedids: ['feed-1'],
+    channelids: ['gmc'],
+    priority: 10,
+    isactive: true,
+  };
+
+  const matching = [{ id: 'i1', feedid: 'feed-1', brand: 'Nike', title: 'Original' }];
+  const applied = applyRules(matching, [rawRule], null, 'gmc');
+  assert.strictEqual(applied.applied, 1);
+  assert.strictEqual(matching[0].title, 'Titre Google');
+
+  const wrongChannel = [{ id: 'i2', feedid: 'feed-1', brand: 'Nike', title: 'Original' }];
+  assert.strictEqual(applyRules(wrongChannel, [rawRule], null, 'meta').applied, 0);
+  assert.strictEqual(wrongChannel[0].title, 'Original');
+
+  const wrongFeed = [{ id: 'i3', feedid: 'feed-2', brand: 'Nike', title: 'Original' }];
+  assert.strictEqual(applyRules(wrongFeed, [rawRule], null, 'gmc').applied, 0);
+  assert.strictEqual(wrongFeed[0].title, 'Original');
+});
+
 test('getActiveRules filtre par fenêtre avec now injecté (camelCase et lowercase)', () => {
   const rules = [
     { id: 'a', priority: 2 },

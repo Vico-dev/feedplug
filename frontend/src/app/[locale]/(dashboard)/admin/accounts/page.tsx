@@ -48,6 +48,10 @@ interface AdminMessageResponse {
   message?: string;
 }
 
+interface AdminAccountUpdateResponse extends AdminMessageResponse {
+  account: Pick<Account, "id" | "plan" | "trialEndsAt" | "addonIA" | "updatedAt">;
+}
+
 interface AdminApiError {
   message?: string;
   response?: {
@@ -81,8 +85,7 @@ export default function AdminAccountsPage() {
   const [extendTrialMonths, setExtendTrialMonths] = useState<number>(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [migrationLoading, setMigrationLoading] = useState(false);
-  const [migrationMessage, setMigrationMessage] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && !user?.isStaff) {
@@ -144,24 +147,11 @@ export default function AdminAccountsPage() {
     setSaveError(null);
   };
 
-  const applyAddonIAMigration = async () => {
-    setMigrationLoading(true);
-    setMigrationMessage(null);
-    try {
-      const res = await apiClient.post<AdminMessageResponse>("/admin/apply-addon-ia-migration", {});
-      setMigrationMessage(res.data?.message || "Migration appliquée.");
-      void fetchAccounts();
-    } catch (err: unknown) {
-      setMigrationMessage(getAdminErrorMessage(err, "Erreur lors de la migration"));
-    } finally {
-      setMigrationLoading(false);
-    }
-  };
-
   const handleSavePlan = async () => {
     if (!editingAccount) return;
     setSaving(true);
     setSaveError(null);
+    setSaveMessage(null);
     try {
       const body: { plan?: string; trialEndsAt?: string | null; addonIA?: boolean } = {};
       body.plan = modalPlan;
@@ -174,18 +164,23 @@ export default function AdminAccountsPage() {
         base.setMonth(base.getMonth() + extendTrialMonths);
         body.trialEndsAt = base.toISOString();
       }
-      await apiClient.patch(`/admin/accounts/${editingAccount.id}`, body);
+      const response = await apiClient.patch<AdminAccountUpdateResponse>(`/admin/accounts/${editingAccount.id}`, body);
+      const savedAccount = response.data.account;
       setAccounts((prev) =>
         prev.map((a) =>
           a.id === editingAccount.id
             ? {
                 ...a,
-                plan: modalPlan,
-                addonIA: modalAddonIA,
-                trialEndsAt: body.trialEndsAt ?? a.trialEndsAt,
+                plan: savedAccount.plan,
+                addonIA: savedAccount.addonIA,
+                trialEndsAt: savedAccount.trialEndsAt,
+                updatedAt: savedAccount.updatedAt,
               }
             : a
         )
+      );
+      setSaveMessage(
+        `${editingAccount.name} : ${savedAccount.plan}${savedAccount.addonIA ? " · Pack IA actif" : " · Pack IA inactif"}`,
       );
       closePlanModal();
     } catch (err: unknown) {
@@ -298,30 +293,11 @@ export default function AdminAccountsPage() {
         )}
       </form>
 
-      {/* Migration Pack IA : ajouter la colonne addonia si elle n'existe pas */}
-      <div style={{ marginBottom: "16px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-        <button
-          type="button"
-          onClick={applyAddonIAMigration}
-          disabled={migrationLoading}
-          style={{
-            padding: "8px 14px",
-            fontSize: "13px",
-            border: "1px solid var(--line)",
-            borderRadius: "4px",
-            background: "#fff",
-            cursor: migrationLoading ? "not-allowed" : "pointer",
-            color: "var(--ink-2)",
-          }}
-        >
-          {migrationLoading ? "Application…" : "Activer le Pack IA (appliquer la migration en base)"}
-        </button>
-        {migrationMessage && (
-          <span style={{ fontSize: "13px", color: migrationMessage.startsWith("Erreur") ? "var(--danger)" : "var(--success)" }}>
-            {migrationMessage}
-          </span>
-        )}
-      </div>
+      {saveMessage ? (
+        <div className="mb-4 border-l-2 border-emerald-500 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">
+          {saveMessage}
+        </div>
+      ) : null}
 
       {/* Tableau des comptes */}
       <div

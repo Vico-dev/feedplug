@@ -294,6 +294,33 @@ test('executeGmcPush inserts each product via productInputs.insert and logs succ
   assert.ok(prisma.queries.some(q => q.write && /INSERT INTO "ExportLog"/.test(q.sql)));
 });
 
+test('executeGmcPush applique les règles GMC persistées avant l’envoi Merchant API', async () => {
+  const { deps, fetchCalls, prisma } = makeDeps();
+  prisma.$queryRawUnsafe = async function (sql, ...args) {
+    this.queries.push({ sql, args });
+    if (/FROM "Rule"/.test(sql)) {
+      return [{
+        id: 'rule-1',
+        conditionjson: { operator: 'AND', conditions: [{ field: 'brand', operator: 'equals', value: 'Nike' }] },
+        actionjson: { type: 'set_value', params: { field: 'title', value: 'Titre optimisé GMC' } },
+        feedids: ['feed1'],
+        channelids: ['gmc'],
+        priority: 10,
+        isactive: true,
+      }];
+    }
+    return [{ id: 'i1', originid: 'O1', title: 'Titre source', brand: 'Nike', price: 10, currency: 'EUR', inventory: 1, customfields: {} }];
+  };
+
+  const { executeGmcPush } = createGmcPush(deps);
+  const result = await executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' });
+
+  assert.equal(result.succeeded, 1);
+  const insert = fetchCalls.find(call => /productInputs:insert/.test(call.url));
+  assert.ok(insert);
+  assert.equal(JSON.parse(insert.opts.body).productAttributes.title, 'Titre optimisé GMC');
+});
+
 test('executeGmcPush counts per-product failures', async () => {
   let n = 0;
   const fetch = async (url, opts) => {

@@ -339,18 +339,24 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
     // Fenêtre de validité (validFrom/validTo ou start/end) : re-vérifiée ici
     // avec un `now` injectable, même si getActiveRules a déjà filtré en amont.
     if (!isRuleActiveAt(rule, now)) continue;
-    const ruleFeedIds = rule.feedIds || [];
-    const { channelIds, destinationIds } = splitScopeIds(rule.channelIds || []);
+    // Les règles arrivent soit de l'API (camelCase), soit de requêtes SQL
+    // brutes (lowercase). Les deux formes doivent avoir exactement la même
+    // sémantique, sinon une règle persistée paraît valide dans l'UI mais ne
+    // s'exécute jamais réellement.
+    const ruleFeedIds = rule.feedIds ?? rule.feedids ?? [];
+    const { channelIds, destinationIds } = splitScopeIds(rule.channelIds ?? rule.channelids ?? []);
     const channelOk = channelIds.length === 0 || (channelId && channelIds.includes(channelId));
     const destinationOk = destinationIds.length === 0 || (destinationId && destinationIds.includes(destinationId));
     if (!channelOk || !destinationOk) continue;
 
-    const conditionJson = typeof rule.conditionJson === 'string'
-      ? JSON.parse(rule.conditionJson || '{}')
-      : (rule.conditionJson || {});
-    const actionJson = typeof rule.actionJson === 'string'
-      ? JSON.parse(rule.actionJson || '{}')
-      : (rule.actionJson || {});
+    const storedCondition = rule.conditionJson ?? rule.conditionjson;
+    const storedAction = rule.actionJson ?? rule.actionjson;
+    const conditionJson = typeof storedCondition === 'string'
+      ? JSON.parse(storedCondition || '{}')
+      : (storedCondition || {});
+    const actionJson = typeof storedAction === 'string'
+      ? JSON.parse(storedAction || '{}')
+      : (storedAction || {});
 
     const abForRule = rule.id && ruleAbAssignments ? ruleAbAssignments.get(rule.id) : null;
 

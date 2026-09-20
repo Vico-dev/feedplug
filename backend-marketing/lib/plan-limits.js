@@ -94,14 +94,14 @@ function hasWebTrialAccess(account, now = Date.now()) {
  * @param {string} accountId
  * @returns {Promise<string>} - 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE'
  */
-async function getAccountPlan(prisma, accountId) {
+async function getAccountPlan(prisma, accountId, options = {}) {
   if (!prisma || !accountId) return 'STARTER';
   try {
     const rows = await prisma.$queryRawUnsafe(
       `SELECT plan, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
-    if (isPendingGraceExpired(rows?.[0])) return 'STARTER';
+    if (!options.ignoreBillingStatus && isPendingGraceExpired(rows?.[0])) return 'STARTER';
     const plan = rows?.[0]?.plan;
     if (PLAN_IDS.includes(plan) || TIER_IDS.includes(plan)) return plan;
     return 'STARTER';
@@ -129,14 +129,14 @@ async function getAccountPlan(prisma, accountId) {
  * @param {string} accountId
  * @returns {Promise<boolean>}
  */
-async function getAccountAddonIA(prisma, accountId) {
+async function getAccountAddonIA(prisma, accountId, options = {}) {
   if (!prisma || !accountId) return false;
   try {
     const rows = await prisma.$queryRawUnsafe(
       `SELECT COALESCE(addonia, false) AS addonia, plan, trialendsat, billing_provider, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
-    if (isPendingGraceExpired(rows?.[0])) return false;
+    if (!options.ignoreBillingStatus && isPendingGraceExpired(rows?.[0])) return false;
     const account = rows?.[0];
     return account?.addonia === true || hasWebTrialAccess(account)
       || account?.plan === 'PROFESSIONAL' || account?.plan === 'ENTERPRISE';
@@ -165,14 +165,14 @@ async function getAccountAddonIA(prisma, accountId) {
  * @param {string} accountId
  * @returns {Promise<number|null>} - nombre max ou null = illimité (sur devis)
  */
-async function getAccountMaxChannels(prisma, accountId) {
+async function getAccountMaxChannels(prisma, accountId, options = {}) {
   if (!prisma || !accountId) return MAX_CHANNELS_DEFAULT;
   try {
     const rows = await prisma.$queryRawUnsafe(
       `SELECT max_channels, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
-    if (isPendingGraceExpired(rows?.[0])) return MAX_CHANNELS_DEFAULT;
+    if (!options.ignoreBillingStatus && isPendingGraceExpired(rows?.[0])) return MAX_CHANNELS_DEFAULT;
     const val = rows?.[0]?.max_channels;
     if (rows?.[0] === undefined) return MAX_CHANNELS_DEFAULT;
     if (val == null) return null; // NULL en BDD = illimité (sur devis)
@@ -285,10 +285,10 @@ async function checkPlanLimit(prisma, accountId, limitKey, currentCount) {
  * @param {keyof PLAN_FEATURES.STARTER} featureKey - ex: 'aiEnrichment', 'qualityScore'
  * @returns {Promise<{ allowed: boolean, plan: string, message?: string }>}
  */
-async function canUseFeature(prisma, accountId, featureKey) {
+async function canUseFeature(prisma, accountId, featureKey, options = {}) {
   const [plan, addonIA] = await Promise.all([
-    getAccountPlan(prisma, accountId),
-    getAccountAddonIA(prisma, accountId),
+    getAccountPlan(prisma, accountId, options),
+    getAccountAddonIA(prisma, accountId, options),
   ]);
   const features = getPlanFeatures(plan, addonIA);
   const allowed = features[featureKey] === true;

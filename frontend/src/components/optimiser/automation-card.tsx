@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Edit2, Eye, ExternalLink, PauseCircle, PlayCircle, TestTube, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Edit2, Eye, ExternalLink, PauseCircle, PlayCircle, TestTube, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { Rule } from "@/components/optimiser/types";
@@ -14,7 +14,12 @@ interface AutomationCardProps {
   localePrefix: string;
   previewLoading: boolean;
   startingAbTestId: string | null;
+  position: number;
+  total: number;
+  reorderDisabled?: boolean;
   onToggleActive: (rule: Rule) => void;
+  onMove: (rule: Rule, direction: -1 | 1) => void;
+  onDuplicate: (rule: Rule) => void;
   onPreview: (rule: Rule) => void;
   onEdit: (rule: Rule) => void;
   onDelete: (rule: Rule) => void;
@@ -36,7 +41,12 @@ export function AutomationCard({
   localePrefix,
   previewLoading,
   startingAbTestId,
+  position,
+  total,
+  reorderDisabled = false,
   onToggleActive,
+  onMove,
+  onDuplicate,
   onPreview,
   onEdit,
   onDelete,
@@ -45,8 +55,41 @@ export function AutomationCard({
   const isAbDraft = rule.abTest?.status === "DRAFT";
 
   return (
-    <article className="rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md">
-      <div className="flex flex-col gap-4">
+    <article className={`border-b border-slate-200 bg-white px-5 py-5 last:border-b-0 ${rule.isActive ? "" : "opacity-70"}`}>
+      <div className="grid gap-4 md:grid-cols-[52px_minmax(0,1fr)]">
+        <div className="flex items-start gap-1 md:flex-col md:items-center">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white">
+            {position}
+          </span>
+          <div className="flex md:flex-col">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Monter la règle"
+              title={reorderDisabled ? "Retirez les filtres pour modifier l’ordre" : "Monter"}
+              disabled={reorderDisabled || position === 1}
+              onClick={() => onMove(rule, -1)}
+              className="h-7 w-7 p-0"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Descendre la règle"
+              title={reorderDisabled ? "Retirez les filtres pour modifier l’ordre" : "Descendre"}
+              disabled={reorderDisabled || position === total}
+              onClick={() => onMove(rule, 1)}
+              className="h-7 w-7 p-0"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -79,7 +122,7 @@ export function AutomationCard({
           </Button>
         </div>
 
-        <div className="grid gap-3 rounded-3xl bg-slate-50 p-4 text-sm text-slate-600 md:grid-cols-3">
+        <div className="grid gap-3 border-y border-slate-100 py-3 text-sm text-slate-600 md:grid-cols-3">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Flux</p>
             <p className="mt-1 text-sm font-medium text-slate-700">{feedLabel}</p>
@@ -89,8 +132,8 @@ export function AutomationCard({
             <p className="mt-1 text-sm font-medium text-slate-700">{channelLabel}</p>
           </div>
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Priorité</p>
-            <p className="mt-1 text-sm font-medium text-slate-700">{rule.priority ?? 0}</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">Exécution</p>
+            <p className="mt-1 text-sm font-medium text-slate-700">Étape {position} sur {total}</p>
           </div>
         </div>
 
@@ -102,6 +145,10 @@ export function AutomationCard({
           <Button type="button" variant="outline" size="sm" onClick={() => onEdit(rule)}>
             <Edit2 className="h-4 w-4" />
             Modifier
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onDuplicate(rule)}>
+            <Copy className="h-4 w-4" />
+            Dupliquer
           </Button>
           {rule.abTest ? (
             <>
@@ -135,6 +182,7 @@ export function AutomationCard({
             <Trash2 className="h-4 w-4" />
             Supprimer
           </Button>
+        </div>
         </div>
       </div>
     </article>
