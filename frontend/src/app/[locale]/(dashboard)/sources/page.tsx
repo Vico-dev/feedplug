@@ -934,6 +934,8 @@ export default function SourcesPage() {
       setModalError(null);
 
       const normalizedPrestashopUrl = normalizeConnectorUrl(prestashopShopUrl);
+      const connectorUsed = selectedConnector || 'unknown';
+      const connectionMethod = selectedConnector === 'csv' ? uploadMode : 'api';
       const configJson = selectedConnector === 'prestashop'
         ? {
             shopUrl: normalizedPrestashopUrl,
@@ -953,20 +955,30 @@ export default function SourcesPage() {
         feedMappingJson: selectedConnector === 'csv' && Object.keys(mapping).length > 0 ? mapping : undefined
       });
 
-      // Le flux est créé automatiquement par le backend (avec le mapping si envoyé ci-dessus)
-      const feedsResponse = await apiClient.get<Feed[]>('/ingestion/feeds');
-      const createdFeed = feedsResponse.data.find(f => f.sourceId === response.data.id);
-
-      // P0-7 — Source connectée avec succès (CSV ou PrestaShop).
+      // La création est déjà validée côté backend à ce stade. Fermer la modale
+      // immédiatement évite qu'une lecture lente de /feeds donne l'impression
+      // que la création a échoué et pousse l'utilisateur à créer un doublon.
       trackEvent('store_connected', {
-        connector: selectedConnector || 'unknown',
-        method: selectedConnector === 'csv' ? uploadMode : 'api',
+        connector: connectorUsed,
+        method: connectionMethod,
       });
-
       resetModal();
+      showToast('Source connectée. Préparation du premier import…', 'success');
+
+      // Le flux est créé automatiquement par le backend (avec le mapping si envoyé ci-dessus).
+      // Cette lecture est une étape de suivi : son échec ne doit jamais requalifier
+      // la création de source comme un échec.
+      let createdFeed: Feed | undefined;
+      try {
+        const feedsResponse = await apiClient.get<Feed[]>('/ingestion/feeds');
+        createdFeed = feedsResponse.data.find(f => f.sourceId === response.data.id);
+      } catch (feedLookupError) {
+        console.warn('Source créée mais flux non relu immédiatement:', feedLookupError);
+      }
+
       await fetchData();
       if (!createdFeed) {
-        showToast('Source créée. Rechargez Sources pour retrouver le flux et lancer son premier import.', 'info');
+        showToast('Source créée. Le flux sera visible dans quelques instants ; vous pourrez alors lancer sa synchronisation.', 'info');
         return;
       }
       setRunningIngestion(response.data.id);
