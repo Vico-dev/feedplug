@@ -69,8 +69,15 @@ test('l’export GMC normalise les valeurs localisées d’un catalogue françai
         brand: 'Marque', price: 27, currency: null, inventory: null, url: 'https://example.test/fr',
         imageUrl: 'https://example.test/fr.jpg', gtin: '3770017754209', condition: 'neuf',
         customfields: {
-          availability: 'en stock', sale_price: '24.30 EUR', gender: 'unisexe', age_group: 'adulte',
+          availability: 'en stock', sale_price: '24.30 EUR', gender: 'unisexe', age_group: 'bébés',
           adult: 'non', shipping: '3.90 EUR:FR',
+        },
+      }, {
+        id: 'p-fr-toddler', feedId: 'feed-1', originId: 'SKU-TODDLER', title: 'Produit tout-petit', descriptionText: 'Description',
+        brand: 'Marque', price: 15, currency: 'EUR', inventory: null, url: 'https://example.test/fr-toddler',
+        imageUrl: 'https://example.test/fr-toddler.jpg', gtin: '3770017754216', condition: 'new',
+        customfields: {
+          availability: 'en stock', gender: 'unisexe', age_group: 'tout-petits', adult: 'non',
         },
       }],
     }),
@@ -85,7 +92,8 @@ test('l’export GMC normalise les valeurs localisées d’un catalogue françai
   assert.match(result.body, /in_stock/);
   assert.match(result.body, /24\.30 EUR/);
   assert.match(result.body, /unisex/);
-  assert.match(result.body, /adult/);
+  assert.match(result.body, /infant/);
+  assert.match(result.body, /toddler/);
   assert.match(result.body, /FR:::3\.90 EUR/);
   assert.doesNotMatch(result.body, /NaN/);
 });

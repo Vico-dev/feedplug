@@ -54,12 +54,18 @@ function normalizeGmcGender(value) {
 }
 
 function normalizeGmcAgeGroup(value) {
-  const normalized = String(value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
   const aliases = {
     adulte: 'adult', adult: 'adult',
     'nouveau ne': 'newborn', newborn: 'newborn',
-    nourrisson: 'infant', infant: 'infant',
-    'tout petit': 'toddler', toddler: 'toddler',
+    bebe: 'infant', bebes: 'infant', nourrisson: 'infant', nourrissons: 'infant', infant: 'infant',
+    'tout petit': 'toddler', 'tout petits': 'toddler', toddler: 'toddler',
     enfant: 'kids', enfants: 'kids', kids: 'kids',
   };
   return aliases[normalized] || '';
