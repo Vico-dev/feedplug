@@ -80,7 +80,6 @@ function registerPlatformsRoutes(app, {
   respondLiaScopeMissing,
   revokeGoogleOAuthToken,
   saveGmcConnection,
-  scheduleAutoGmcPush,
   scheduleSyncGoogleAdsPerformance,
   shopifyAdminGraphql,
   storeOAuthEphemeralState,
@@ -391,9 +390,6 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
         email,
         scope: tokens.scope || '',
       });
-      // Premier push immédiat : le marchand attend de voir ses produits dans
-      // Merchant Center dès la connexion, sans passer par la page Flux.
-      scheduleAutoGmcPush(accountId, null, 'connexion GMC', 0);
     }
     
     if (prismaReady && prisma && auditShareToken) {
@@ -644,9 +640,6 @@ app.post('/api/v1/platforms/gmc/select-merchant', authenticateJwtOrShopifySessio
       provider: OAUTH_EPHEMERAL_PROVIDER_GMC,
       flow: OAUTH_EPHEMERAL_FLOW_GMC_SELECTION,
     });
-
-    // Premier push immédiat après le choix du compte Merchant Center.
-    scheduleAutoGmcPush(req.accountId, null, 'connexion GMC', 0);
 
     res.json({
       connected: true,
