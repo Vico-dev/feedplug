@@ -245,8 +245,55 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
         merchantAccountsError = {
           status: accountsRes.status,
           projectNotRegistered,
+          registrationStarted: false,
         };
         console.warn(`[gmc-oauth] accounts.list failed status=${accountsRes.status} projectNotRegistered=${projectNotRegistered}`);
+
+        // Amorçage unique du projet Merchant API. Ce chemin est volontairement
+        // verrouillé sur le compte FeedPlug interne et sur l'identité Google
+        // configurée : un client self-service ne peut jamais enregistrer le
+        // projet GCP sur son propre Merchant Center par inadvertance.
+        const developerMerchantId = String(process.env.GMC_DEVELOPER_ACCOUNT_ID || '').trim();
+        const developerEmail = String(process.env.GMC_DEVELOPER_EMAIL || '').trim().toLowerCase();
+        const developerFeedplugAccountId = String(process.env.GMC_DEVELOPER_FEEDPLUG_ACCOUNT_ID || '').trim();
+        const canRegisterProject = projectNotRegistered
+          && /^\d+$/.test(developerMerchantId)
+          && developerEmail
+          && developerFeedplugAccountId
+          && String(accountId || '') === developerFeedplugAccountId
+          && String(email || '').trim().toLowerCase() === developerEmail;
+
+        if (canRegisterProject) {
+          const registrationRes = await fetch(
+            `https://merchantapi.googleapis.com/accounts/v1/accounts/${developerMerchantId}/developerRegistration:registerGcp`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${tokens.access_token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ developerEmail }),
+            }
+          );
+          const registrationError = registrationRes.ok
+            ? ''
+            : await registrationRes.text().catch(() => '');
+
+          if (registrationRes.ok) {
+            merchantAccountsError.registrationStarted = true;
+            console.info(`[gmc-oauth] Merchant API project registered account=${developerMerchantId}`);
+          } else {
+            const registrationReason = /verified (website|homepage)/i.test(registrationError)
+              ? 'verified_website_required'
+              : /permission|admin|forbidden/i.test(registrationError)
+                ? 'admin_permission_required'
+                : /already_registered/i.test(registrationError)
+                  ? 'already_registered'
+                  : 'registration_failed';
+            merchantAccountsError.registrationReason = registrationReason;
+            console.warn(`[gmc-oauth] Merchant API registration failed status=${registrationRes.status} reason=${registrationReason}`);
+          }
+        }
       }
     } catch (e) {
       console.warn('Erreur récupération comptes MC:', e.message);
@@ -258,9 +305,18 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
     const selectedMerchant = merchantOptions[0] || null;
 
     if (!selectedMerchant?.merchantId) {
-      const noMerchantMessage = merchantAccountsError?.projectNotRegistered
-        ? 'Le projet API FeedPlug doit être enregistré dans le compte Merchant Center principal avant la première connexion.'
-        : 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.';
+      let noMerchantMessage = 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.';
+      if (merchantAccountsError?.registrationStarted) {
+        noMerchantMessage = 'Le projet FeedPlug vient d’être enregistré auprès de Google Merchant Center. Patientez cinq minutes, puis cliquez de nouveau sur « Connecter Google ».';
+      } else if (merchantAccountsError?.registrationReason === 'verified_website_required') {
+        noMerchantMessage = 'Google demande un site web validé sur le compte Merchant Center principal avant d’autoriser FeedPlug.';
+      } else if (merchantAccountsError?.registrationReason === 'admin_permission_required') {
+        noMerchantMessage = 'Le compte Google utilisé doit être administrateur du compte Merchant Center principal Agence INCONNU.';
+      } else if (merchantAccountsError?.registrationReason === 'already_registered') {
+        noMerchantMessage = 'Le projet FeedPlug est déjà associé à un autre compte Merchant Center principal.';
+      } else if (merchantAccountsError?.projectNotRegistered) {
+        noMerchantMessage = 'Le projet API FeedPlug doit être enregistré dans le compte Merchant Center principal avant la première connexion.';
+      }
       if (auditShareToken) {
         return res.redirect(`${appUrl}/${auditLocale}/audit-flux/${auditShareToken}?error=no_merchant_account`);
       }
