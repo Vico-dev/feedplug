@@ -279,8 +279,8 @@ function createGmcPush(deps) {
         const data = await res.json();
         const sources = Array.isArray(data?.dataSources) ? data.dataSources : [];
         // Source primaire produits alimentée par API.
-        const apiPrimary = sources.find((s) => s && s.primaryProductDataSourceInput && s.input === 'API')
-          || sources.find((s) => s && s.primaryProductDataSourceInput);
+        const apiPrimary = sources.find((s) => s && s.primaryProductDataSource && s.input === 'API')
+          || sources.find((s) => s && s.primaryProductDataSource);
         if (apiPrimary?.name) name = apiPrimary.name;
       }
     } catch {
@@ -290,12 +290,12 @@ function createGmcPush(deps) {
     if (!name) {
       const body = {
         displayName: 'FeedPlug API',
-        primaryProductDataSourceInput: {},
+        primaryProductDataSource: {},
       };
       // contentLanguages/countries n'acceptent qu'une valeur simple selon la source
       // de la doc ; on cible la langue/pays du push pour une source mono-cible.
-      if (contentLanguage) body.primaryProductDataSourceInput.contentLanguage = contentLanguage;
-      if (feedLabel) body.primaryProductDataSourceInput.feedLabel = feedLabel;
+      if (contentLanguage) body.primaryProductDataSource.contentLanguage = contentLanguage;
+      if (feedLabel) body.primaryProductDataSource.feedLabel = feedLabel;
       const res = await fetch(base, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },

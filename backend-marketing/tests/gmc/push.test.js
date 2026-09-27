@@ -241,7 +241,7 @@ function makeDeps(overrides = {}) {
       return {
         ok: true, status: 200,
         async json() {
-          return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] };
+          return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSource: {} }] };
         },
         async text() { return ''; },
       };
@@ -295,6 +295,44 @@ test('executeGmcPush inserts each product via productInputs.insert and logs succ
   assert.ok(fetchCalls.some(c => /\/datasources\/v1\/accounts\/M-123\/dataSources$/.test(c.url)));
   // ExportLog écrit
   assert.ok(prisma.queries.some(q => q.write && /INSERT INTO "ExportLog"/.test(q.sql)));
+});
+
+test('executeGmcPush crée une source API avec le schéma Merchant API courant', async () => {
+  const fetchCalls = [];
+  const fetch = async (url, opts) => {
+    fetchCalls.push({ url, opts });
+    if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
+      return { ok: true, status: 200, async json() { return { dataSources: [] }; }, async text() { return ''; } };
+    }
+    if (/\/dataSources$/.test(url) && opts?.method === 'POST') {
+      return { ok: true, status: 200, async json() { return { name: 'accounts/M-123/dataSources/ds-created' }; }, async text() { return ''; } };
+    }
+    if (/productInputs:insert/.test(url)) {
+      return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
+    }
+    return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
+  };
+  const { deps } = makeDeps({ fetch });
+  const { executeGmcPush } = createGmcPush(deps);
+
+  const result = await executeGmcPush({
+    accountId: 'acc1',
+    userId: 'u1',
+    feedId: 'feed1',
+    destinationContext: { contentLanguage: 'fr', feedLabel: 'FR' },
+  });
+
+  assert.equal(result.succeeded, 1);
+  const createCall = fetchCalls.find((call) => /\/dataSources$/.test(call.url) && call.opts?.method === 'POST');
+  assert.ok(createCall);
+  assert.deepEqual(JSON.parse(createCall.opts.body), {
+    displayName: 'FeedPlug API',
+    primaryProductDataSource: { contentLanguage: 'fr', feedLabel: 'FR' },
+  });
+  assert.match(
+    fetchCalls.find((call) => /productInputs:insert/.test(call.url)).url,
+    /dataSource=accounts%2FM-123%2FdataSources%2Fds-created/,
+  );
 });
 
 test('executeGmcPush applique les règles GMC persistées avant l’envoi Merchant API', async () => {
@@ -352,7 +390,7 @@ test('executeGmcPush counts per-product failures', async () => {
   let n = 0;
   const fetch = async (url, opts) => {
     if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
-      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] }; }, async text() { return ''; } };
+      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSource: {} }] }; }, async text() { return ''; } };
     }
     if (/productInputs:insert/.test(url)) {
       n++;
@@ -380,7 +418,7 @@ test('executeGmcPush counts per-product failures', async () => {
 test('executeGmcPush marks connection expired and throws on 401', async () => {
   const fetch = async (url, opts) => {
     if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
-      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] }; }, async text() { return ''; } };
+      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSource: {} }] }; }, async text() { return ''; } };
     }
     if (/productInputs:insert/.test(url)) {
       return { ok: false, status: 401, async text() { return 'unauthorized'; } };
