@@ -75,7 +75,12 @@ class ApiClient {
     }
 
     const method = (options.method || 'GET').toUpperCase();
-    const inflightRequestKey = method === 'GET' && !options.signal ? this.getInflightRequestKey(url, headers) : null;
+    // Une relance après renouvellement du JWT ne doit pas rejoindre la requête
+    // initiale encore présente dans la table de déduplication : cette requête
+    // attend précisément le résultat de la relance, ce qui créerait un blocage.
+    const inflightRequestKey = method === 'GET' && !options.signal && !isRetryAfter401
+      ? this.getInflightRequestKey(url, headers)
+      : null;
     if (inflightRequestKey) {
       const inflight = this.inflightGetRequests.get(inflightRequestKey);
       if (inflight) {
