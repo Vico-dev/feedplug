@@ -225,6 +225,7 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
     // Récupérer les comptes Merchant Center disponibles
     let merchantName = '';
     let merchantOptions = [];
+    let merchantAccountsError = null;
     try {
       // Merchant API : accounts.list remplace content/v2.1/accounts/authinfo
       // (Content API v2.1 fermé le 18/08/2026 ; v1beta coupé le 28/02/2026 → v1).
@@ -238,6 +239,14 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
         if (merchantOptions.length > 0) {
           merchantName = merchantOptions[0].merchantName || '';
         }
+      } else {
+        const errorText = await accountsRes.text().catch(() => '');
+        const projectNotRegistered = /not registered with the merchant account|register_as_a_developer/i.test(errorText);
+        merchantAccountsError = {
+          status: accountsRes.status,
+          projectNotRegistered,
+        };
+        console.warn(`[gmc-oauth] accounts.list failed status=${accountsRes.status} projectNotRegistered=${projectNotRegistered}`);
       }
     } catch (e) {
       console.warn('Erreur récupération comptes MC:', e.message);
@@ -249,6 +258,9 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
     const selectedMerchant = merchantOptions[0] || null;
 
     if (!selectedMerchant?.merchantId) {
+      const noMerchantMessage = merchantAccountsError?.projectNotRegistered
+        ? 'Le projet API FeedPlug doit être enregistré dans le compte Merchant Center principal avant la première connexion.'
+        : 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.';
       if (auditShareToken) {
         return res.redirect(`${appUrl}/${auditLocale}/audit-flux/${auditShareToken}?error=no_merchant_account`);
       }
@@ -258,17 +270,17 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
           returnTo: embeddedReturnTo,
           fallbackUrl: buildFluxRedirectUrl(appUrl, dashboardLocale, {
             gmc: 'error',
-            message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+            message: noMerchantMessage,
           }),
           params: {
             gmc: 'error',
-            message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+            message: noMerchantMessage,
           },
         }));
       }
       return res.redirect(buildSurfaceReturnRedirectUrl(appUrl, stateData.returnTo, buildLocalizedAppUrl(appUrl, dashboardLocale, '/flux'), {
         gmc: 'error',
-        message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+        message: noMerchantMessage,
       }));
     }
 

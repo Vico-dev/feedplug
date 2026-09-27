@@ -135,6 +135,7 @@ export default function FluxPage() {
   // GMC connection
   const [gmcStatus, setGmcStatus] = useState<GmcStatus>({ connected: false });
   const [gmcLoading, setGmcLoading] = useState(false);
+  const [gmcConnectionError, setGmcConnectionError] = useState<string | null>(null);
   const [gmcOutcome, setGmcOutcome] = useState<GmcOutcome | null>(null);
   const [gmcOutcomeLoading, setGmcOutcomeLoading] = useState(false);
   const [gmcOutcomeError, setGmcOutcomeError] = useState<string | null>(null);
@@ -274,6 +275,7 @@ export default function FluxPage() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('gmc') === 'connected') {
+        setGmcConnectionError(null);
         void refreshGmcStatus();
         showToast('Google Merchant Center connecté. Vous pouvez maintenant pousser ce flux.', 'success');
         clearFluxQueryState();
@@ -283,6 +285,7 @@ export default function FluxPage() {
       }
       if (params.get('gmc') === 'error') {
         const message = params.get('message') || 'La connexion Google Merchant Center a echoue.';
+        setGmcConnectionError(message);
         showToast(message, 'error');
         clearFluxQueryState();
       }
@@ -318,6 +321,7 @@ export default function FluxPage() {
 
   const handleConnectGMC = async () => {
     setGmcLoading(true);
+    setGmcConnectionError(null);
     try {
       const { data } = await apiClient.get<{ authUrl?: string }>(`/platforms/gmc/auth-url?locale=${encodeURIComponent(locale)}`);
       if (data?.authUrl) {
@@ -1056,6 +1060,11 @@ export default function FluxPage() {
                     Un produit envoyé peut rester en attente plusieurs minutes avant d’être accepté ou refusé par Google.
                   </p>
                 </div>
+              )}
+              {!gmcStatus.connected && gmcConnectionError && (
+                <p style={{ margin: '14px 0 0', paddingTop: '12px', borderTop: '1px solid var(--line)', fontSize: '12px', color: 'var(--danger)' }}>
+                  {gmcConnectionError}
+                </p>
               )}
             </PageCard>
 
