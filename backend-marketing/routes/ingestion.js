@@ -16,6 +16,7 @@ const { checkPlanLimit, canUseFeature, countProductsForAccount } = require('../l
 const { checkSchedulerAuth } = require('../lib/scheduler-auth');
 const { isFeedDueForScheduledRun } = require('../lib/schedule-eligibility');
 const { safeFetch } = require('../lib/safe-url');
+const { normalizeMappingHeader } = require('../ingestion/csv-mapping');
 const {
   createRevision,
   getRevisionById,
@@ -3687,12 +3688,12 @@ function registerIngestionRoutes(app, {
       // Fonction de détection de mapping (identique à analyze-csv - patterns GMC complets)
       const detectMapping = (columns, sampleRow) => {
         const mapping = {};
-        const columnLower = columns.map(c => c.toLowerCase().trim());
+        const columnLower = columns.map(normalizeMappingHeader);
         const findBestMatch = (patterns, excludeColumns = []) => {
           let bestMatch = null;
           let bestScore = 0;
           for (const pattern of patterns) {
-            const patternLower = pattern.toLowerCase();
+            const patternLower = normalizeMappingHeader(pattern);
             const exactIndex = columnLower.findIndex((col, idx) =>
               !excludeColumns.includes(columns[idx]) && col === patternLower
             );
@@ -3715,13 +3716,13 @@ function registerIngestionRoutes(app, {
           return bestMatch ? { column: bestMatch, score: bestScore } : null;
         };
         const fieldPatterns = {
-          id: ['id', 'product_id', 'item_id', 'sku', 'reference', 'ref', 'code', 'product_code'],
+          id: ['id', 'identifiant', 'product_id', 'item_id', 'sku', 'reference', 'ref', 'code', 'product_code'],
           title: ['title', 'name', 'product_name', 'product_title', 'nom', 'titre'],
           description: ['description', 'desc', 'product_description', 'detail', 'details', 'long_description'],
           link: ['link', 'url', 'product_url', 'product_link', 'lien', 'page_url', 'canonical_url'],
-          image_link: ['image_link', 'image', 'image_url', 'imageurl', 'main_image', 'primary_image', 'photo', 'picture', 'img', 'image_1'],
-          additional_image_link: ['additional_image', 'image_2', 'image_3', 'secondary_image', 'extra_image', 'gallery_image'],
-          mobile_link: ['mobile_link', 'mobile_url', 'mobile', 'mobile_page'],
+          image_link: ['image_link', 'lien image', 'image', 'image_url', 'imageurl', 'main_image', 'primary_image', 'photo', 'picture', 'img', 'image_1'],
+          additional_image_link: ['additional_image_link', 'lien image supplémentaire', 'additional_image', 'image_2', 'image_3', 'secondary_image', 'extra_image', 'gallery_image'],
+          mobile_link: ['mobile_link', 'lien mobile', 'mobile_url', 'mobile', 'mobile_page'],
           price: ['price', 'prix', 'cost', 'amount', 'prix_ttc', 'price_ttc', 'regular_price', 'list_price', 'prix_public'],
           currency: ['currency', 'devise', 'currency_code', 'monnaie', 'iso_currency', 'price_currency'],
           sale_price: ['sale_price', 'promo_price', 'discount_price', 'special_price', 'reduced_price', 'prix_promo', 'prix_solde', 'prix_remise'],
@@ -3731,12 +3732,12 @@ function registerIngestionRoutes(app, {
           cost_of_goods_sold: ['cost_of_goods_sold', 'cogs', 'cost_price', 'wholesale_price', 'prix_achat'],
           expiration_date: ['expiration_date', 'expires', 'expiry_date', 'end_date'],
           inventory: ['inventory', 'stock', 'qty', 'quantity', 'stock_level', 'stock_qty', 'stock_quantity', 'inventaire'],
-          google_product_category: ['google_product_category', 'google_category', 'gmc_category', 'category_id'],
+          google_product_category: ['google_product_category', 'catégorie de produits google', 'categorie de produits google', 'google_category', 'gmc_category', 'category_id'],
           product_type: ['product_type', 'type', 'product_category', 'category', 'categorie'],
           brand: ['brand', 'marque', 'manufacturer', 'fabricant', 'vendor', 'maker'],
           gtin: ['gtin', 'barcode', 'ean', 'ean13', 'upc', 'code_barre', 'code-barres', 'barcode_number'],
           mpn: ['mpn', 'manufacturer_part_number', 'part_number', 'ref_fabricant', 'reference_fabricant', 'model_number'],
-          identifier_exists: ['identifier_exists', 'has_identifier', 'has_gtin'],
+          identifier_exists: ['identifier_exists', 'identifiant existe', 'has_identifier', 'has_gtin'],
           condition: ['condition', 'etat', 'state', 'item_condition', 'product_condition', 'product_state'],
           color: ['color', 'couleur', 'colour', 'product_color'],
           size: ['size', 'taille', 'product_size'],
@@ -3746,10 +3747,10 @@ function registerIngestionRoutes(app, {
           age_group: ['age_group', 'age', 'age_range', 'groupe_age', 'tranche_age', 'age_target', 'age_cible'],
           size_type: ['size_type', 'size_category', 'size_class'],
           size_system: ['size_system', 'size_standard', 'sizing_system'],
-          item_group_id: ['item_group_id', 'group_id', 'variant_group', 'product_group', 'parent_id'],
+          item_group_id: ['item_group_id', 'identifiant groupe', 'group_id', 'variant_group', 'product_group', 'parent_id'],
           multipack: ['multipack', 'pack_size', 'pack_quantity'],
-          is_bundle: ['is_bundle', 'bundle', 'is_pack', 'product_bundle'],
-          adult: ['adult', 'adult_content', 'is_adult'],
+          is_bundle: ['is_bundle', 'est un lot', 'bundle', 'is_pack', 'product_bundle'],
+          adult: ['adult', 'réservé aux adultes', 'reserve aux adultes', 'adult_content', 'is_adult'],
           energy_efficiency_class: ['energy_efficiency_class', 'energy_class', 'efficiency_class'],
           shipping_weight: ['shipping_weight', 'weight', 'poids', 'product_weight', 'weight_kg'],
           shipping_length: ['shipping_length', 'length', 'longueur', 'product_length'],
@@ -3758,8 +3759,10 @@ function registerIngestionRoutes(app, {
           max_handling_time: ['max_handling_time', 'max_handling', 'handling_time_max'],
           min_handling_time: ['min_handling_time', 'min_handling', 'handling_time_min'],
           transit_time_label: ['transit_time_label', 'transit_time', 'delivery_time'],
+          shipping: ['shipping', 'livraison(frais livraison:pays livraison)', 'shipping_cost', 'delivery_cost', 'frais_livraison'],
+          promotion_id: ['promotion_id', 'identifiant promotion', 'promo_id', 'discount_id', 'coupon_id'],
           custom_label_0: ['custom_label_0', 'label_0', 'custom_0', 'tag_0'],
-          custom_label_1: ['custom_label_1', 'label_1', 'custom_1', 'tag_1'],
+          custom_label_1: ['custom_label_1', 'étiquette personnalisée 1', 'etiquette personnalisee 1', 'label_1', 'custom_1', 'tag_1'],
           custom_label_2: ['custom_label_2', 'label_2', 'custom_2', 'tag_2'],
           custom_label_3: ['custom_label_3', 'label_3', 'custom_3', 'tag_3'],
           custom_label_4: ['custom_label_4', 'label_4', 'custom_4', 'tag_4']
@@ -3916,7 +3919,7 @@ function registerIngestionRoutes(app, {
       // Fonction pour détecter automatiquement le mapping basé sur la ressemblance des noms
       const detectMapping = (columns, sampleRow) => {
         const mapping = {};
-        const columnLower = columns.map(c => c.toLowerCase().trim());
+        const columnLower = columns.map(normalizeMappingHeader);
       
         // Ignorer les colonnes qui ressemblent à une ligne d'en-tête concaténée (ex. délimiteur mal détecté)
         const isInvalidColumn = (rawColumn) =>
@@ -3928,7 +3931,7 @@ function registerIngestionRoutes(app, {
           let bestScore = 0;
         
           for (const pattern of patterns) {
-            const patternLower = pattern.toLowerCase();
+            const patternLower = normalizeMappingHeader(pattern);
           
             // Chercher une correspondance exacte d'abord
             const exactIndex = columnLower.findIndex((col, idx) => {
@@ -3987,13 +3990,13 @@ function registerIngestionRoutes(app, {
         // Patterns de détection pour chaque champ (par ordre de priorité)
         const fieldPatterns = {
           // Champs de base (Requis)
-          id: ['id', 'product_id', 'item_id', 'sku', 'reference', 'ref', 'code', 'product_code'],
+          id: ['id', 'identifiant', 'product_id', 'item_id', 'sku', 'reference', 'ref', 'code', 'product_code'],
           title: ['title', 'name', 'product_name', 'product_title', 'nom', 'titre', 'product', 'item_name'],
           description: ['description', 'desc', 'product_description', 'detail', 'details', 'product_detail', 'long_description'],
           link: ['link', 'url', 'product_url', 'product_link', 'lien', 'page_url', 'canonical_url'],
-          image_link: ['image_link', 'image', 'image_url', 'imageurl', 'main_image', 'primary_image', 'photo', 'picture', 'img', 'image_1'],
-          additional_image_link: ['additional_image', 'image_2', 'image_3', 'secondary_image', 'extra_image', 'gallery_image'],
-          mobile_link: ['mobile_link', 'mobile_url', 'mobile', 'mobile_page'],
+          image_link: ['image_link', 'lien image', 'image', 'image_url', 'imageurl', 'main_image', 'primary_image', 'photo', 'picture', 'img', 'image_1'],
+          additional_image_link: ['additional_image_link', 'lien image supplémentaire', 'additional_image', 'image_2', 'image_3', 'secondary_image', 'extra_image', 'gallery_image'],
+          mobile_link: ['mobile_link', 'lien mobile', 'mobile_url', 'mobile', 'mobile_page'],
         
           // Prix et disponibilité
           price: ['price', 'prix', 'cost', 'amount', 'prix_ttc', 'price_ttc', 'regular_price', 'list_price', 'prix_public'],
@@ -4007,14 +4010,14 @@ function registerIngestionRoutes(app, {
           inventory: ['inventory', 'stock', 'qty', 'quantity', 'stock_level', 'stock_qty', 'stock_quantity', 'inventaire'],
         
           // Catégorie produit
-          google_product_category: ['google_product_category', 'google_category', 'gmc_category', 'category_id'],
+          google_product_category: ['google_product_category', 'catégorie de produits google', 'categorie de produits google', 'google_category', 'gmc_category', 'category_id'],
           product_type: ['product_type', 'type', 'product_category', 'category', 'categorie'],
         
           // Identifiants produit
           brand: ['brand', 'marque', 'manufacturer', 'fabricant', 'vendor', 'maker'],
           gtin: ['gtin', 'barcode', 'ean', 'ean13', 'upc', 'code_barre', 'code-barres', 'barcode_number'],
           mpn: ['mpn', 'manufacturer_part_number', 'part_number', 'ref_fabricant', 'reference_fabricant', 'model_number'],
-          identifier_exists: ['identifier_exists', 'has_identifier', 'has_gtin'],
+          identifier_exists: ['identifier_exists', 'identifiant existe', 'has_identifier', 'has_gtin'],
           condition: ['condition', 'etat', 'state', 'item_condition', 'product_condition', 'product_state'],
         
           // Description détaillée
@@ -4026,17 +4029,17 @@ function registerIngestionRoutes(app, {
           age_group: ['age_group', 'age', 'age_range', 'groupe_age', 'tranche_age', 'age_target', 'age_cible'],
           size_type: ['size_type', 'size_category', 'size_class'],
           size_system: ['size_system', 'size_standard', 'sizing_system'],
-          item_group_id: ['item_group_id', 'group_id', 'variant_group', 'product_group', 'parent_id'],
+          item_group_id: ['item_group_id', 'identifiant groupe', 'group_id', 'variant_group', 'product_group', 'parent_id'],
           multipack: ['multipack', 'pack_size', 'pack_quantity'],
-          is_bundle: ['is_bundle', 'bundle', 'is_pack', 'product_bundle'],
-          adult: ['adult', 'adult_content', 'is_adult'],
+          is_bundle: ['is_bundle', 'est un lot', 'bundle', 'is_pack', 'product_bundle'],
+          adult: ['adult', 'réservé aux adultes', 'reserve aux adultes', 'adult_content', 'is_adult'],
           energy_efficiency_class: ['energy_efficiency_class', 'energy_class', 'efficiency_class'],
           min_energy_efficiency_class: ['min_energy_efficiency_class', 'min_energy_class'],
           max_energy_efficiency_class: ['max_energy_efficiency_class', 'max_energy_class'],
         
           // Stock et expédition
           quantity: ['quantity', 'qty', 'stock', 'inventory', 'stock_quantity', 'available_quantity'],
-          shipping: ['shipping', 'shipping_cost', 'delivery_cost', 'frais_livraison'],
+          shipping: ['shipping', 'livraison(frais livraison:pays livraison)', 'shipping_cost', 'delivery_cost', 'frais_livraison'],
           shipping_weight: ['shipping_weight', 'weight', 'poids', 'product_weight', 'weight_kg'],
           shipping_length: ['shipping_length', 'length', 'longueur', 'product_length'],
           shipping_width: ['shipping_width', 'width', 'largeur', 'product_width'],
@@ -4048,7 +4051,7 @@ function registerIngestionRoutes(app, {
           // Taxes et promotions
           tax: ['tax', 'tax_rate', 'vat', 'tva', 'tax_amount'],
           tax_category: ['tax_category', 'tax_class', 'vat_category'],
-          promotion_id: ['promotion_id', 'promo_id', 'discount_id', 'coupon_id'],
+          promotion_id: ['promotion_id', 'identifiant promotion', 'promo_id', 'discount_id', 'coupon_id'],
         
           // Programme de fidélité
           loyalty_program: ['loyalty_program', 'loyalty', 'fidelity_program', 'programme_fidelite'],
@@ -4062,7 +4065,7 @@ function registerIngestionRoutes(app, {
         
           // Labels personnalisés
           custom_label_0: ['custom_label_0', 'label_0', 'custom_0', 'tag_0'],
-          custom_label_1: ['custom_label_1', 'label_1', 'custom_1', 'tag_1'],
+          custom_label_1: ['custom_label_1', 'étiquette personnalisée 1', 'etiquette personnalisee 1', 'label_1', 'custom_1', 'tag_1'],
           custom_label_2: ['custom_label_2', 'label_2', 'custom_2', 'tag_2'],
           custom_label_3: ['custom_label_3', 'label_3', 'custom_3', 'tag_3'],
           custom_label_4: ['custom_label_4', 'label_4', 'custom_4', 'tag_4']

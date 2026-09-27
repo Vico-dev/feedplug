@@ -7,11 +7,18 @@ const {
   getRowValueCaseInsensitive,
   mapRowToItem,
   normalizeColumnName,
+  normalizeMappingHeader,
 } = require('../../ingestion/csv-mapping');
 const { normalizeMappedDescription, copySourceColumnsToCustomFields } = require('../../ingestion/csv');
 
 test('normalizeColumnName strips BOM and normalizes casing', () => {
   assert.equal(normalizeColumnName('\uFEFF Title '), 'title');
+});
+
+test('normalizeMappingHeader harmonise accents et séparateurs des intitulés français', () => {
+  assert.equal(normalizeMappingHeader(' Catégorie_de produits Google '), 'categorie de produits google');
+  assert.equal(normalizeMappingHeader("Tranche d’âge"), 'tranche d age');
+  assert.equal(normalizeMappingHeader('livraison(frais livraison:pays livraison)'), 'livraison frais livraison pays livraison');
 });
 
 test('buildNormalizedRow keeps the first meaningful value for duplicated logical columns', () => {

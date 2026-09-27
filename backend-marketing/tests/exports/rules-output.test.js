@@ -20,19 +20,19 @@ function makeDeps() {
   };
 }
 
-function makePrisma({ ruleFailure = false } = {}) {
+function makePrisma({ ruleFailure = false, items = null, rules = null } = {}) {
   return {
     async $queryRawUnsafe(sql) {
       if (/FROM "Rule"/.test(sql)) {
         if (ruleFailure) throw new Error('rule database unavailable');
-        return [{
+        return rules ?? [{
           id: 'r1', priority: 10, isactive: true,
           conditionjson: { operator: 'AND', conditions: [{ field: 'brand', operator: 'equals', value: 'Nike' }] },
           actionjson: { type: 'set_value', params: { field: 'title', value: 'Titre final' } },
           feedids: ['feed-1'], channelids: ['gmc'],
         }];
       }
-      return [{
+      return items ?? [{
         id: 'p1', feedId: 'feed-1', originId: 'SKU-1', title: 'Titre source', descriptionText: 'Description',
         brand: 'Nike', price: 20, currency: 'EUR', inventory: 2, url: 'https://example.test/p1', imageUrl: 'https://example.test/p1.jpg', customfields: {},
       }];
@@ -58,6 +58,36 @@ test('l’export GMC utilise le pipeline partagé et expose son bilan', async ()
     inputProducts: 1,
     outputProducts: 1,
   });
+});
+
+test('l’export GMC normalise les valeurs localisées d’un catalogue français', async () => {
+  const result = await buildFeedExport({
+    prisma: makePrisma({
+      rules: [],
+      items: [{
+        id: 'p-fr', feedId: 'feed-1', originId: 'SKU-FR', title: 'Produit français', descriptionText: 'Description',
+        brand: 'Marque', price: 27, currency: null, inventory: null, url: 'https://example.test/fr',
+        imageUrl: 'https://example.test/fr.jpg', gtin: '3770017754209', condition: 'neuf',
+        customfields: {
+          availability: 'en stock', sale_price: '24.30 EUR', gender: 'unisexe', age_group: 'adulte',
+          adult: 'non', shipping: '3.90 EUR:FR',
+        },
+      }],
+    }),
+    feed: { id: 'feed-1', accountId: 'acc-1' }, platform: 'gmc', format: 'csv',
+    deps: {
+      ...makeDeps(),
+      normalizeAvailabilityForGMC: require('../../domains/gmc/push').normalizeAvailabilityForGMC,
+      normalizeConditionForGMC: require('../../domains/gmc/push').normalizeConditionForGMC,
+    },
+  });
+
+  assert.match(result.body, /in_stock/);
+  assert.match(result.body, /24\.30 EUR/);
+  assert.match(result.body, /unisex/);
+  assert.match(result.body, /adult/);
+  assert.match(result.body, /FR:::3\.90 EUR/);
+  assert.doesNotMatch(result.body, /NaN/);
 });
 
 test('l’export échoue explicitement si les règles ne peuvent pas être préparées', async () => {

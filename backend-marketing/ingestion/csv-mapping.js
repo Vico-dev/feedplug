@@ -3,6 +3,20 @@ function normalizeColumnName(key) {
   return key.replace(/^[\uFEFF\u200B\u200C\u200D\u2060\s]+/, '').replace(/[\s\u200B\u200C\u200D\u2060]+$/, '').trim().toLowerCase();
 }
 
+function normalizeMappingHeader(key) {
+  if (typeof key !== 'string') return '';
+  return key
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^[\uFEFF\u200B\u200C\u200D\u2060\s]+/, '')
+    .replace(/[’'`]/g, ' ')
+    .replace(/[_/\\:;()\[\]{}-]+/g, ' ')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
 function buildNormalizedRow(row) {
   const out = {};
   for (const [key, value] of Object.entries(row || {})) {
@@ -67,4 +81,5 @@ module.exports = {
   getRowValueCaseInsensitive,
   mapRowToItem,
   normalizeColumnName,
+  normalizeMappingHeader,
 };

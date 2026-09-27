@@ -41,11 +41,12 @@ const DEFAULT_GMC_CATEGORY = 'Apparel & Accessories > Clothing';
 
 /** Normalise la disponibilité vers les valeurs v2.1 (minuscules) — réutilisé Amazon/Meta. */
 function normalizeAvailabilityForGMC(raw, inventory) {
-  const s = (raw && String(raw).toLowerCase()) || '';
+  const s = (raw && String(raw).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim()) || '';
   if (s === 'in_stock' || s === 'preorder' || s === 'backorder') return s;
   if (s.includes('preorder') || s.includes('pre-order')) return 'preorder';
   if (s.includes('backorder') || s.includes('back-order')) return 'backorder';
-  if (s.includes('in stock') || s.includes('instock') || s === 'in stock') return 'in_stock';
+  if (s.includes('in stock') || s.includes('instock') || s === 'in stock' || s === 'en stock' || s === 'disponible') return 'in_stock';
+  if (s.includes('rupture') || s.includes('indisponible') || s.includes('epuise')) return 'out_of_stock';
   if (inventory != null && parseInt(inventory, 10) > 0) return 'in_stock';
   return 'out_of_stock';
 }

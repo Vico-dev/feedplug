@@ -37,6 +37,51 @@ class ExportError extends Error {
   }
 }
 
+function parseMoneyAmount(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const match = String(value ?? '').replace(/[\u00a0\u202f]/g, ' ').match(/-?\d+(?:[.,]\d+)?/);
+  if (!match) return null;
+  const amount = Number(match[0].replace(',', '.'));
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function normalizeGmcGender(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (['unisex', 'unisexe'].includes(normalized)) return 'unisex';
+  if (['male', 'homme', 'masculin'].includes(normalized)) return 'male';
+  if (['female', 'femme', 'féminin', 'feminin'].includes(normalized)) return 'female';
+  return '';
+}
+
+function normalizeGmcAgeGroup(value) {
+  const normalized = String(value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const aliases = {
+    adulte: 'adult', adult: 'adult',
+    'nouveau ne': 'newborn', newborn: 'newborn',
+    nourrisson: 'infant', infant: 'infant',
+    'tout petit': 'toddler', toddler: 'toddler',
+    enfant: 'kids', enfants: 'kids', kids: 'kids',
+  };
+  return aliases[normalized] || '';
+}
+
+function normalizeGmcAdult(value) {
+  const normalized = String(value ?? '').trim().toLowerCase();
+  if (['yes', 'true', '1', 'oui'].includes(normalized)) return 'yes';
+  return 'no';
+}
+
+function normalizeGmcShipping(value, currencyCode) {
+  const raw = String(value ?? '').trim();
+  const localized = raw.match(/^(\d+(?:[.,]\d{1,2})?)\s*([A-Z]{3}):([A-Z]{2})$/i);
+  if (!localized) return raw;
+  const amount = parseMoneyAmount(localized[1]);
+  if (amount == null) return raw;
+  const currency = (localized[2] || currencyCode || 'EUR').toUpperCase();
+  const country = localized[3].toUpperCase();
+  return `${country}:::${amount.toFixed(2)} ${currency}`;
+}
+
 /**
  * Construit l'export d'un flux pour une plateforme donnée.
  *
@@ -235,21 +280,23 @@ async function buildFeedExport({
       const inv = item.inventory;
       const availability = normalizeAvailabilityForGMC(cf.availability || cf.inventory, inv);
       const currencyCode = item.currency || cf.currency || destinationContext?.currencyCode || 'EUR';
-      const priceStr = item.price != null ? `${Number(item.price).toFixed(2)} ${currencyCode}` : '';
-      const salePriceStr = cf.sale_price ? `${Number(cf.sale_price).toFixed(2)} ${currencyCode}` : '';
+      const priceAmount = parseMoneyAmount(item.price);
+      const salePriceAmount = parseMoneyAmount(cf.sale_price);
+      const priceStr = priceAmount != null ? `${priceAmount.toFixed(2)} ${currencyCode}` : '';
+      const salePriceStr = salePriceAmount != null ? `${salePriceAmount.toFixed(2)} ${currencyCode}` : '';
       const gtin = item.gtin || cf.gtin || cf.GTIN || '';
       const mpn = item.mpn || cf.mpn || cf.MPN || item.sku || '';
       const condition = normalizeConditionForGMC(item.condition || cf.condition);
       const identifierExists = (gtin || mpn) ? 'yes' : 'no';
-      const shipping = cf.shipping || cf.shipping_cost || '';
+      const shipping = normalizeGmcShipping(cf.shipping || cf.shipping_cost || '', currencyCode);
       const googleProductCategory = (cf.google_product_category && String(cf.google_product_category).trim()) || DEFAULT_GOOGLE_PRODUCT_CATEGORY;
       const productType = (cf.product_type && String(cf.product_type).trim()) || DEFAULT_PRODUCT_TYPE;
       const itemGroupId = cf.item_group_id || '';
       const color = cf.color || '';
       const size = cf.size || '';
-      const gender = cf.gender || '';
-      const ageGroup = cf.age_group || '';
-      const adult = cf.adult || 'no';
+      const gender = normalizeGmcGender(cf.gender);
+      const ageGroup = normalizeGmcAgeGroup(cf.age_group);
+      const adult = normalizeGmcAdult(cf.adult);
       let imageLink = (item.imageurl ?? item.imageUrl) || cf.image_link || cf.imageUrl || '';
       if (abImageMap.has(item.id)) imageLink = String(abImageMap.get(item.id));
       const additionalImageLink = cf.additional_image_link || '';
