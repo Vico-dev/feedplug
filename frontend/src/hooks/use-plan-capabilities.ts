@@ -106,7 +106,9 @@ export function usePlanCapabilities() {
   const canAddSource = limits.maxFeedSources == null || usage.sourcesCount < (limits.maxFeedSources ?? Infinity);
   const canAddFeed = limits.maxFeeds == null || usage.feedsCount < (limits.maxFeeds ?? Infinity);
   const canAddProducts = limits.maxProducts == null || usage.productsCount < (limits.maxProducts ?? Infinity);
-  const maxChannels = limits.maxChannels ?? 5; // null = illimité (sur devis)
+  // `undefined` signifie que l'ancienne API n'a pas encore exposé la limite.
+  // `null` est une valeur métier distincte : le compte est illimité.
+  const maxChannels = limits.maxChannels === undefined ? 5 : limits.maxChannels;
   const channelsCount = usage.channelsCount ?? 0;
   const canAddChannel = maxChannels == null || channelsCount < maxChannels;
   const canUseAddonIA = !!(features.addonIA ?? features.aiEnrichment);

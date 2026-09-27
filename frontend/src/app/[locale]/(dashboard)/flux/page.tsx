@@ -975,7 +975,7 @@ export default function FluxPage() {
           fontSize: '14px',
           color: 'var(--warning)'
         }}>
-          {t("fluxPage.limitReached", { count: channelsCount, max: maxChannels })} <Link href={`/${locale}/tarifs`} prefetch={false} style={{ fontWeight: 600, color: 'var(--warning)', textDecoration: 'underline' }}>{t("fluxPage.pricingLinkLabel")}</Link>{t("fluxPage.limitReachedSuffix")}
+          {t("fluxPage.limitReached", { count: channelsCount, max: maxChannels ?? 5 })} <Link href={`/${locale}/tarifs`} prefetch={false} style={{ fontWeight: 600, color: 'var(--warning)', textDecoration: 'underline' }}>{t("fluxPage.pricingLinkLabel")}</Link>{t("fluxPage.limitReachedSuffix")}
         </div>
       )}
 
