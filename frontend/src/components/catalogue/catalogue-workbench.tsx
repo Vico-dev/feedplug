@@ -152,12 +152,14 @@ interface BulkGridSnapshot {
 }
 
 interface BulkOptimizationResult {
+  processedCount: number;
   savedTitles: number;
   savedDescriptions: number;
   savedHighlights: number;
   savedCategories: number;
   failedSteps: string[];
   targetLabel: string;
+  sampleSourceTitle: string;
   sampleOutputTitle: string;
 }
 
@@ -2349,6 +2351,7 @@ export function CatalogueWorkbench() {
     const effectiveDestinationId = bulkTargetDestinationId ?? undefined;
 
     const itemIds = selectedItemIds;
+    const sampleSourceTitle = bulkOptimizationAudit.sample?.title || "";
     const optimizeContent = bulkOptimizeTitles || bulkOptimizeDescriptions;
     const totalSteps =
       (optimizeContent ? itemIds.length : 0)
@@ -2445,12 +2448,14 @@ export function CatalogueWorkbench() {
       }
       const failures = Array.from(failedSteps);
       setBulkOptimizationResult({
+        processedCount: itemIds.length,
         savedTitles,
         savedDescriptions,
         savedHighlights,
         savedCategories,
         failedSteps: failures,
         targetLabel: bulkTargetLabel,
+        sampleSourceTitle,
         sampleOutputTitle,
       });
       showToast(failures.length > 0 ? "Optimisation partielle : consultez le détail." : "Optimisation terminée et enregistrée pour la diffusion.", failures.length > 0 ? "info" : "success");
@@ -3665,7 +3670,7 @@ export function CatalogueWorkbench() {
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-[760px]">
           <DialogHeader>
             <DialogTitle>
-              Optimiser {selectedItemIds.length} produit{selectedItemIds.length > 1 ? "s" : ""} pour {getPlatformLabel(bulkAiPlatform)}
+              Optimiser {bulkOptimizationResult?.processedCount ?? selectedItemIds.length} produit{(bulkOptimizationResult?.processedCount ?? selectedItemIds.length) > 1 ? "s" : ""} pour {getPlatformLabel(bulkAiPlatform)}
             </DialogTitle>
             <DialogDescription>
               Choisissez les contenus à améliorer. La version générée sera celle envoyée à la destination sélectionnée.
@@ -3756,7 +3761,7 @@ export function CatalogueWorkbench() {
               </div>
             )}
 
-            {bulkOptimizationAudit.sample && (
+            {(bulkOptimizationResult || bulkOptimizationAudit.sample) && (
               <div className="space-y-3 rounded-xl border border-border p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="text-sm font-semibold text-foreground">Aperçu du titre envoyé</div>
@@ -3765,7 +3770,7 @@ export function CatalogueWorkbench() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Titre source</div>
-                    <p className="text-sm leading-5 text-foreground">{bulkOptimizationAudit.sample.title || "Titre manquant"}</p>
+                    <p className="text-sm leading-5 text-foreground">{bulkOptimizationResult?.sampleSourceTitle || bulkOptimizationAudit.sample?.title || "Titre manquant"}</p>
                   </div>
                   <div>
                     <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-700">Titre diffusé</div>
