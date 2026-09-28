@@ -17,6 +17,17 @@ const {
   validatePasswordPolicy,
 } = require('../domains/auth/security');
 
+function normalizeStoredPasswordHash(value) {
+  if (typeof value === 'string') return value;
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return Buffer.from(value).toString('utf8');
+  }
+  if (value && value.type === 'Buffer' && Array.isArray(value.data)) {
+    return Buffer.from(value.data).toString('utf8');
+  }
+  return null;
+}
+
 function registerAuthRoutes(app, {
   getPrisma,
   getPrismaReady,
@@ -62,7 +73,13 @@ function registerAuthRoutes(app, {
         return res.status(401).json({ message: 'Email ou mot de passe incorrect' });
       }
 
-      const isValid = await bcrypt.compare(password, user.password);
+      const storedPasswordHash = normalizeStoredPasswordHash(user.password);
+      if (!storedPasswordHash) {
+        await recordLoginFailure(clientIp, email);
+        return res.status(401).json({ message: 'Email ou mot de passe incorrect' });
+      }
+
+      const isValid = await bcrypt.compare(password, storedPasswordHash);
       if (!isValid) {
         await recordLoginFailure(clientIp, email);
         return res.status(401).json({ message: 'Email ou mot de passe incorrect' });
@@ -611,4 +628,4 @@ function registerAuthRoutes(app, {
   });
 }
 
-module.exports = { registerAuthRoutes };
+module.exports = { registerAuthRoutes, normalizeStoredPasswordHash };
