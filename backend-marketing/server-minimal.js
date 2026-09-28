@@ -1864,7 +1864,7 @@ const authenticateJwtOrShopifySession = async (req, res, next) => {
 // Staff FeedPlug = accès aux données prospect/admin (leads marketing, diagnostic, etc.)
 // Un client OWNER de son compte NE DOIT PAS y accéder.
 // Vérification par email uniquement — l'accountId est contrôlable via le JWT et ne doit pas être utilisé.
-const FEEDPLUG_STAFF_EMAILS = (process.env.FEEDPLUG_STAFF_EMAILS || 'admin@feedplug.com')
+const FEEDPLUG_STAFF_EMAILS = (process.env.FEEDPLUG_STAFF_EMAILS || 'admin@feedplug.com,victor@agence-inconnu.fr')
   .split(',').map(e => e.trim().toLowerCase()).filter(Boolean);
 
 function isStaffUser(req) {
