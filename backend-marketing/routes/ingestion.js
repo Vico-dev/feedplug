@@ -4551,11 +4551,30 @@ function registerIngestionRoutes(app, {
     }
 
     try {
-      const stats = await prisma.$queryRawUnsafe(`
-        SELECT * FROM "EnrichmentStats"
-        WHERE "feedId" = $1::text AND date >= $2::date
-        ORDER BY date DESC
-      `, id, startDateStr);
+      let stats;
+      try {
+        stats = await prisma.$queryRawUnsafe(`
+          SELECT
+            feedid AS "feedId", date,
+            totalitems AS "totalItems", enricheditems AS "enrichedItems",
+            fieldsenriched AS "fieldsEnriched", alertsgenerated AS "alertsGenerated",
+            aienrichments AS "aiEnrichments", rulesenrichments AS "rulesEnrichments"
+          FROM "EnrichmentStats"
+          WHERE feedid = $1::text AND date >= $2::date
+          ORDER BY date DESC
+        `, id, startDateStr);
+      } catch (lowercaseError) {
+        // Certaines installations historiques ont été créées avec des colonnes
+        // Prisma quoted/camelCase. Garder la lecture compatible avec les deux schémas.
+        stats = await prisma.$queryRawUnsafe(`
+          SELECT
+            "feedId", date, "totalItems", "enrichedItems", "fieldsEnriched",
+            "alertsGenerated", "aiEnrichments", "rulesEnrichments"
+          FROM "EnrichmentStats"
+          WHERE "feedId" = $1::text AND date >= $2::date
+          ORDER BY date DESC
+        `, id, startDateStr);
+      }
 
       const totals = (stats || []).reduce((acc, stat) => ({
         totalItems: acc.totalItems + (stat.totalItems || 0),
