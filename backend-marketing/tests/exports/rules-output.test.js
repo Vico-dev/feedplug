@@ -13,7 +13,7 @@ function makeDeps() {
     },
     filterItemsForDestinationActivation: async (items) => items,
     getOptimizedContentForPlatform(item) {
-      return { title: item.title || '', description: item.descriptionText || item.descriptiontext || '' };
+      return { title: item.title || '', description: item.descriptionText || item.descriptiontext || '', highlights: [] };
     },
     normalizeAvailabilityForGMC: () => 'in_stock',
     normalizeConditionForGMC: () => 'new',
@@ -96,6 +96,29 @@ test('l’export GMC normalise les valeurs localisées d’un catalogue françai
   assert.match(result.body, /toddler/);
   assert.match(result.body, /FR:::3\.90 EUR/);
   assert.doesNotMatch(result.body, /NaN/);
+});
+
+test('l’export GMC contient les highlights optimisés et aucune fausse catégorie par défaut', async () => {
+  const result = await buildFeedExport({
+    prisma: makePrisma({ rules: [] }),
+    feed: { id: 'feed-1', accountId: 'acc-1' },
+    platform: 'gmc',
+    format: 'csv',
+    deps: {
+      ...makeDeps(),
+      getOptimizedContentForPlatform(item) {
+        return {
+          title: item.title || '',
+          description: item.descriptionText || '',
+          highlights: ['Matière naturelle', 'Fabrication durable'],
+        };
+      },
+    },
+  });
+
+  assert.match(result.body, /product_highlight/);
+  assert.match(result.body, /Matière naturelle \| Fabrication durable/);
+  assert.doesNotMatch(result.body, /Apparel & Accessories > Clothing/);
 });
 
 test('l’export échoue explicitement si les règles ne peuvent pas être préparées', async () => {

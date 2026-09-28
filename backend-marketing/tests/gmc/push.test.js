@@ -140,7 +140,7 @@ test('resolveGmcOfferId falls back to id when originid empty, and caps at 50', (
 // buildProductInput — corps ProductInput Merchant API
 // ---------------------------------------------------------------------------
 function stubGetOptimized(item) {
-  return { title: item.title, description: item.descriptionText || '' };
+  return { title: item.title, description: item.descriptionText || '', highlights: [] };
 }
 
 test('buildProductInput builds a well-formed Merchant API ProductInput', () => {
@@ -185,7 +185,7 @@ test('buildProductInput builds a well-formed Merchant API ProductInput', () => {
   assert.equal(a.targetCountry, undefined);
 });
 
-test('buildProductInput defaults category, omits price/gtins/mpn when absent', () => {
+test('buildProductInput omits category, price and identifiers when absent', () => {
   const item = { id: 'id1', title: 'T', customfields: null };
   const pi = buildProductInput(item, {
     contentLanguage: 'en',
@@ -193,12 +193,32 @@ test('buildProductInput defaults category, omits price/gtins/mpn when absent', (
     currencyCode: 'GBP',
     getOptimizedContentForPlatform: stubGetOptimized,
   });
-  assert.equal(pi.productAttributes.googleProductCategory, DEFAULT_GMC_CATEGORY);
+  assert.equal(DEFAULT_GMC_CATEGORY, '');
+  assert.equal(pi.productAttributes.googleProductCategory, undefined);
   assert.equal(pi.productAttributes.price, undefined);
   assert.equal(pi.productAttributes.gtins, undefined);
   assert.equal(pi.productAttributes.mpn, undefined);
   assert.equal(pi.productAttributes.availability, 'OUT_OF_STOCK');
   assert.equal(pi.offerId, 'id1');
+});
+
+test('buildProductInput sends saved GMC highlights to Merchant API', () => {
+  const item = { id: 'id-highlights', title: 'Chaise en chêne', customfields: {} };
+  const pi = buildProductInput(item, {
+    contentLanguage: 'fr',
+    feedLabel: 'FR',
+    getOptimizedContentForPlatform: () => ({
+      title: 'Chaise en chêne massif',
+      description: 'Chaise de salle à manger en chêne massif.',
+      highlights: ['Chêne massif certifié', 'Assise ergonomique', '<b>Montage facile</b>'],
+    }),
+  });
+
+  assert.deepEqual(pi.productAttributes.productHighlights, [
+    'Chêne massif certifié',
+    'Assise ergonomique',
+    'Montage facile',
+  ]);
 });
 
 test('buildProductInput uses destination currency fallback when item has none', () => {

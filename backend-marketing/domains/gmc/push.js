@@ -37,7 +37,11 @@ const DATASOURCES_API_VERSION = 'v1';
 // Parallélisme des insert individuels (custombatch supprimé côté Merchant API).
 const INSERT_CONCURRENCY = 15;
 
-const DEFAULT_GMC_CATEGORY = 'Apparel & Accessories > Clothing';
+// Une catégorie générique « Vêtements » envoyée par défaut classe faux tous les
+// catalogues non mode. Google accepte l'absence de catégorie et peut alors
+// appliquer sa propre classification. FeedPlug ne renseigne donc cet attribut
+// que lorsqu'une valeur source ou une catégorisation FeedPlug existe.
+const DEFAULT_GMC_CATEGORY = '';
 
 /** Normalise la disponibilité vers les valeurs v2.1 (minuscules) — réutilisé Amazon/Meta. */
 function normalizeAvailabilityForGMC(raw, inventory) {
@@ -158,7 +162,7 @@ function buildProductInput(item, ctx) {
   // Destination traduite → seul le contenu PAR DESTINATION (rédigé pour ce
   // marché) peut écraser item.title/desc (déjà traduits). L'override par
   // plateforme, en langue source, court-circuiterait la traduction.
-  const { title: optTitle, description: optDesc } = getOptimizedContentForPlatform(item, 'gmc', {
+  const { title: optTitle, description: optDesc, highlights = [] } = getOptimizedContentForPlatform(item, 'gmc', {
     destinationId: destinationId || null,
     allowPlatformFallback: !translationApplied,
   });
@@ -176,8 +180,20 @@ function buildProductInput(item, ctx) {
     availability,
     condition,
     brand: item.brand || cf.brand || '',
-    googleProductCategory,
   };
+
+  if (googleProductCategory) attributes.googleProductCategory = googleProductCategory;
+
+  // Merchant API accepte jusqu'à 10 product highlights. Les sauvegarder dans
+  // customfields.optimized.gmc ne suffisait pas : ils doivent aussi être copiés
+  // dans le payload final pour être réellement diffusés dans Merchant Center.
+  const productHighlights = Array.isArray(highlights)
+    ? highlights
+      .map((entry) => String(entry || '').replace(/<[^>]*>/g, '').trim().substring(0, 150))
+      .filter(Boolean)
+      .slice(0, 10)
+    : [];
+  if (productHighlights.length > 0) attributes.productHighlights = productHighlights;
 
   const amountMicros = priceToAmountMicros(item.price);
   if (amountMicros != null) {

@@ -271,16 +271,16 @@ async function buildFeedExport({
       'availability', 'price', 'sale_price', 'brand', 'gtin', 'mpn', 'condition',
       'google_product_category', 'product_type', 'item_group_id',
       'color', 'size', 'gender', 'age_group', 'adult',
-      'shipping', 'identifier_exists'
+      'product_highlight', 'shipping', 'identifier_exists'
     ];
-    const DEFAULT_GOOGLE_PRODUCT_CATEGORY = 'Apparel & Accessories > Clothing';
+    const DEFAULT_GOOGLE_PRODUCT_CATEGORY = '';
     const DEFAULT_PRODUCT_TYPE = 'Products';
 
     rows = items.map(item => {
       const cf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
       const titleForExport = abTitleMap.get(item.id) ?? getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationContext?.id || null }).title;
       const optTitle = titleForExport;
-      const { description: optDesc } = getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationContext?.id || null });
+      const { description: optDesc, highlights: optHighlights = [] } = getOptimizedContentForPlatform(item, 'gmc', { destinationId: destinationContext?.id || null });
       let desc = (typeof optDesc === 'string' ? optDesc.replace(/<[^>]*>/g, '').trim() : '') || '';
       if (abDescriptionMap.has(item.id)) desc = String(abDescriptionMap.get(item.id)).replace(/<[^>]*>/g, '').trim().substring(0, 5000);
       const inv = item.inventory;
@@ -303,6 +303,13 @@ async function buildFeedExport({
       const gender = normalizeGmcGender(cf.gender);
       const ageGroup = normalizeGmcAgeGroup(cf.age_group);
       const adult = normalizeGmcAdult(cf.adult);
+      const productHighlights = Array.isArray(optHighlights)
+        ? optHighlights
+          .map((entry) => String(entry || '').replace(/<[^>]*>/g, '').trim().substring(0, 150))
+          .filter(Boolean)
+          .slice(0, 10)
+          .join(' | ')
+        : '';
       let imageLink = (item.imageurl ?? item.imageUrl) || cf.image_link || cf.imageUrl || '';
       if (abImageMap.has(item.id)) imageLink = String(abImageMap.get(item.id));
       const additionalImageLink = cf.additional_image_link || '';
@@ -330,6 +337,7 @@ async function buildFeedExport({
         gender,
         ageGroup,
         adult,
+        productHighlights,
         shipping,
         identifierExists
       ];
