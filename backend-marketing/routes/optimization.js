@@ -38,7 +38,8 @@ app.post('/api/v1/optimization/titles/generate', authenticateToken, async (req, 
       return res.status(503).json({ message: 'Service non disponible' });
     }
     const accountId = req.accountId;
-    const entitlementOptions = { ignoreBillingStatus: isStaffUser?.(req) === true };
+    const staffAccess = isStaffUser?.(req) === true;
+    const entitlementOptions = { ignoreBillingStatus: staffAccess, isStaff: staffAccess };
     const addonIA = await canUseFeature(prisma, accountId, 'addonIA', entitlementOptions);
     if (!addonIA.allowed) {
       return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });

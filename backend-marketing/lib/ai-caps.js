@@ -70,6 +70,9 @@ async function checkAiQuota(prisma, accountId, kind, requestedCount = 1, options
   const requested = Number.isFinite(requestedCount) && requestedCount > 0 ? Math.floor(requestedCount) : 1;
 
   const plan = await getAccountPlan(prisma, accountId, options);
+  if (options.isStaff === true) {
+    return { allowed: true, used: 0, cap: null, remaining: null, plan, kind: k, requested, period, unlimited: true };
+  }
   const cap = getCap(plan, k);
   const usage = await getAiUsageByKind(prisma, accountId, period);
   const used = usage[k] || 0;

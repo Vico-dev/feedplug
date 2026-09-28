@@ -32,6 +32,10 @@ function registerEnrichmentRoutes(app, {
   getDestinationPushContext,
   resolveItemId,
 }) {
+const entitlementOptionsFor = (req) => {
+  const staffAccess = isStaffUser?.(req) === true;
+  return { ignoreBillingStatus: staffAccess, isStaff: staffAccess };
+};
 // Diagnostic actionnable du catalogue. Les volumes viennent exclusivement des
 // produits du compte courant : le front n'affiche donc jamais de suggestions
 // generiques qui ressemblent a des constats reels.
@@ -126,10 +130,11 @@ app.get('/api/v1/enrichment/ai-usage', async (req, res) => {
     }
     // Compteurs séparés texte/images (A2) + caps DURS par plan (A3).
     const usage = await getAiUsage(getPrisma(), accountId);
-    const entitlementOptions = { ignoreBillingStatus: isStaffUser?.(req) === true };
+    const entitlementOptions = entitlementOptionsFor(req);
     const plan = await getAccountPlan(getPrisma(), accountId, entitlementOptions);
-    const textCap = getCap(plan, 'text');
-    const imageCap = getCap(plan, 'image');
+    const staffAccess = entitlementOptions.isStaff === true;
+    const textCap = staffAccess ? null : getCap(plan, 'text');
+    const imageCap = staffAccess ? null : getCap(plan, 'image');
     usage.text.cap = textCap;
     usage.image.cap = imageCap;
     // Rétro-compat front (forme historique { used, softCap, percent } = total agrégé).
@@ -137,6 +142,7 @@ app.get('/api/v1/enrichment/ai-usage', async (req, res) => {
     res.json({
       ...usage,
       plan,
+      unlimited: staffAccess,
       used: totalUsed,
       softCap: AI_SOFT_CAP_MONTHLY,
       percent: Math.round((totalUsed / AI_SOFT_CAP_MONTHLY) * 100),
@@ -160,16 +166,13 @@ app.post('/api/v1/enrichment/optimize-title', async (req, res) => {
     }
     
     const accountId = req.accountId;
-    const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', {
-      ignoreBillingStatus: isStaffUser?.(req) === true,
-    });
+    const entitlementOptions = entitlementOptionsFor(req);
+    const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', entitlementOptions);
     if (!addonIA.allowed) {
       return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });
     }
     // A3 — hard cap texte : on bloque AVANT l'appel Gemini si le quota est dépassé.
-    const quota = await checkAiQuota(getPrisma(), accountId, 'text', 1, {
-      ignoreBillingStatus: isStaffUser?.(req) === true,
-    });
+    const quota = await checkAiQuota(getPrisma(), accountId, 'text', 1, entitlementOptions);
     if (!quota.allowed) {
       return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quota), used: quota.used, cap: quota.cap });
     }
@@ -240,9 +243,7 @@ app.post('/api/v1/enrichment/optimize-description', async (req, res) => {
     
     const accountId = req.accountId;
     // A3 — hard cap texte avant l'appel Gemini.
-    const quotaDesc = await checkAiQuota(getPrisma(), accountId, 'text', 1, {
-      ignoreBillingStatus: isStaffUser?.(req) === true,
-    });
+    const quotaDesc = await checkAiQuota(getPrisma(), accountId, 'text', 1, entitlementOptionsFor(req));
     if (!quotaDesc.allowed) {
       return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quotaDesc), used: quotaDesc.used, cap: quotaDesc.cap });
     }
@@ -309,9 +310,7 @@ app.post('/api/v1/enrichment/generate-highlights', async (req, res) => {
 
     const accountId = req.accountId;
     if (getPrismaReady?.() && getPrisma()) {
-      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', {
-        ignoreBillingStatus: isStaffUser?.(req) === true,
-      });
+      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', entitlementOptionsFor(req));
       if (!addonIA.allowed) {
         return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });
       }
@@ -322,9 +321,7 @@ app.post('/api/v1/enrichment/generate-highlights', async (req, res) => {
     }
 
     // A3 — hard cap texte avant l'appel Gemini.
-    const quotaHl = await checkAiQuota(getPrisma(), accountId, 'text', 1, {
-      ignoreBillingStatus: isStaffUser?.(req) === true,
-    });
+    const quotaHl = await checkAiQuota(getPrisma(), accountId, 'text', 1, entitlementOptionsFor(req));
     if (!quotaHl.allowed) {
       return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quotaHl), used: quotaHl.used, cap: quotaHl.cap });
     }
@@ -399,9 +396,7 @@ app.post('/api/v1/enrichment/optimize-image', async (req, res) => {
     }
     const accountId = req.accountId;
     if (getPrismaReady?.() && getPrisma()) {
-      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', {
-        ignoreBillingStatus: isStaffUser?.(req) === true,
-      });
+      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', entitlementOptionsFor(req));
       if (!addonIA.allowed) {
         return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });
       }
@@ -441,16 +436,13 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
     }
     const accountId = req.accountId;
     if (getPrismaReady?.() && getPrisma()) {
-      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', {
-        ignoreBillingStatus: isStaffUser?.(req) === true,
-      });
+      const entitlementOptions = entitlementOptionsFor(req);
+      const addonIA = await canUseFeature(getPrisma(), accountId, 'addonIA', entitlementOptions);
       if (!addonIA.allowed) {
         return res.status(403).json({ code: 'PLAN_FEATURE', message: addonIA.message });
       }
       // A3 — hard cap IMAGES avant la génération (Vertex/Imagen/Fal payants).
-      const quotaImg = await checkAiQuota(getPrisma(), accountId, 'image', 1, {
-        ignoreBillingStatus: isStaffUser?.(req) === true,
-      });
+      const quotaImg = await checkAiQuota(getPrisma(), accountId, 'image', 1, entitlementOptions);
       if (!quotaImg.allowed) {
         return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quotaImg), used: quotaImg.used, cap: quotaImg.cap });
       }
@@ -742,9 +734,7 @@ app.post('/api/v1/enrichment/batch', async (req, res) => {
     const textPerProduct = (optimizations?.titles ? 1 : 0) + (optimizations?.descriptions ? 1 : 0);
     const requestedTextOps = products.length * Math.max(1, normalizedPlatforms.length) * Math.max(0, textPerProduct);
     if (requestedTextOps > 0) {
-      const quotaBatch = await checkAiQuota(getPrisma(), accountId, 'text', requestedTextOps, {
-        ignoreBillingStatus: isStaffUser?.(req) === true,
-      });
+      const quotaBatch = await checkAiQuota(getPrisma(), accountId, 'text', requestedTextOps, entitlementOptionsFor(req));
       if (!quotaBatch.allowed) {
         return res.status(429).json({ code: 'AI_QUOTA', message: quotaMessage(quotaBatch), used: quotaBatch.used, cap: quotaBatch.cap, remaining: quotaBatch.remaining, requested: requestedTextOps });
       }

@@ -151,6 +151,16 @@ interface BulkGridSnapshot {
   attributes: Record<string, Record<string, string>>;
 }
 
+interface BulkOptimizationResult {
+  savedTitles: number;
+  savedDescriptions: number;
+  savedHighlights: number;
+  savedCategories: number;
+  failedSteps: string[];
+  targetLabel: string;
+  sampleOutputTitle: string;
+}
+
 interface GridCellPosition {
   itemId: string;
   field: string;
@@ -615,10 +625,11 @@ export function CatalogueWorkbench() {
   const [bulkAiPlatform, setBulkAiPlatform] = useState<BulkPlatform>("gmc");
   const [bulkOptimizeTitles, setBulkOptimizeTitles] = useState(true);
   const [bulkOptimizeDescriptions, setBulkOptimizeDescriptions] = useState(true);
-  const [bulkOptimizeHighlights, setBulkOptimizeHighlights] = useState(false);
+  const [bulkOptimizeHighlights, setBulkOptimizeHighlights] = useState(true);
   const [bulkOptimizeCategories, setBulkOptimizeCategories] = useState(true);
   const [bulkMarketCode, setBulkMarketCode] = useState<string>("");
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkOptimizationResult, setBulkOptimizationResult] = useState<BulkOptimizationResult | null>(null);
   const [showBulkEditModal, setShowBulkEditModal] = useState(false);
   const [bulkEditField, setBulkEditField] = useState<BulkEditField>("google_product_category");
   const [bulkApplyMode, setBulkApplyMode] = useState<BulkApplyMode>("only_empty");
@@ -1317,6 +1328,13 @@ export function CatalogueWorkbench() {
     }
   }, [bulkMarketCode, bulkMarketOptions]);
 
+  const selectedBulkMarketOption = bulkMarketCode
+    ? bulkMarketOptions.find((option) => option.marketCode === bulkMarketCode) ?? null
+    : null;
+  const bulkTargetDestinationId = selectedDestinationOption?.id ?? selectedBulkMarketOption?.destinationId ?? null;
+  const bulkTargetLabel = selectedDestinationOption?.label
+    ?? (selectedBulkMarketOption ? `${getPlatformLabel(bulkAiPlatform)} · ${selectedBulkMarketOption.label}` : "Catalogue source");
+
   const searchSuggestions = useMemo(
     () => getSearchSuggestions(items, searchQuery, searchFocused),
     [items, searchFocused, searchQuery]
@@ -1329,20 +1347,31 @@ export function CatalogueWorkbench() {
   const selectedOptimizedCount = selectedItems.filter(hasOptimizedContent).length;
   const selectedGoogleOffCount = selectedItems.filter((item) => !isGoogleEnabled(item)).length;
   const bulkOptimizationAudit = useMemo(() => {
+    const getTargetContent = (item: FeedItem) => {
+      const content = getStoredOptimizedPlatformContent(item.customfields, bulkAiPlatform, bulkTargetDestinationId ? {
+        destinationId: bulkTargetDestinationId,
+        allowPlatformFallback: false,
+      } : undefined);
+      return {
+        title: typeof content.title === "string" ? content.title : "",
+        description: typeof content.description === "string" ? content.description : "",
+        highlights: Array.isArray(content.highlights) ? content.highlights : [],
+      };
+    };
     const sample = selectedItems[0] ?? null;
-    const sampleOptimized = sample ? getOptimizedPlatformContent(sample, bulkAiPlatform) : null;
+    const sampleOptimized = sample ? getTargetContent(sample) : null;
     return {
-      missingOptimizedTitle: selectedItems.filter((item) => !getOptimizedPlatformContent(item, bulkAiPlatform).title.trim()).length,
+      missingOptimizedTitle: selectedItems.filter((item) => !getTargetContent(item).title.trim()).length,
       thinDescription: selectedItems.filter((item) => {
-        const current = getOptimizedPlatformContent(item, bulkAiPlatform).description || item.descriptionText || "";
+        const current = getTargetContent(item).description || item.descriptionText || "";
         return current.trim().length < 300;
       }).length,
-      missingHighlights: selectedItems.filter((item) => getOptimizedPlatformContent(item, bulkAiPlatform).highlights.length === 0).length,
+      missingHighlights: selectedItems.filter((item) => getTargetContent(item).highlights.length === 0).length,
       missingCategory: selectedItems.filter((item) => !getGoogleProductCategory(item)).length,
       sample,
       sampleOptimized,
     };
-  }, [bulkAiPlatform, selectedItems]);
+  }, [bulkAiPlatform, bulkTargetDestinationId, selectedItems]);
   const visibleIds = filteredItems.map((item) => item.id);
   const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedItemIds.includes(id));
   const bulkGridRows = selectedItems.map((item) => bulkGridDrafts[item.id] ?? createBulkGridDraft(item, bulkAiPlatform));
@@ -2136,7 +2165,7 @@ export function CatalogueWorkbench() {
   const openBulkAiModal = ({
     titles = true,
     descriptions = true,
-    highlights = false,
+    highlights = true,
     categories = true,
   }: {
     titles?: boolean;
@@ -2148,6 +2177,10 @@ export function CatalogueWorkbench() {
     setBulkOptimizeDescriptions(descriptions);
     setBulkOptimizeHighlights(highlights);
     setBulkOptimizeCategories(categories);
+    setBulkOptimizationResult(null);
+    if (!selectedDestinationOption && !bulkMarketCode && bulkMarketOptions.length === 1) {
+      setBulkMarketCode(bulkMarketOptions[0].marketCode);
+    }
     setShowBulkAiModal(true);
   };
 
@@ -2313,19 +2346,7 @@ export function CatalogueWorkbench() {
       return;
     }
 
-    // Destination effective : une destination imposée par la page prime ;
-    // sinon le marché choisi dans le modal ; sinon la destination de page.
-    const bulkMarketOption = bulkMarketCode
-      ? bulkMarketOptions.find((option) => option.marketCode === bulkMarketCode)
-      : null;
-    let effectiveDestinationId: string | undefined;
-    if (selectedDestinationOption) {
-      effectiveDestinationId = selectedDestinationId;
-    } else if (bulkMarketOption) {
-      effectiveDestinationId = bulkMarketOption.destinationId;
-    } else if (selectedDestinationId !== "all") {
-      effectiveDestinationId = selectedDestinationId;
-    }
+    const effectiveDestinationId = bulkTargetDestinationId ?? undefined;
 
     const itemIds = selectedItemIds;
     const optimizeContent = bulkOptimizeTitles || bulkOptimizeDescriptions;
@@ -2336,76 +2357,103 @@ export function CatalogueWorkbench() {
 
     try {
       setBulkActionLoading("ai");
+      setBulkOptimizationResult(null);
       setBulkProgress({ done: 0, total: totalSteps });
       let savedTitles = 0;
       let savedDescriptions = 0;
       let savedHighlights = 0;
       let savedCategories = 0;
+      let sampleOutputTitle = "";
+      const failedSteps = new Set<string>();
 
       // Titres / descriptions : traités par lots pour une progression réelle.
       if (optimizeContent) {
         const CHUNK_SIZE = 10;
         for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
           const chunk = itemIds.slice(i, i + CHUNK_SIZE);
-          const response = await apiClient.post<{
-            saved?: { titles?: number; descriptions?: number };
-          }>("/enrichment/batch", {
-            itemIds: chunk,
-            optimizations: {
-              titles: bulkOptimizeTitles,
-              descriptions: bulkOptimizeDescriptions,
-            },
-            platform: bulkAiPlatform,
-            saveToCatalog: true,
-            saveDestinationId: effectiveDestinationId,
-          });
-          savedTitles += response.data.saved?.titles ?? 0;
-          savedDescriptions += response.data.saved?.descriptions ?? 0;
-          setBulkProgress((current) =>
-            current ? { ...current, done: current.done + chunk.length } : current
-          );
+          try {
+            const response = await apiClient.post<{
+              saved?: { titles?: number; descriptions?: number };
+              titles?: { results?: Array<{ optimizedTitle?: string }> };
+            }>("/enrichment/batch", {
+              itemIds: chunk,
+              optimizations: {
+                titles: bulkOptimizeTitles,
+                descriptions: bulkOptimizeDescriptions,
+              },
+              platform: bulkAiPlatform,
+              saveToCatalog: true,
+              saveDestinationId: effectiveDestinationId,
+            });
+            savedTitles += response.data.saved?.titles ?? 0;
+            savedDescriptions += response.data.saved?.descriptions ?? 0;
+            sampleOutputTitle ||= response.data.titles?.results?.find((entry) => entry.optimizedTitle)?.optimizedTitle ?? "";
+          } catch {
+            failedSteps.add("Titres et descriptions");
+          } finally {
+            setBulkProgress((current) =>
+              current ? { ...current, done: current.done + chunk.length } : current
+            );
+          }
         }
       }
 
       if (bulkOptimizeHighlights) {
         for (const itemId of itemIds) {
-          const response = await apiClient.post<{ highlights?: string[] }>("/enrichment/generate-highlights", {
-            itemId,
-            platform: bulkAiPlatform,
-            savePlatform: bulkAiPlatform,
-            saveDestinationId: effectiveDestinationId,
-          });
-          if (Array.isArray(response.data.highlights) && response.data.highlights.length > 0) {
-            savedHighlights += 1;
+          try {
+            const response = await apiClient.post<{ highlights?: string[] }>("/enrichment/generate-highlights", {
+              itemId,
+              platform: bulkAiPlatform,
+              savePlatform: bulkAiPlatform,
+              saveDestinationId: effectiveDestinationId,
+            });
+            if (Array.isArray(response.data.highlights) && response.data.highlights.length > 0) {
+              savedHighlights += 1;
+            }
+          } catch {
+            failedSteps.add("Highlights");
+          } finally {
+            setBulkProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
           }
-          setBulkProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
         }
       }
 
       if (bulkOptimizeCategories && bulkAiPlatform === "gmc") {
         for (const itemId of itemIds) {
-          const response = await apiClient.post<{ enrichments?: Record<string, unknown> }>(`/ingestion/items/${itemId}/enrich`, {
-            applyEnrichments: true,
-            useAI: true,
-            fields: ["google_product_category"],
-          });
-          if (typeof response.data.enrichments?.google_product_category === "string") {
-            savedCategories += 1;
+          try {
+            const response = await apiClient.post<{ enrichments?: Record<string, unknown> }>(`/ingestion/items/${itemId}/enrich`, {
+              applyEnrichments: true,
+              useAI: true,
+              fields: ["google_product_category"],
+            });
+            if (typeof response.data.enrichments?.google_product_category === "string") {
+              savedCategories += 1;
+            }
+          } catch {
+            failedSteps.add("Catégories Google");
+          } finally {
+            setBulkProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
           }
-          setBulkProgress((current) => (current ? { ...current, done: current.done + 1 } : current));
         }
       }
 
       if (selectedFeedId) {
-        await fetchItems(selectedFeedId, false, debouncedSearchQuery);
-        await fetchCatalogueScore(selectedFeedId);
+        await Promise.all([
+          fetchItems(selectedFeedId, false, debouncedSearchQuery),
+          fetchCatalogueScore(selectedFeedId),
+        ]);
       }
-      showToast(
-        `Optimisation Google terminée : ${savedTitles} titre${savedTitles > 1 ? "s" : ""}, ${savedDescriptions} description${savedDescriptions > 1 ? "s" : ""}, ${savedHighlights} jeu${savedHighlights > 1 ? "x" : ""} de highlights et ${savedCategories} catégorie${savedCategories > 1 ? "s" : ""} sauvegardés pour la diffusion.`,
-        "success"
-      );
-      setShowBulkAiModal(false);
-      clearSelection();
+      const failures = Array.from(failedSteps);
+      setBulkOptimizationResult({
+        savedTitles,
+        savedDescriptions,
+        savedHighlights,
+        savedCategories,
+        failedSteps: failures,
+        targetLabel: bulkTargetLabel,
+        sampleOutputTitle,
+      });
+      showToast(failures.length > 0 ? "Optimisation partielle : consultez le détail." : "Optimisation terminée et enregistrée pour la diffusion.", failures.length > 0 ? "info" : "success");
     } catch (err: unknown) {
       showToast(getErrorMessage(err, "Impossible de lancer l'optimisation IA"), "error");
     } finally {
@@ -3614,43 +3662,104 @@ export function CatalogueWorkbench() {
       </PageCard>
 
       <Dialog open={showBulkAiModal} onOpenChange={setShowBulkAiModal}>
-        <DialogContent className="sm:max-w-[540px]">
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-[760px]">
           <DialogHeader>
-            <DialogTitle>Préparer les produits pour Google</DialogTitle>
+            <DialogTitle>
+              Optimiser {selectedItemIds.length} produit{selectedItemIds.length > 1 ? "s" : ""} pour {getPlatformLabel(bulkAiPlatform)}
+            </DialogTitle>
             <DialogDescription>
-              FeedPlug réécrit le contenu selon les recommandations Merchant Center et enregistre la version qui sera utilisée à l&apos;export et au push.
+              Choisissez les contenus à améliorer. La version générée sera celle envoyée à la destination sélectionnée.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="rounded-xl border border-border bg-muted/20 p-4">
-              <div className="text-sm font-medium text-foreground">
-                {selectedItemIds.length} produit{selectedItemIds.length > 1 ? "s" : ""} seront traites
+            <div className="grid gap-3 rounded-xl border border-border bg-muted/20 p-4 sm:grid-cols-[1fr_1fr]">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Plateforme</div>
+                <Select className="mt-2" value={bulkAiPlatform} onChange={(event) => setBulkAiPlatform(event.target.value as BulkPlatform)} disabled={Boolean(selectedDestinationOption) || bulkActionLoading === "ai" || Boolean(bulkOptimizationResult)}>
+                  <option value="gmc">Google Merchant Center</option>
+                  <option value="meta">Meta</option>
+                  <option value="amazon">Amazon</option>
+                  <option value="chatgpt">ChatGPT / LLM</option>
+                </Select>
               </div>
-              <div className="mt-1 text-sm text-muted-foreground">
-                {activeDistributionLabel
-                  ? `La sauvegarde ecrit directement dans ${activeDistributionLabel} sans toucher aux autres marches.`
-                  : "La sauvegarde ecrit directement dans le catalogue FeedPlug et alimente les optimisations par plateforme."}
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Destination de sortie</div>
+                <Select
+                  className="mt-2"
+                  value={selectedDestinationOption ? selectedDestinationOption.marketCode : bulkMarketCode}
+                  onChange={(event) => setBulkMarketCode(event.target.value)}
+                  disabled={Boolean(selectedDestinationOption) || bulkActionLoading === "ai" || bulkMarketOptions.length === 0 || Boolean(bulkOptimizationResult)}
+                >
+                  <option value="">Catalogue source</option>
+                  {bulkMarketOptions.map((option) => (
+                    <option key={option.marketCode} value={option.marketCode}>{option.label}</option>
+                  ))}
+                </Select>
               </div>
+              <p className="text-sm text-muted-foreground sm:col-span-2">
+                Sortie ciblée : <span className="font-medium text-foreground">{bulkTargetLabel}</span>. Les données source restent inchangées.
+              </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border bg-border sm:grid-cols-4">
-              {[
-                ["Titres à travailler", bulkOptimizationAudit.missingOptimizedTitle],
-                ["Descriptions courtes", bulkOptimizationAudit.thinDescription],
-                ["Highlights absents", bulkOptimizationAudit.missingHighlights],
-                ["Catégories absentes", bulkOptimizationAudit.missingCategory],
-              ].map(([label, value]) => (
-                <div key={String(label)} className="bg-background px-3 py-3">
-                  <div className="text-xl font-semibold tabular-nums text-foreground">{value}</div>
-                  <div className="mt-1 text-xs leading-4 text-muted-foreground">{label}</div>
+            {bulkOptimizationResult ? (
+              <div className={cn("rounded-xl border p-4", bulkOptimizationResult.failedSteps.length > 0 ? "border-amber-300 bg-amber-50" : "border-emerald-300 bg-emerald-50")}>
+                <div className="flex items-start gap-3">
+                  {bulkOptimizationResult.failedSteps.length > 0
+                    ? <TriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+                    : <CheckCircle className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />}
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-foreground">
+                      {bulkOptimizationResult.failedSteps.length > 0 ? "Optimisation partielle" : "Optimisation terminée"}
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">Contenu enregistré pour {bulkOptimizationResult.targetLabel}.</p>
+                    <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {[
+                        ["Titres", bulkOptimizationResult.savedTitles],
+                        ["Descriptions", bulkOptimizationResult.savedDescriptions],
+                        ["Highlights", bulkOptimizationResult.savedHighlights],
+                        ["Catégories", bulkOptimizationResult.savedCategories],
+                      ].map(([label, value]) => (
+                        <div key={String(label)} className="rounded-lg bg-background/80 px-3 py-2">
+                          <div className="text-lg font-semibold tabular-nums text-foreground">{value}</div>
+                          <div className="text-xs text-muted-foreground">{label}</div>
+                        </div>
+                      ))}
+                    </div>
+                    {bulkOptimizationResult.failedSteps.length > 0 && (
+                      <p className="mt-3 text-sm text-amber-800">À relancer : {bulkOptimizationResult.failedSteps.join(", ")}.</p>
+                    )}
+                  </div>
                 </div>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div>
+                <div className="mb-2 text-sm font-semibold text-foreground">Contenus à optimiser</div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {[
+                    { label: "Titre", description: "Structure Google avec marque, type et attributs utiles", count: bulkOptimizationAudit.missingOptimizedTitle, checked: bulkOptimizeTitles, setChecked: setBulkOptimizeTitles },
+                    { label: "Description", description: "Contenu clair, riche et exploitable par Merchant Center", count: bulkOptimizationAudit.thinDescription, checked: bulkOptimizeDescriptions, setChecked: setBulkOptimizeDescriptions },
+                    { label: "Product highlights", description: "3 à 5 bénéfices lisibles dans les surfaces Google", count: bulkOptimizationAudit.missingHighlights, checked: bulkOptimizeHighlights, setChecked: setBulkOptimizeHighlights },
+                    ...(bulkAiPlatform === "gmc" ? [{ label: "Catégorie Google", description: "Taxonomie Google adaptée au produit", count: bulkOptimizationAudit.missingCategory, checked: bulkOptimizeCategories, setChecked: setBulkOptimizeCategories }] : []),
+                  ].map((option) => (
+                    <label key={option.label} className={cn("flex cursor-pointer gap-3 rounded-xl border p-4 transition-colors", option.checked ? "border-primary/40 bg-primary/5" : "border-border bg-background")}>
+                      <input type="checkbox" className="mt-1 rounded" checked={option.checked} disabled={bulkActionLoading === "ai"} onChange={(event) => option.setChecked(event.target.checked)} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center justify-between gap-3">
+                          <span className="text-sm font-semibold text-foreground">{option.label}</span>
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">{option.count} à travailler</span>
+                        </span>
+                        <span className="mt-1 block text-xs leading-5 text-muted-foreground">{option.description}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {bulkOptimizationAudit.sample && (
-              <div className="space-y-3 border-y border-border py-4">
+              <div className="space-y-3 rounded-xl border border-border p-4">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="text-sm font-semibold text-foreground">Aperçu de la sortie Google</div>
+                  <div className="text-sm font-semibold text-foreground">Aperçu du titre envoyé</div>
                   <div className="text-xs text-muted-foreground">1er produit sélectionné</div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -3661,72 +3770,12 @@ export function CatalogueWorkbench() {
                   <div>
                     <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-700">Titre diffusé</div>
                     <p className="text-sm leading-5 text-foreground">
-                      {bulkOptimizationAudit.sampleOptimized?.title || "Sera généré puis enregistré pour Google"}
+                      {bulkOptimizationResult?.sampleOutputTitle || bulkOptimizationAudit.sampleOptimized?.title || "Sera généré après le lancement"}
                     </p>
                   </div>
                 </div>
-                <p className="text-xs leading-5 text-muted-foreground">
-                  À la prochaine génération de flux ou au prochain push, Google recevra le titre, la description, les highlights et la catégorie sauvegardés ici.
-                </p>
               </div>
             )}
-
-            <div>
-              <label className="mb-2 block text-sm font-medium text-foreground">Plateforme cible</label>
-              <Select value={bulkAiPlatform} onChange={(event) => setBulkAiPlatform(event.target.value as BulkPlatform)} disabled={Boolean(selectedDestinationOption) || bulkActionLoading === "ai"}>
-                <option value="gmc">Google Merchant Center</option>
-                <option value="meta">Meta</option>
-                <option value="amazon">Amazon</option>
-                <option value="chatgpt">ChatGPT / LLM</option>
-              </Select>
-              {activeDistributionLabel && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  La destination choisie impose cette plateforme: {activeDistributionLabel}.
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label className="mb-2 block text-sm font-medium text-foreground">Marché de destination</label>
-              <Select
-                value={selectedDestinationOption ? selectedDestinationOption.marketCode : bulkMarketCode}
-                onChange={(event) => setBulkMarketCode(event.target.value)}
-                disabled={Boolean(selectedDestinationOption) || bulkActionLoading === "ai" || bulkMarketOptions.length === 0}
-              >
-                <option value="">Marché source (langue d&apos;origine)</option>
-                {bulkMarketOptions.map((option) => (
-                  <option key={option.marketCode} value={option.marketCode}>{option.label}</option>
-                ))}
-              </Select>
-              {selectedDestinationOption ? (
-                <p className="mt-2 text-xs text-muted-foreground">Marché imposé par la destination choisie.</p>
-              ) : bulkMarketOptions.length === 0 ? (
-                <p className="mt-2 text-xs text-muted-foreground">Aucun marché activé pour cette plateforme — optimisation dans la langue source.</p>
-              ) : (
-                <p className="mt-2 text-xs text-muted-foreground">Le contenu IA est généré dans la langue du marché choisi.</p>
-              )}
-            </div>
-
-            <div className="space-y-3">
-              <label className="flex items-center gap-3 text-sm text-foreground">
-                <input type="checkbox" className="rounded" checked={bulkOptimizeTitles} disabled={bulkActionLoading === "ai"} onChange={(event) => setBulkOptimizeTitles(event.target.checked)} />
-                Optimiser les titres
-              </label>
-              <label className="flex items-center gap-3 text-sm text-foreground">
-                <input type="checkbox" className="rounded" checked={bulkOptimizeDescriptions} disabled={bulkActionLoading === "ai"} onChange={(event) => setBulkOptimizeDescriptions(event.target.checked)} />
-                Optimiser les descriptions
-              </label>
-              <label className="flex items-center gap-3 text-sm text-foreground">
-                <input type="checkbox" className="rounded" checked={bulkOptimizeHighlights} disabled={bulkActionLoading === "ai"} onChange={(event) => setBulkOptimizeHighlights(event.target.checked)} />
-                Generer les product highlights
-              </label>
-              {bulkAiPlatform === "gmc" && (
-                <label className="flex items-center gap-3 text-sm text-foreground">
-                  <input type="checkbox" className="rounded" checked={bulkOptimizeCategories} disabled={bulkActionLoading === "ai"} onChange={(event) => setBulkOptimizeCategories(event.target.checked)} />
-                  Compléter ou corriger la catégorie Google
-                </label>
-              )}
-            </div>
 
             {bulkActionLoading === "ai" && bulkProgress && (
               <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-4">
@@ -3735,19 +3784,21 @@ export function CatalogueWorkbench() {
                   size="sm"
                 />
                 <div className="text-xs text-muted-foreground">
-                  Optimisation en cours… {bulkProgress.done} / {bulkProgress.total} produit{bulkProgress.total > 1 ? "s" : ""} traité{bulkProgress.done > 1 ? "s" : ""}
+                  Optimisation en cours… {bulkProgress.done} / {bulkProgress.total} opérations terminées
                 </div>
               </div>
             )}
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setShowBulkAiModal(false)} disabled={bulkActionLoading === "ai"}>
-              Annuler
+              {bulkOptimizationResult ? "Fermer" : "Annuler"}
             </Button>
-            <Button onClick={() => void runBulkOptimization()} disabled={bulkActionLoading === "ai"}>
-              {bulkActionLoading === "ai" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-              Lancer l&apos;optimisation
-            </Button>
+            {!bulkOptimizationResult && (
+              <Button onClick={() => void runBulkOptimization()} disabled={bulkActionLoading === "ai"}>
+                {bulkActionLoading === "ai" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+                Lancer l&apos;optimisation
+              </Button>
+            )}
           </div>
         </DialogContent>
       </Dialog>

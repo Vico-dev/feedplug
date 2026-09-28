@@ -104,6 +104,15 @@ test('checkAiQuota : caps différents selon le plan (image, PROFESSIONAL)', asyn
   assert.equal(ko.allowed, false, '2 demandées, 1 restante');
 });
 
+test('checkAiQuota : un compte staff est illimité', async () => {
+  const prisma = createPrismaStub({ plan: 'STARTER', usage: { text: 2000 } });
+  const q = await checkAiQuota(prisma, 'admin', 'text', 1000, { isStaff: true });
+  assert.equal(q.allowed, true);
+  assert.equal(q.unlimited, true);
+  assert.equal(q.cap, null);
+  assert.equal(q.remaining, null);
+});
+
 test('quotaMessage : message explicite mentionnant le restant pour un batch', () => {
   const msg = quotaMessage({ used: 1990, cap: 2000, remaining: 10, requested: 20, kind: 'text' });
   assert.match(msg, /20/);

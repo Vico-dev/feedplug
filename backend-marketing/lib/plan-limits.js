@@ -130,6 +130,7 @@ async function getAccountPlan(prisma, accountId, options = {}) {
  * @returns {Promise<boolean>}
  */
 async function getAccountAddonIA(prisma, accountId, options = {}) {
+  if (options.isStaff === true) return true;
   if (!prisma || !accountId) return false;
   try {
     const rows = await prisma.$queryRawUnsafe(
@@ -166,6 +167,7 @@ async function getAccountAddonIA(prisma, accountId, options = {}) {
  * @returns {Promise<number|null>} - nombre max ou null = illimité (sur devis)
  */
 async function getAccountMaxChannels(prisma, accountId, options = {}) {
+  if (options.isStaff === true) return null;
   if (!prisma || !accountId) return MAX_CHANNELS_DEFAULT;
   try {
     const rows = await prisma.$queryRawUnsafe(
@@ -286,6 +288,10 @@ async function checkPlanLimit(prisma, accountId, limitKey, currentCount) {
  * @returns {Promise<{ allowed: boolean, plan: string, message?: string }>}
  */
 async function canUseFeature(prisma, accountId, featureKey, options = {}) {
+  if (options.isStaff === true) {
+    const plan = await getAccountPlan(prisma, accountId, options);
+    return { allowed: true, plan };
+  }
   const [plan, addonIA] = await Promise.all([
     getAccountPlan(prisma, accountId, options),
     getAccountAddonIA(prisma, accountId, options),

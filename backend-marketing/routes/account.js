@@ -37,7 +37,8 @@ app.get('/api/v1/account/capabilities', authenticateToken, async (req, res) => {
     if (!accountId) {
       return res.status(403).json({ message: 'Compte non associé' });
     }
-    const entitlementOptions = { ignoreBillingStatus: isStaffUser?.(req) === true };
+    const staffAccess = isStaffUser?.(req) === true;
+    const entitlementOptions = { ignoreBillingStatus: staffAccess, isStaff: staffAccess };
     const [plan, addonIA, maxChannelsFromAccount, sourcesRows, feedsRows, productCount, channelsCount] = await Promise.all([
       getAccountPlan(prisma, accountId, entitlementOptions),
       getAccountAddonIA(prisma, accountId, entitlementOptions),

@@ -134,3 +134,9 @@ test('legacy Professional and Enterprise include IA; staff can retain assigned r
     assert.equal((await canUseFeature(blocked, 'legacy', 'addonIA', { ignoreBillingStatus: true })).allowed, true);
   }
 });
+
+test('staff access grants the IA pack even when the account does not subscribe to it', async () => {
+  const prisma = accountPrisma({ plan: 'STARTER', addonia: false, billingstatus: 'active' });
+  assert.equal(await getAccountAddonIA(prisma, 'admin', { isStaff: true }), true);
+  assert.equal((await canUseFeature(prisma, 'admin', 'addonIA', { isStaff: true })).allowed, true);
+});

@@ -149,9 +149,10 @@ async function callAIWithCache(prisma, operation, inputs, systemPrompt, userProm
       const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 jours
       
       await prisma.$executeRaw`
-        INSERT INTO "AICache" (id, operation, inputhash, result, provider, createdat, expiresat)
+        INSERT INTO "AICache" (id, providerid, operation, inputhash, result, provider, createdat, expiresat)
         VALUES (
           ${cacheId}::text,
+          ${provider}::text,
           ${operation}::text,
           ${inputHash}::text,
           ${result.text}::text,
@@ -160,7 +161,11 @@ async function callAIWithCache(prisma, operation, inputs, systemPrompt, userProm
           ${expiresAt}::timestamptz
         )
         ON CONFLICT (inputhash) DO UPDATE
-        SET result = ${result.text}::text, createdat = ${now}::timestamptz
+        SET result = ${result.text}::text,
+            providerid = ${provider}::text,
+            provider = ${provider}::text,
+            createdat = ${now}::timestamptz,
+            expiresat = ${expiresAt}::timestamptz
       `;
     } catch (error) {
       console.warn('Erreur sauvegarde cache:', error.message);
