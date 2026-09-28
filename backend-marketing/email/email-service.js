@@ -888,6 +888,65 @@ async function sendInvitationEmail(email, firstName, inviterName, invitationToke
   });
 }
 
+async function sendProspectInvitationEmail({
+  email,
+  firstName,
+  accountName,
+  plan,
+  trialEndsAt,
+  invitationToken,
+  locale = DEFAULT_EMAIL_LOCALE,
+}) {
+  const loc = getEmailLocale(locale);
+  const isEn = loc === 'en';
+  const invitationUrl = `${APP_URL}/invitation?token=${encodeURIComponent(invitationToken)}`;
+  const safeFirstName = String(firstName || '').trim();
+  const safeAccountName = String(accountName || '').trim() || 'FeedPlug';
+  const planLabels = { STARTER: 'Starter', PROFESSIONAL: 'Pro', ENTERPRISE: 'Enterprise' };
+  const planLabel = planLabels[String(plan || '').toUpperCase()] || String(plan || 'Starter');
+  const endDate = new Intl.DateTimeFormat(isEn ? 'en-GB' : 'fr-FR', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Europe/Paris',
+  }).format(new Date(trialEndsAt));
+  const title = isEn
+    ? `Your FeedPlug workspace is ready${safeFirstName ? `, ${safeFirstName}` : ''}`
+    : `Votre espace FeedPlug est prêt${safeFirstName ? `, ${safeFirstName}` : ''}`;
+  const subject = isEn
+    ? 'Your FeedPlug access and two complimentary months'
+    : 'Votre accès FeedPlug et vos deux mois offerts';
+  const body = isEn
+    ? `<p>We created the independent workspace <strong>${escapeHtml(safeAccountName)}</strong> for you.</p>
+       <p>Your <strong>${escapeHtml(planLabel)}</strong> plan is available free of charge until <strong>${escapeHtml(endDate)}</strong>, with no payment method required.</p>
+       <p>Set your password to activate the workspace and start importing your first product feed.</p>`
+    : `<p>Nous avons créé pour vous l’espace indépendant <strong>${escapeHtml(safeAccountName)}</strong>.</p>
+       <p>Le plan <strong>${escapeHtml(planLabel)}</strong> est offert jusqu’au <strong>${escapeHtml(endDate)}</strong>, sans moyen de paiement requis.</p>
+       <p>Définissez votre mot de passe pour activer l’espace et importer votre premier flux produits.</p>`;
+  const cta = isEn ? 'Activate my FeedPlug workspace' : 'Activer mon espace FeedPlug';
+  const expiry = isEn
+    ? 'This secure link expires in 7 days.'
+    : 'Ce lien sécurisé expire dans 7 jours.';
+  const html = baseTemplate(`
+    <h1>${escapeHtml(title)}</h1>
+    ${body}
+    <p style="margin: 24px 0;">
+      <a href="${escapeHtml(invitationUrl)}" class="btn">${escapeHtml(cta)}</a>
+    </p>
+    <p style="font-size: 12px; color: #9ca3af;">${escapeHtml(expiry)}</p>
+  `, {
+    locale: loc,
+    previewText: isEn ? 'Your FeedPlug trial workspace is ready.' : 'Votre espace d’essai FeedPlug est prêt.',
+  });
+
+  return dispatchEmail({
+    to: email,
+    subject,
+    html,
+    tags: [{ name: 'category', value: 'prospect_invitation' }],
+  });
+}
+
 async function sendMarketingNurtureEmail(email, firstName, locale = DEFAULT_EMAIL_LOCALE, stage = 'j0') {
   const loc = getEmailLocale(locale);
   const copyBundle = MARKETING_SEQUENCE[loc] || MARKETING_SEQUENCE[DEFAULT_EMAIL_LOCALE];
@@ -1682,6 +1741,7 @@ module.exports = {
   sendComparatorMagicLinkEmail,
   sendComparatorPriceDropEmail,
   sendInvitationEmail,
+  sendProspectInvitationEmail,
   sendMarketingNurtureEmail,
   sendMarketingAuditNurtureEmail,
   sendMarketingAuditEmail,

@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Pencil,
+  UserPlus,
   X,
 } from "lucide-react";
 import {
@@ -52,6 +53,10 @@ interface AdminAccountUpdateResponse extends AdminMessageResponse {
   account: Pick<Account, "id" | "plan" | "trialEndsAt" | "addonIA" | "updatedAt">;
 }
 
+interface ProspectInvitationResponse extends AdminMessageResponse {
+  account: Pick<Account, "id" | "name" | "email" | "plan" | "trialEndsAt" | "addonIA">;
+}
+
 interface AdminApiError {
   message?: string;
   response?: {
@@ -86,6 +91,18 @@ export default function AdminAccountsPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteSending, setInviteSending] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteForm, setInviteForm] = useState({
+    email: "",
+    firstName: "",
+    lastName: "",
+    accountName: "",
+    plan: "PROFESSIONAL",
+    trialMonths: 2,
+    addonIA: true,
+  });
 
   useEffect(() => {
     if (!authLoading && !user?.isStaff) {
@@ -124,6 +141,27 @@ export default function AdminAccountsPage() {
     e.preventDefault();
     setSearchTerm(searchInput.trim());
     setPage(1);
+  };
+
+  const handleProspectInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviteSending(true);
+    setInviteError(null);
+    setSaveMessage(null);
+    try {
+      const response = await apiClient.post<ProspectInvitationResponse>("/admin/prospect-invitations", inviteForm);
+      const invited = response.data.account;
+      setSaveMessage(
+        `Invitation envoyée à ${invited.email} · ${planLabels[invited.plan] || invited.plan} offert jusqu’au ${new Date(invited.trialEndsAt || "").toLocaleDateString("fr-FR")}.`,
+      );
+      setInviteOpen(false);
+      setInviteForm({ email: "", firstName: "", lastName: "", accountName: "", plan: "PROFESSIONAL", trialMonths: 2, addonIA: true });
+      await fetchAccounts();
+    } catch (err: unknown) {
+      setInviteError(getAdminErrorMessage(err, "Impossible d’envoyer l’invitation."));
+    } finally {
+      setInviteSending(false);
+    }
   };
 
   const planLabels: Record<string, string> = {
@@ -269,6 +307,26 @@ export default function AdminAccountsPage() {
           }}
         >
           Rechercher
+        </button>
+        <button
+          type="button"
+          onClick={() => { setInviteError(null); setInviteOpen(true); }}
+          style={{
+            padding: "10px 16px",
+            backgroundColor: "var(--ink)",
+            color: "var(--surface, #fff)",
+            border: "1px solid var(--ink)",
+            borderRadius: "2px",
+            fontSize: "14px",
+            fontWeight: "600",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+          }}
+        >
+          <UserPlus size={16} />
+          Inviter un prospect
         </button>
         {searchTerm && (
           <button
@@ -626,6 +684,64 @@ export default function AdminAccountsPage() {
           </>
         )}
       </div>
+
+      {inviteOpen && (
+        <div
+          style={{ position: "fixed", inset: 0, backgroundColor: "rgba(0,0,0,0.48)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60 }}
+          onClick={() => setInviteOpen(false)}
+        >
+          <form
+            onSubmit={handleProspectInvite}
+            style={{ backgroundColor: "var(--surface, #fff)", color: "var(--ink, #111)", borderRadius: "8px", padding: "24px", maxWidth: "560px", width: "92%", boxShadow: "0 24px 60px rgba(0,0,0,0.24)" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <h3 style={{ margin: 0, fontSize: "20px", fontWeight: 700 }}>Inviter un nouveau client</h3>
+              <button type="button" onClick={() => setInviteOpen(false)} aria-label="Fermer" style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer" }}><X size={20} /></button>
+            </div>
+            <p style={{ margin: "0 0 20px", color: "var(--ink-3)", fontSize: "14px" }}>
+              FeedPlug crée un espace indépendant et envoie au prospect un lien pour définir son mot de passe.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+              <label style={{ fontSize: "13px", fontWeight: 600 }}>Prénom
+                <input value={inviteForm.firstName} onChange={(e) => setInviteForm((v) => ({ ...v, firstName: e.target.value }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }} />
+              </label>
+              <label style={{ fontSize: "13px", fontWeight: 600 }}>Nom
+                <input value={inviteForm.lastName} onChange={(e) => setInviteForm((v) => ({ ...v, lastName: e.target.value }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }} />
+              </label>
+            </div>
+            <label style={{ display: "block", marginTop: "12px", fontSize: "13px", fontWeight: 600 }}>Email professionnel
+              <input type="email" required value={inviteForm.email} onChange={(e) => setInviteForm((v) => ({ ...v, email: e.target.value }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }} />
+            </label>
+            <label style={{ display: "block", marginTop: "12px", fontSize: "13px", fontWeight: 600 }}>Entreprise / nom de l’espace
+              <input required value={inviteForm.accountName} onChange={(e) => setInviteForm((v) => ({ ...v, accountName: e.target.value }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }} />
+            </label>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginTop: "12px" }}>
+              <label style={{ fontSize: "13px", fontWeight: 600 }}>Plan offert
+                <select value={inviteForm.plan} onChange={(e) => setInviteForm((v) => ({ ...v, plan: e.target.value }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }}>
+                  {PLAN_IDS.map((id) => <option key={id} value={id}>{planLabels[id]}</option>)}
+                </select>
+              </label>
+              <label style={{ fontSize: "13px", fontWeight: 600 }}>Période offerte
+                <select value={inviteForm.trialMonths} onChange={(e) => setInviteForm((v) => ({ ...v, trialMonths: Number(e.target.value) }))} style={{ width: "100%", marginTop: "6px", padding: "10px", border: "1px solid var(--line)", borderRadius: "4px", background: "var(--surface, #fff)", color: "var(--ink, #111)" }}>
+                  {[1, 2, 3, 4, 5, 6].map((months) => <option key={months} value={months}>{months} mois</option>)}
+                </select>
+              </label>
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "16px", fontSize: "14px", fontWeight: 600 }}>
+              <input type="checkbox" checked={inviteForm.addonIA} onChange={(e) => setInviteForm((v) => ({ ...v, addonIA: e.target.checked }))} />
+              Inclure le Pack IA pendant l’essai
+            </label>
+            {inviteError && <p style={{ color: "var(--danger)", fontSize: "14px", margin: "14px 0 0" }}>{inviteError}</p>}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "22px" }}>
+              <button type="button" onClick={() => setInviteOpen(false)} style={{ padding: "10px 16px", border: "1px solid var(--line)", borderRadius: "4px", background: "transparent", color: "inherit", cursor: "pointer" }}>Annuler</button>
+              <button type="submit" disabled={inviteSending} style={{ padding: "10px 16px", border: 0, borderRadius: "4px", background: "var(--ink, #111)", color: "var(--surface, #fff)", cursor: inviteSending ? "wait" : "pointer", fontWeight: 700 }}>
+                {inviteSending ? "Création et envoi…" : "Créer et envoyer l’invitation"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Modal Changer le plan */}
       {editingAccount && (

@@ -1,3 +1,7 @@
+const crypto = require('crypto');
+const { hashAuthActionToken } = require('../domains/auth/security');
+const { sendProspectInvitationEmail } = require('../email/email-service');
+
 /**
  * Routes du domaine "admin" (4 routes /api/v1/admin/* réservées staff FeedPlug) :
  * liste des comptes, mise à jour d'un compte, et 2 endpoints historiques de
@@ -18,6 +22,9 @@ function registerAdminRoutes(app, {
   getPrismaReady,
   authenticateToken,
   requireStaffAccess,
+  cryptoModule = crypto,
+  hashAuthActionTokenFn = hashAuthActionToken,
+  sendProspectInvitationEmailFn = sendProspectInvitationEmail,
 }) {
 app.get('/api/v1/admin/accounts', authenticateToken, requireStaffAccess, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
@@ -110,6 +117,100 @@ app.get('/api/v1/admin/accounts', authenticateToken, requireStaffAccess, async (
 
 // Modifier le plan et/ou la date de fin d'essai d'un compte — RÉSERVÉ STAFF
 const ALLOWED_PLANS = ['STARTER', 'PROFESSIONAL', 'ENTERPRISE'];
+app.post('/api/v1/admin/prospect-invitations', authenticateToken, requireStaffAccess, async (req, res) => {
+  const prisma = getPrisma(); const prismaReady = getPrismaReady();
+  try {
+    if (!prismaReady || !prisma) {
+      return res.status(503).json({ message: 'Base de données non disponible' });
+    }
+    const {
+      email,
+      firstName = '',
+      lastName = '',
+      accountName,
+      plan = 'PROFESSIONAL',
+      trialMonths = 2,
+      addonIA = false,
+      locale = 'fr',
+    } = req.body || {};
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const normalizedAccountName = String(accountName || '').trim();
+    const normalizedPlan = String(plan || '').trim().toUpperCase();
+    const normalizedTrialMonths = Number(trialMonths);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      return res.status(400).json({ message: 'Adresse email invalide' });
+    }
+    if (!normalizedAccountName) {
+      return res.status(400).json({ message: 'Le nom de l’entreprise est requis' });
+    }
+    if (!ALLOWED_PLANS.includes(normalizedPlan)) {
+      return res.status(400).json({ message: 'Plan invalide. Valeurs autorisées: STARTER, PROFESSIONAL, ENTERPRISE' });
+    }
+    if (!Number.isInteger(normalizedTrialMonths) || normalizedTrialMonths < 1 || normalizedTrialMonths > 6) {
+      return res.status(400).json({ message: 'La période offerte doit être comprise entre 1 et 6 mois' });
+    }
+    const existing = await prisma.$queryRawUnsafe(
+      `SELECT id FROM "User" WHERE LOWER(email) = $1::text LIMIT 1`,
+      normalizedEmail,
+    );
+    if (existing?.length) {
+      return res.status(409).json({ message: 'Un utilisateur avec cet email existe déjà' });
+    }
+
+    const accountId = cryptoModule.randomUUID();
+    const userId = cryptoModule.randomUUID();
+    const invitationToken = cryptoModule.randomBytes(32).toString('hex');
+    const invitationTokenHash = hashAuthActionTokenFn(invitationToken);
+    const invitationExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const trialEndsAt = new Date();
+    trialEndsAt.setMonth(trialEndsAt.getMonth() + normalizedTrialMonths);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`
+        INSERT INTO "Account" (id, name, plan, email, trialendsat, addonia, createdat, updatedat)
+        VALUES ($1::text, $2::text, $3::text, $4::text, $5::timestamptz, $6::boolean, NOW(), NOW())
+      `, accountId, normalizedAccountName, normalizedPlan, normalizedEmail, trialEndsAt, !!addonIA);
+      await tx.$executeRawUnsafe(`
+        INSERT INTO "User" (id, email, firstname, lastname, role, accountid, provider, password, resettoken, resettokenexpiry, status, createdat, updatedat)
+        VALUES ($1::text, $2::text, $3::text, $4::text, 'OWNER', $5::text, 'local', '', $6::text, $7::timestamptz, 'INACTIVE', NOW(), NOW())
+      `, userId, normalizedEmail, String(firstName || '').trim(), String(lastName || '').trim(), accountId, invitationTokenHash, invitationExpiry);
+    });
+
+    try {
+      await sendProspectInvitationEmailFn({
+        email: normalizedEmail,
+        firstName: String(firstName || '').trim(),
+        accountName: normalizedAccountName,
+        plan: normalizedPlan,
+        trialEndsAt,
+        invitationToken,
+        locale,
+      });
+    } catch (emailError) {
+      console.error('Email invitation prospect non envoyé:', emailError);
+      return res.status(502).json({
+        message: 'Le compte a été créé, mais l’email n’a pas pu être envoyé. Réessayez depuis le compte.',
+        accountId,
+      });
+    }
+
+    return res.status(201).json({
+      message: 'Invitation envoyée',
+      account: {
+        id: accountId,
+        name: normalizedAccountName,
+        email: normalizedEmail,
+        plan: normalizedPlan,
+        addonIA: !!addonIA,
+        trialEndsAt: trialEndsAt.toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('Erreur POST /admin/prospect-invitations:', err);
+    return res.status(500).json({ message: err?.message || 'Erreur lors de la création de l’invitation' });
+  }
+});
+
 app.patch('/api/v1/admin/accounts/:accountId', authenticateToken, requireStaffAccess, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
   try {
