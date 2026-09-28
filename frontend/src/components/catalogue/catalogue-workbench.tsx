@@ -630,7 +630,7 @@ export function CatalogueWorkbench() {
   const [bulkOptimizeHighlights, setBulkOptimizeHighlights] = useState(true);
   const [bulkOptimizeCategories, setBulkOptimizeCategories] = useState(true);
   const [bulkMarketCode, setBulkMarketCode] = useState<string>("");
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; phase: string } | null>(null);
   const [bulkOptimizationResult, setBulkOptimizationResult] = useState<BulkOptimizationResult | null>(null);
   const [showBulkEditModal, setShowBulkEditModal] = useState(false);
   const [bulkEditField, setBulkEditField] = useState<BulkEditField>("google_product_category");
@@ -2361,7 +2361,7 @@ export function CatalogueWorkbench() {
     try {
       setBulkActionLoading("ai");
       setBulkOptimizationResult(null);
-      setBulkProgress({ done: 0, total: totalSteps });
+      setBulkProgress({ done: 0, total: totalSteps, phase: "Préparation des contenus" });
       let savedTitles = 0;
       let savedDescriptions = 0;
       let savedHighlights = 0;
@@ -2371,6 +2371,7 @@ export function CatalogueWorkbench() {
 
       // Titres / descriptions : traités par lots pour une progression réelle.
       if (optimizeContent) {
+        setBulkProgress((current) => current ? { ...current, phase: "Optimisation des titres et descriptions" } : current);
         const CHUNK_SIZE = 10;
         for (let i = 0; i < itemIds.length; i += CHUNK_SIZE) {
           const chunk = itemIds.slice(i, i + CHUNK_SIZE);
@@ -2390,7 +2391,11 @@ export function CatalogueWorkbench() {
             });
             savedTitles += response.data.saved?.titles ?? 0;
             savedDescriptions += response.data.saved?.descriptions ?? 0;
-            sampleOutputTitle ||= response.data.titles?.results?.find((entry) => entry.optimizedTitle)?.optimizedTitle ?? "";
+            if (!sampleOutputTitle) {
+              sampleOutputTitle = response.data.titles?.results?.find(
+                (entry: { productId?: string; optimizedTitle?: string }) => entry.productId === itemIds[0] && entry.optimizedTitle
+              )?.optimizedTitle ?? "";
+            }
           } catch {
             failedSteps.add("Titres et descriptions");
           } finally {
@@ -2402,6 +2407,7 @@ export function CatalogueWorkbench() {
       }
 
       if (bulkOptimizeHighlights) {
+        setBulkProgress((current) => current ? { ...current, phase: "Génération des product highlights" } : current);
         for (const itemId of itemIds) {
           try {
             const response = await apiClient.post<{ highlights?: string[] }>("/enrichment/generate-highlights", {
@@ -2422,12 +2428,14 @@ export function CatalogueWorkbench() {
       }
 
       if (bulkOptimizeCategories && bulkAiPlatform === "gmc") {
+        setBulkProgress((current) => current ? { ...current, phase: "Vérification des catégories Google" } : current);
         for (const itemId of itemIds) {
           try {
             const response = await apiClient.post<{ enrichments?: Record<string, unknown> }>(`/ingestion/items/${itemId}/enrich`, {
               applyEnrichments: true,
               useAI: true,
               fields: ["google_product_category"],
+              forceFields: ["google_product_category"],
             });
             if (typeof response.data.enrichments?.google_product_category === "string") {
               savedCategories += 1;
@@ -3744,14 +3752,14 @@ export function CatalogueWorkbench() {
                     { label: "Titre", description: "Structure Google avec marque, type et attributs utiles", count: bulkOptimizationAudit.missingOptimizedTitle, checked: bulkOptimizeTitles, setChecked: setBulkOptimizeTitles },
                     { label: "Description", description: "Contenu clair, riche et exploitable par Merchant Center", count: bulkOptimizationAudit.thinDescription, checked: bulkOptimizeDescriptions, setChecked: setBulkOptimizeDescriptions },
                     { label: "Product highlights", description: "3 à 5 bénéfices lisibles dans les surfaces Google", count: bulkOptimizationAudit.missingHighlights, checked: bulkOptimizeHighlights, setChecked: setBulkOptimizeHighlights },
-                    ...(bulkAiPlatform === "gmc" ? [{ label: "Catégorie Google", description: "Taxonomie Google adaptée au produit", count: bulkOptimizationAudit.missingCategory, checked: bulkOptimizeCategories, setChecked: setBulkOptimizeCategories }] : []),
+                    ...(bulkAiPlatform === "gmc" ? [{ label: "Catégorie Google", description: "Réévalue la catégorie avec le produit, même lorsqu’une valeur existe déjà", count: selectedItemIds.length, countLabel: `${selectedItemIds.length} à vérifier`, checked: bulkOptimizeCategories, setChecked: setBulkOptimizeCategories }] : []),
                   ].map((option) => (
                     <label key={option.label} className={cn("flex cursor-pointer gap-3 rounded-xl border p-4 transition-colors", option.checked ? "border-primary/40 bg-primary/5" : "border-border bg-background")}>
                       <input type="checkbox" className="mt-1 rounded" checked={option.checked} disabled={bulkActionLoading === "ai"} onChange={(event) => option.setChecked(event.target.checked)} />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center justify-between gap-3">
                           <span className="text-sm font-semibold text-foreground">{option.label}</span>
-                          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">{option.count} à travailler</span>
+                          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">{"countLabel" in option ? option.countLabel : `${option.count} à travailler`}</span>
                         </span>
                         <span className="mt-1 block text-xs leading-5 text-muted-foreground">{option.description}</span>
                       </span>
@@ -3789,7 +3797,7 @@ export function CatalogueWorkbench() {
                   size="sm"
                 />
                 <div className="text-xs text-muted-foreground">
-                  Optimisation en cours… {bulkProgress.done} / {bulkProgress.total} opérations terminées
+                  {bulkProgress.phase}… {bulkProgress.done} / {bulkProgress.total} opérations terminées
                 </div>
               </div>
             )}

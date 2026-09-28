@@ -454,7 +454,7 @@ function analyzeProduct(item) {
 /**
  * Analyse un produit avec enrichissement IA pour les champs complexes
  */
-async function analyzeProductWithAI(prisma, item, useAI = false) {
+async function analyzeProductWithAI(prisma, item, useAI = false, options = {}) {
   // D'abord, faire l'analyse standard (règles)
   const standardAnalysis = analyzeProduct(item);
   
@@ -464,10 +464,15 @@ async function analyzeProductWithAI(prisma, item, useAI = false) {
   }
   
   // Identifier les champs qui pourraient bénéficier de l'IA
-  const fieldsForAI = [];
+  const forcedFields = new Set(
+    Array.isArray(options.forceFields)
+      ? options.forceFields.filter((field) => AI_ENRICHABLE_FIELDS.includes(field))
+      : []
+  );
+  const fieldsForAI = [...forcedFields];
   for (const field of AI_ENRICHABLE_FIELDS) {
     // Si le champ n'a pas été enrichi par les règles et qu'il manque
-    if (!standardAnalysis.enrichments[field]) {
+    if (!forcedFields.has(field) && !standardAnalysis.enrichments[field]) {
       const value = getFieldValue(item, field);
       if (!value || value === null || value === '') {
         fieldsForAI.push(field);
@@ -652,4 +657,3 @@ module.exports = {
   RECOMMENDED_FIELDS,
   AI_ENRICHABLE_FIELDS
 };
-

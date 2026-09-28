@@ -4179,7 +4179,7 @@ function registerIngestionRoutes(app, {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       const { id } = req.params;
-      const { applyEnrichments = true, useAI = false, fields: requestedFields } = req.body || {};
+      const { applyEnrichments = true, useAI = false, fields: requestedFields, forceFields } = req.body || {};
     
       if (!prismaReady || !prisma) {
         return res.status(503).json({ message: 'Prisma non disponible' });
@@ -4226,7 +4226,7 @@ function registerIngestionRoutes(app, {
       // Analyser et enrichir le produit (avec ou sans IA)
       const itemWithCustomFields = { ...item, customFields };
       const analysis = useAI 
-        ? await analyzeProductWithAI(prisma, itemWithCustomFields, true)
+        ? await analyzeProductWithAI(prisma, itemWithCustomFields, true, { forceFields })
         : analyzeProduct(itemWithCustomFields);
 
       let enrichmentsToApply = analysis.enrichments;
