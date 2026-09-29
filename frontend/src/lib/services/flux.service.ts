@@ -248,7 +248,7 @@ async function exportFeedAsCsvForPlatform(
   return exportFeedForPlatform(feedId, platform, 'csv', channel, filename, destinationId, storeCode);
 }
 
-async function exportFeedForPlatform(
+export async function exportFeedForPlatform(
   feedId: string,
   platform: ExportPlatform,
   format: 'csv' | 'json',

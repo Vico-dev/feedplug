@@ -25,6 +25,7 @@ const LOCALE_SEGMENTS = new Set(['fr', 'en', 'es']);
 const SESSION_AWARE_SEGMENTS = new Set([
   'admin',
   'catalogue',
+  'channels',
   'choose-plan',
   'dashboard',
   'facturation',
