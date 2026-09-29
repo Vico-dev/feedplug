@@ -682,7 +682,12 @@ export function RuleModal({
     setImpactData(null);
     setImpactError(null);
     setConcatFieldCandidate("");
-  }, [channels, destinations, open, rule]);
+    // Le formulaire doit être initialisé uniquement à l'ouverture ou quand la
+    // règle éditée change. Les listes de canaux/destinations peuvent se
+    // rafraîchir en arrière-plan ; les inclure ici effacerait les choix déjà
+    // saisis juste avant l'enregistrement.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, rule]);
 
   const stepSummary = useMemo(() => {
     return {
