@@ -551,8 +551,32 @@ function isDescriptionOptimal(description) {
 function cleanDescription(description) {
   if (!description) return '';
   
+  let cleaned = String(description).trim();
+
+  // Gemini peut malgré le prompt renvoyer une chaîne JSON ou un objet
+  // {"description":"..."}. Ne jamais laisser cette enveloppe partir dans le flux.
+  const withoutFence = cleaned
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(withoutFence);
+    if (typeof parsed === 'string') cleaned = parsed;
+    else if (parsed && typeof parsed.description === 'string') cleaned = parsed.description;
+  } catch {
+    const partialObject = withoutFence.match(/^\s*\{\s*["']description["']\s*:\s*["']([\s\S]*)$/i);
+    if (partialObject) {
+      cleaned = partialObject[1]
+        .replace(/["']?\s*\}\s*$/, '')
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"');
+    } else {
+      cleaned = withoutFence;
+    }
+  }
+
   // Retirer les guillemets de début/fin
-  let cleaned = description.trim().replace(/^["']|["']$/g, '');
+  cleaned = cleaned.trim().replace(/^["']|["']$/g, '');
   
   // Retirer les préfixes courants
   cleaned = cleaned.replace(/^(Description optimisée|Description|Voici la description):\s*/i, '');
@@ -703,6 +727,7 @@ module.exports = {
   generateDescriptionWithRules,
   optimizeDescriptionsBatch,
   calculateDescriptionScore,
+  cleanDescription,
   DESCRIPTION_LIMITS,
   INDUSTRY_DESC_TEMPLATES
 };

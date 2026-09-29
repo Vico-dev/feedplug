@@ -28,10 +28,17 @@ const crypto = require('crypto');
  * @returns {Promise<Object>} { text, cached, provider, cost, tokensUsed }
  */
 async function callAIWithCache(prisma, operation, inputs, systemPrompt, userPrompt, itemId, forceRefresh = false) {
+  const structuredJsonOperations = new Set([
+    'audit_before_after',
+    'comparator_assist',
+    'market_translation',
+  ]);
+  const responseMode = structuredJsonOperations.has(operation) ? 'json' : 'text';
+
   // 1. Calculer le hash des inputs pour le cache
   const inputHash = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ operation, inputs, systemPrompt, userPrompt }))
+    .update(JSON.stringify({ operation, inputs, systemPrompt, userPrompt, responseMode, cacheVersion: 2 }))
     .digest('hex');
   
   // 2. Vérifier le cache si pas de forceRefresh
@@ -103,12 +110,10 @@ async function callAIWithCache(prisma, operation, inputs, systemPrompt, userProm
             // le parse côté caller. 2000 couvre largement nos opérations
             // (audit before/after, enrichment) sans surcoût notable.
             maxOutputTokens: 2000,
-            // Gemini 2.5 produit parfois des littéraux \n DANS les strings
-            // JSON (invalid au sens strict), ce qui faisait échouer
-            // JSON.parse côté caller. responseMimeType=application/json
-            // force le modèle à produire du JSON valide directement, sans
-            // wrapping markdown ```json ... ``` ni newlines littérales.
-            responseMimeType: 'application/json',
+            // Les opérations structurées ont besoin d'un JSON strict. Les
+            // optimiseurs de texte restent en texte brut pour éviter une
+            // enveloppe {"description":"..."} dans les exports marchands.
+            ...(responseMode === 'json' ? { responseMimeType: 'application/json' } : {}),
           }
         })
       }
