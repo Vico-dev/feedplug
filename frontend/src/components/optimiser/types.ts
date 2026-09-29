@@ -27,6 +27,7 @@ export interface ActionParams {
   template?: string;
   pattern?: string;
   replacement?: string;
+  useRegex?: boolean;
   formula?: string;
   fields?: string[];
   separator?: string;

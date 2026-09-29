@@ -400,6 +400,14 @@ function getActionDefaultParams(actionType: string, currentParams: ActionJson["p
     };
   }
 
+  if (actionType === "search_replace") {
+    return {
+      ...currentParams,
+      field: currentParams?.field || "title",
+      useRegex: currentParams?.useRegex ?? false,
+    };
+  }
+
   return { ...currentParams, field: currentParams?.field || "title" };
 }
 
@@ -1275,7 +1283,7 @@ export function RuleModal({
                         options={availableFieldOptions}
                       />
                       <Input
-                        placeholder="Texte ou regex à remplacer"
+                        placeholder="Texte à remplacer"
                         value={actionJson.params?.pattern ?? ""}
                         onChange={(event) => updateActionParams({ pattern: event.target.value })}
                       />
@@ -1284,6 +1292,24 @@ export function RuleModal({
                         value={actionJson.params?.replacement ?? ""}
                         onChange={(event) => updateActionParams({ replacement: event.target.value })}
                       />
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          fontSize: 13,
+                          color: "var(--ink-2)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={actionJson.params?.useRegex === true}
+                          onChange={(event) => updateActionParams({ useRegex: event.target.checked })}
+                          style={{ accentColor: "var(--accent)", width: 15, height: 15 }}
+                        />
+                        Interpréter la recherche comme une expression régulière (avancé)
+                      </label>
                     </>
                   ) : null}
 

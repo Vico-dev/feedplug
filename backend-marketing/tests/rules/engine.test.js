@@ -209,6 +209,24 @@ test('target : les transformations lisent la valeur effective canal (scopée si 
   assert.strictEqual(item2.title, 'promo super offre');
 });
 
+test('search_replace : traite les caractères regex comme du texte par défaut', () => {
+  const item = { title: '[TEST GMC] Produit test' };
+  applyAction({
+    type: 'search_replace',
+    params: { field: 'title', pattern: '[TEST GMC]', replacement: '[TEST RÈGLE GMC]' },
+  }, item);
+  assert.strictEqual(item.title, '[TEST RÈGLE GMC] Produit test');
+});
+
+test('search_replace : une regex doit être activée explicitement', () => {
+  const item = { title: 'Produit   test' };
+  applyAction({
+    type: 'search_replace',
+    params: { field: 'title', pattern: '\\s+', replacement: ' ', useRegex: true },
+  }, item);
+  assert.strictEqual(item.title, 'Produit test');
+});
+
 test('target : description scopée écrite dans optimized[platform].description, colonnes globales intactes', () => {
   const item = { title: 'T', descriptiontext: 'Description globale', customfields: {} };
   applyAction({

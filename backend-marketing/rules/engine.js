@@ -7,6 +7,10 @@ const { executeAiFillTasks } = require('./ai-fill');
 const { splitScopeIds } = require('./scope');
 const { getStoredOptimizedContent, mergeOptimizedContent } = require('../utils/platform-content');
 
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Évalue une condition individuelle sur un item.
  */
@@ -243,9 +247,13 @@ function applyAction(actionJson, item) {
       const str = String(current);
       const pattern = params.pattern;
       const replacement = params.replacement ?? '';
+      if (pattern === undefined || pattern === null || pattern === '') break;
       let result;
       try {
-        const re = typeof pattern === 'string' ? new RegExp(pattern, 'g') : pattern;
+        const source = typeof pattern === 'string' && params.useRegex !== true
+          ? escapeRegExp(pattern)
+          : pattern;
+        const re = typeof source === 'string' ? new RegExp(source, 'g') : source;
         result = str.replace(re, replacement);
       } catch {
         result = str.replace(String(pattern), replacement);
