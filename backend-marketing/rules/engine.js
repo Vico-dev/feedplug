@@ -118,6 +118,22 @@ function normalizeActionTarget(params) {
   return { platform, destinationId };
 }
 
+function withRuntimeDestinationTarget(actionJson, destinationId) {
+  if (!destinationId || !actionJson?.params?.target || actionJson.params.target.destinationId) {
+    return actionJson;
+  }
+  if (actionJson.params.field !== 'title' && actionJson.params.field !== 'description') {
+    return actionJson;
+  }
+  return {
+    ...actionJson,
+    params: {
+      ...actionJson.params,
+      target: { ...actionJson.params.target, destinationId: String(destinationId).trim() },
+    },
+  };
+}
+
 /**
  * Valeur "effective" côté canal : le contenu scopé s'il existe, sinon la valeur
  * globale — c'est ce que le push enverra, donc ce que les transformations
@@ -390,7 +406,8 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
         continue;
       }
 
-      const result = applyAction(actionJson, item);
+      const runtimeAction = withRuntimeDestinationTarget(actionJson, destinationId);
+      const result = applyAction(runtimeAction, item);
       if (result.excluded) excluded++;
       else applied++;
     }
@@ -451,12 +468,13 @@ function applyRuleToItem(rule, item, options = {}) {
   const actionJson = parseRuleJson(rule.actionJson ?? rule.actionjson);
   if (!evaluateCondition(conditionJson, item)) return base;
 
-  const params = actionJson.params || {};
-  const field = actionJson.type === 'exclude' ? null : (params.field || null);
+  const runtimeAction = withRuntimeDestinationTarget(actionJson, options.destinationId || null);
+  const params = runtimeAction.params || {};
+  const field = runtimeAction.type === 'exclude' ? null : (params.field || null);
   const target = field ? normalizeActionTarget(params) : null;
   const read = () => (target ? readTargetedValue(item, field, target) : getFieldValue(item, field));
   const before = field ? (read() ?? null) : null;
-  const result = applyAction(actionJson, item);
+  const result = applyAction(runtimeAction, item);
   const after = field ? (read() ?? null) : null;
   return {
     matched: true,
@@ -488,7 +506,7 @@ function buildImpactPreview(items, rule, options = {}) {
     // Copie profonde du customfields : le dry-run ne doit pas muter la source
     const item = { ...raw, customfields: JSON.parse(JSON.stringify(cf)) };
     item.customFields = item.customfields;
-    const outcome = applyRuleToItem(rule, item, { now });
+    const outcome = applyRuleToItem(rule, item, { now, destinationId: options.destinationId || null });
     if (!outcome.matched) continue;
     matchedCount++;
     const changed = outcome.excluded

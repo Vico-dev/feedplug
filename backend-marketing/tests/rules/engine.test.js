@@ -251,6 +251,31 @@ test('target destinationId : écrit dans customfields.optimizedDestinations[dest
   assert.strictEqual(scoped.destinationId, 'dest-fr');
 });
 
+test('applyRules propage la destination courante aux actions ciblées par plateforme', () => {
+  const item = {
+    id: 'p1', feedId: 'feed-1', sku: 'FP-TEST-1', title: 'Titre source',
+    customfields: {
+      optimizedDestinations: {
+        'dest-fr': { platform: 'gmc', destinationId: 'dest-fr', title: 'Titre GMC France' },
+      },
+    },
+  };
+  const rules = [{
+    id: 'r-dest', isactive: true,
+    conditionjson: cond('sku', 'contains', 'FP-TEST-'),
+    actionjson: {
+      type: 'search_replace',
+      params: { field: 'title', pattern: '$', replacement: ' [RÈGLE]', useRegex: true, target: { platform: 'gmc' } },
+    },
+    feedids: ['feed-1'], channelids: ['gmc', 'destination:dest-fr'],
+  }];
+
+  const result = applyRules([item], rules, 'feed-1', 'gmc', { destinationId: 'dest-fr' });
+  assert.strictEqual(result.applied, 1);
+  assert.strictEqual(item.customfields.optimizedDestinations['dest-fr'].title, 'Titre GMC France [RÈGLE]');
+  assert.strictEqual(item.customfields.optimized?.gmc?.title, undefined);
+});
+
 test('target : lookup_table non matché avec keepUnmatched ne crée pas d’override canal', () => {
   const item = { title: 'Puma Suede', customfields: {} };
   applyAction({

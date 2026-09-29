@@ -4,7 +4,7 @@
  */
 
 const { validateRule } = require('./schemas');
-const { applyRules, getActiveRules, batchUpdateFeedItems, buildImpactPreview } = require('./engine');
+const { applyRules, applyRuleToItem, getActiveRules, batchUpdateFeedItems, buildImpactPreview } = require('./engine');
 const { executeAiFillTasks } = require('./ai-fill');
 const { generateRuleFromText } = require('./ai-generate');
 const { createRevision, buildItemSnapshot } = require('../lib/revisions');
@@ -29,7 +29,7 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
       return { preview: [], affectedCount: 0, message: 'Aucun item trouvé' };
     }
 
-    const { evaluateCondition, applyAction, getFieldValue } = require('./engine');
+    const { evaluateCondition } = require('./engine');
     const conditionJson = typeof rule.conditionjson === 'string' ? JSON.parse(rule.conditionjson || '{}') : (rule.conditionjson || rule.conditionJson || {});
     const actionJson = typeof rule.actionjson === 'string' ? JSON.parse(rule.actionjson || '{}') : (rule.actionjson || rule.actionJson || {});
     const actionField = actionJson?.params?.field || null;
@@ -94,11 +94,10 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
       }
 
       affectedCount++;
-      const before = JSON.parse(JSON.stringify(item));
-      applyAction(actionJson, item);
-
-      let beforeValue = actionField ? getFieldValue(before, actionField) : before.title;
-      let afterValue = actionField ? getFieldValue(item, actionField) : item.title;
+      const beforeTitle = item.title ?? null;
+      const applied = applyRuleToItem(rule, item, { destinationId: destinationId || null });
+      let beforeValue = applied.change?.before ?? null;
+      let afterValue = applied.change?.after ?? null;
 
       if (actionJson?.type === 'ai_fill') {
         afterValue = afterValue || '[IA] Valeur suggérée à l’exécution';
@@ -112,7 +111,7 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
         before: {
           field: actionField,
           value: beforeValue ?? null,
-          title: before.title ?? null
+          title: beforeTitle
         },
         after: {
           field: actionField,
@@ -403,7 +402,8 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
           LIMIT 2000
         `, accountId, impactFeedId);
         // Tout se passe en mémoire sur des copies : aucune écriture DB.
-        const result = buildImpactPreview(items || [], rule, { sampleSize });
+        const previewDestinationId = Array.isArray(rule.destinationIds) ? rule.destinationIds[0] : null;
+        const result = buildImpactPreview(items || [], rule, { sampleSize, destinationId: previewDestinationId });
         return res.json(result);
       }
 

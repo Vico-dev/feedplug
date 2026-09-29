@@ -60,6 +60,38 @@ test('l’export GMC utilise le pipeline partagé et expose son bilan', async ()
   });
 });
 
+test('l’export GMC applique une règle ciblée à la valeur optimisée de la destination', async () => {
+  const { getOptimizedContentForPlatform } = require('../../utils/platform-content');
+  const result = await buildFeedExport({
+    prisma: makePrisma({
+      rules: [{
+        id: 'r-dest', priority: 10, isactive: true,
+        conditionjson: { operator: 'AND', conditions: [{ field: 'sku', operator: 'contains', value: 'FP-TEST-' }] },
+        actionjson: {
+          type: 'search_replace',
+          params: { field: 'title', pattern: '$', replacement: ' [RÈGLE]', useRegex: true, target: { platform: 'gmc' } },
+        },
+        feedids: ['feed-1'], channelids: ['gmc', 'destination:dest-fr'],
+      }],
+      items: [{
+        id: 'p1', feedId: 'feed-1', originId: 'FP-TEST-1', sku: 'FP-TEST-1', title: 'Titre source',
+        descriptionText: 'Description', brand: 'Marque', price: 20, currency: 'EUR', inventory: 2,
+        url: 'https://example.test/p1', imageUrl: 'https://example.test/p1.jpg',
+        customfields: {
+          optimizedDestinations: {
+            'dest-fr': { platform: 'gmc', destinationId: 'dest-fr', title: 'Titre GMC France' },
+          },
+        },
+      }],
+    }),
+    feed: { id: 'feed-1', accountId: 'acc-1' },
+    platform: 'gmc', format: 'csv', destinationContext: { id: 'dest-fr', slug: 'fr' },
+    deps: { ...makeDeps(), getOptimizedContentForPlatform },
+  });
+  assert.match(result.body, /Titre GMC France \[RÈGLE\]/);
+  assert.equal(result.ruleExecution.transformations, 1);
+});
+
 test('l’export GMC normalise les valeurs localisées d’un catalogue français', async () => {
   const result = await buildFeedExport({
     prisma: makePrisma({
