@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ChevronDown, FileText, RefreshCw } from "lucide-react";
 import { PageLayout, PageHeader, PageCard, DashboardSection, PageButtonSecondary, StatusBadge, PageLoading, PageError, EmptyState } from "@/components/layout";
+import { PushErrors } from "@/components/diffusion/push-errors";
 import { FeedDetail } from "@/components/diffusion/feed-detail";
 import { getFeeds, type Feed } from "@/lib/services/flux.service";
 import { getMarkets, type Market } from "@/lib/services/markets.service";
@@ -138,6 +139,7 @@ export default function FluxPage() {
       {lastPush && <p className={`${styles.notice} ${lastPush.failed > 0 || lastPush.status === "FAILED" ? styles.warning : ""}`}>
         Dernier envoi du compte · {formatDiffusionDate(lastPush.createdAt, locale)} : {lastPush.succeeded.toLocaleString(locale)} produits envoyés{lastPush.failed > 0 ? `, ${lastPush.failed.toLocaleString(locale)} erreurs d’envoi` : ""}. L’acceptation par Google est indiquée ci-dessous.
       </p>}
+      {lastPush && (lastPush.failed > 0 || lastPush.status.toLowerCase() === "failed") && <PushErrors key={lastPush.createdAt || "last-push"} push={lastPush} href={href}/>}
       {outcomeError ? <PageError message={outcomeError} onRetry={refresh}/> : outcome?.available ? <>
         {outcome.partial && <p className={`${styles.notice} ${styles.warning}`}>Résultats partiels : certains produits ou pays n’ont pas pu être vérifiés.</p>}
         {countries.length === 0 && <p className={styles.muted}>Aucun résultat par pays disponible pour le moment.</p>}

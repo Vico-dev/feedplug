@@ -51,3 +51,10 @@
 }
 @media(prefers-reduced-motion:reduce) { .button,.country summary svg { transition:none; } }
 @media(pointer:coarse) { .button,.country summary { min-height:44px; } }
+.pushErrors { margin-bottom:20px; }
+.pushErrors h3 { margin:0 0 8px; font-size:15px; }
+.errorSamples { padding-left:20px; font-size:13px; line-height:1.6; }
+.errorSamples li { margin:12px 0; overflow-wrap:anywhere; }
+.errorSamples a,.pushErrors a { color:var(--accent); }
+.errorSamples summary { cursor:pointer; color:var(--ink-3); margin-top:5px; }
+.errorSamples pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; padding:12px; background:var(--paper-2); border-radius:var(--r-lg); }

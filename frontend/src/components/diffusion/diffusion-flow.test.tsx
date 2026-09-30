@@ -4,13 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Feed, FeedAudit } from "@/lib/services/flux.service";
 import type { Market } from "@/lib/services/markets.service";
 
-const mocks = vi.hoisted(() => ({feeds:vi.fn(), audit:vi.fn(), markets:vi.fn(), get:vi.fn(), post:vi.fn(), auto:vi.fn(), download:vi.fn(), replace:vi.fn(), google:vi.fn(), amazon:vi.fn(), query:""}));
+const mocks = vi.hoisted(() => ({feeds:vi.fn(), audit:vi.fn(), markets:vi.fn(), get:vi.fn(), post:vi.fn(), auto:vi.fn(), download:vi.fn(), replace:vi.fn(), google:vi.fn(), lastPush:vi.fn(), amazon:vi.fn(), query:""}));
 vi.mock("next-intl", () => ({useLocale:() => "fr", useTranslations:() => (key:string) => key}));
 vi.mock("next/navigation", () => ({useRouter:() => ({replace:mocks.replace}), useSearchParams:() => new URLSearchParams(mocks.query)}));
 vi.mock("next/link", () => ({default:({prefetch: _prefetch, ...props}: React.AnchorHTMLAttributes<HTMLAnchorElement> & {prefetch?:boolean}) => { void _prefetch; return <a {...props}/>; }}));
 vi.mock("@/lib/services/flux.service", () => ({getFeeds:mocks.feeds,getFeedAudit:mocks.audit,updateFeedAutoPush:mocks.auto,exportFeedForPlatform:mocks.download}));
 vi.mock("@/lib/services/markets.service", () => ({getMarkets:mocks.markets}));
-vi.mock("@/lib/services/platforms.service", () => ({getGmcStatus:mocks.google, getAmazonStatus:mocks.amazon, getGmcLastPush:async () => ({succeeded:3,failed:0,status:"SUCCESS"})}));
+vi.mock("@/lib/services/platforms.service", () => ({getGmcStatus:mocks.google, getAmazonStatus:mocks.amazon, getGmcLastPush:mocks.lastPush}));
 vi.mock("@/lib/api", () => ({apiClient:{get:mocks.get,post:mocks.post}}));
 
 import FluxPage from "@/app/[locale]/(dashboard)/flux/page";
@@ -31,6 +31,7 @@ async function click(text:string) { await act(async () => {button(text).click();
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.query = "";
+  mocks.lastPush.mockResolvedValue({succeeded:3,failed:0,status:"SUCCESS"});
   mocks.google.mockResolvedValue({connected:true,merchantName:"Boutique"});
   mocks.amazon.mockResolvedValue({connected:true});
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});
@@ -44,6 +45,31 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount()); container.remove();});
 
 describe("distribution workflow", () => {
+  it("loads matching errors on demand and links sampled products", async () => {
+    const createdAt="2026-09-30T07:06:00Z";
+    mocks.lastPush.mockResolvedValue({succeeded:97,failed:7759,status:"partial",createdAt});
+    mocks.get.mockImplementation(async (url:string) => ({data:url === "/platforms/export-logs" ? [{platform:"gmc",createdat:createdAt,succeeded:97,failed:7759,feedid:"feed-a",errormessage:JSON.stringify([{productId:"p/1",error:"INVALID_ARGUMENT: missing required title"},{productId:"p2",error:"HTTP 429"}])}] : {available:true,countries:[]}}));
+    await act(async () => root.render(<FluxPage/>));
+    expect(mocks.get).not.toHaveBeenCalledWith("/platforms/export-logs");
+    await click("Comprendre les erreurs");
+    expect(container.textContent).toContain("2 erreurs documentées");
+    expect(container.textContent).toContain("uniquement sur cet échantillon");
+    expect(container.textContent).toContain("Données produit à corriger");
+    expect(container.textContent).toContain("Limite d’envoi atteinte");
+    expect(Array.from(container.querySelectorAll("a"), a=>a.getAttribute("href"))).toContain("/catalogue/p%2F1");
+    await click("Masquer les erreurs"); await click("Comprendre les erreurs");
+    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs")).toHaveLength(1);
+  });
+  it("retries history failures and does not attribute another run's products", async () => {
+    mocks.lastPush.mockResolvedValue({succeeded:0,failed:3,status:"partial",createdAt:"2026-09-30T07:06:00Z"});
+    mocks.get.mockImplementation(async (url:string) => {if(url === "/platforms/export-logs") throw new Error("Historique indisponible"); return {data:{available:true,countries:[]}};});
+    await act(async () => root.render(<FluxPage/>)); await click("Comprendre les erreurs");
+    expect(container.textContent).toContain("Historique indisponible");
+    mocks.get.mockResolvedValue({data:[{platform:"gmc",createdat:"2026-09-29T07:06:00Z",succeeded:0,failed:3,errormessage:JSON.stringify([{productId:"wrong-product",error:"HTTP 429"}])}]});
+    await click("Réessayer");
+    expect(container.textContent).toContain("Les motifs de cet envoi ne sont pas disponibles");
+    expect(container.textContent).not.toContain("wrong-product");
+  });
   it("shows feeds without waiting for destinations and waits before enabling their actions", async () => {
     let finish!: (value: Market[]) => void;
     mocks.markets.mockReturnValue(new Promise((resolve) => {finish=resolve;}));
