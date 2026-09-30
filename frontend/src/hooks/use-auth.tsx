@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback, createContext, useContext, ReactNode } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, createContext, useContext, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { apiClient } from '@/lib/api';
 import { authService, User, LoginCredentials, RegisterData, AuthResponse } from '@/lib/auth';
@@ -62,6 +62,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Only a server response can validate a session, never localStorage.
+  const validatedSession = useRef(false);
+  const authRequest = useRef(0);
 
   // Sur 401, tenter un refresh puis retry (évite déconnexion à l'expiration du token)
   useEffect(() => {
@@ -87,36 +90,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const cachedUser = authService.getCurrentUserSync();
-
-    if (!shouldBootstrapAuthSession(pathname)) {
-      setUser(cachedUser);
-      setIsLoading(false);
-      return;
-    }
-
+    const current = ++authRequest.current;
+    let cancelled = false;
+    const isCurrent = () => !cancelled && current === authRequest.current;
     const initAuth = async () => {
-      setIsLoading(true);
+      if (!shouldBootstrapAuthSession(pathname)) {
+        if (isCurrent()) {
+          setUser(authService.getCurrentUserSync());
+          setIsLoading(false);
+        }
+        return;
+      }
+      // Keep the mounted dashboard while revalidating an established session.
+      // This avoids resetting the page and issuing its data requests twice.
+      if (!validatedSession.current) setIsLoading(true);
       try {
-        // Sur les zones protégées, on valide toujours la session côté backend
-        // pour éviter les faux positifs dus au seul cache localStorage.
         const currentUser = await authService.getCurrentUser(true);
+        if (!isCurrent()) return;
+        validatedSession.current = !!currentUser;
         setUser(currentUser);
       } catch (error) {
+        if (!isCurrent()) return;
         console.error('Auth initialization failed:', error);
+        validatedSession.current = false;
         setUser(null);
       } finally {
-        setIsLoading(false);
+        if (isCurrent()) setIsLoading(false);
       }
     };
 
-    initAuth();
+    void Promise.resolve().then(() => { if (isCurrent()) return initAuth(); });
+    return () => { cancelled = true; };
   }, [pathname]);
 
   const login = useCallback(async (credentials: LoginCredentials): Promise<AuthResponse> => {
     try {
       const response = await authService.login(credentials);
+      authRequest.current++;
+      validatedSession.current = true;
       setUser(response.user);
+      setIsLoading(false);
       return response;
     } catch (error) {
       setUser(null);
@@ -127,7 +140,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(async (data: RegisterData): Promise<AuthResponse> => {
     try {
       const response = await authService.register(data);
+      authRequest.current++;
+      validatedSession.current = true;
       setUser(response.user);
+      setIsLoading(false);
       return response;
     } catch (error) {
       setUser(null);
@@ -138,7 +154,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loginWithGoogle = useCallback(async (credential: string): Promise<AuthResponse> => {
     try {
       const response = await authService.loginWithGoogle(credential);
+      authRequest.current++;
+      validatedSession.current = true;
       setUser(response.user);
+      setIsLoading(false);
       return response;
     } catch (error) {
       setUser(null);
@@ -147,6 +166,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async (): Promise<void> => {
+    authRequest.current++;
+    validatedSession.current = false;
     try {
       await authService.logout();
     } finally {

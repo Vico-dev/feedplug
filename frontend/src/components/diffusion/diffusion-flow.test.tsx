@@ -44,6 +44,19 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount()); container.remove();});
 
 describe("distribution workflow", () => {
+  it("shows feeds without waiting for destinations and waits before enabling their actions", async () => {
+    let finish!: (value: Market[]) => void;
+    mocks.markets.mockReturnValue(new Promise((resolve) => {finish=resolve;}));
+    await act(async () => root.render(<FluxPage/>));
+    expect(container.textContent).toContain("Catalogue test");
+    expect(container.textContent).not.toContain("Vos flux d’export");
+    await click("Ouvrir");
+    expect(container.textContent).toContain("Chargement des destinations");
+    expect(container.querySelector("select")).toBeNull();
+    await act(async () => finish([market]));
+    expect(container.querySelector("select")).not.toBeNull();
+    expect(container.textContent).not.toContain("Chargement des destinations");
+  });
   it("keeps account-level refusals visible and audits only the selected feed on request", async () => {
     await act(async () => root.render(<FluxPage/>));
     expect(container.textContent).toContain("98 refusés");

@@ -42,6 +42,7 @@ export default function FluxPage() {
   const [outcome, setOutcome] = useState<GmcOutcome | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(true);
+  const [destinationsLoading, setDestinationsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
@@ -59,12 +60,19 @@ export default function FluxPage() {
 
   const load = useCallback(async () => {
     const current = ++request.current;
-    const results = await Promise.allSettled([getFeeds(), getMarkets(), getGmcStatus(), getAmazonStatus(), getGmcLastPush()]);
+    // The primary workspace must not wait for auxiliary platform requests.
+    const feedRequest = getFeeds().then((value) => {
+      if (current !== request.current) return;
+      setFeeds(value); setError(null);
+    }, (reason) => {
+      if (current === request.current) setError(errorMessage(reason, "Impossible de charger les flux."));
+    }).finally(() => {
+      if (current === request.current) setLoading(false);
+    });
+    const results = await Promise.allSettled([getMarkets(), getGmcStatus(), getAmazonStatus(), getGmcLastPush()]);
     if (current !== request.current) return;
-    const [feedResult, marketResult, googleResult, amazonResult, pushResult] = results;
+    const [marketResult, googleResult, amazonResult, pushResult] = results;
     const messages: string[] = [];
-    if (feedResult.status === "fulfilled") { setFeeds(feedResult.value); setError(null); }
-    else setError(errorMessage(feedResult.reason, "Impossible de charger les flux."));
     if (marketResult.status === "fulfilled") setMarkets(marketResult.value);
     else { setMarkets([]); messages.push("Les marchés sont indisponibles. Réessayez avant un envoi vers un marché spécifique."); }
     setGoogle(googleResult.status === "fulfilled" ? googleResult.value : null);
@@ -73,7 +81,7 @@ export default function FluxPage() {
     setLastPush(pushResult.status === "fulfilled" ? pushResult.value : null);
     if (pushResult.status === "rejected") messages.push("L’historique du dernier envoi Google est indisponible.");
     setWarnings(messages);
-    setLoading(false);
+    setDestinationsLoading(false);
     if (googleResult.status === "fulfilled" && googleResult.value.connected) {
       try {
         const response = await apiClient.get<GmcOutcome>("/platforms/gmc/outcome");
@@ -84,6 +92,7 @@ export default function FluxPage() {
         setOutcome(null); setOutcomeError(errorMessage(reason, "Résultats Google temporairement indisponibles."));
       }
     } else { setOutcome(null); setOutcomeError(null); }
+    await feedRequest;
     if (current === request.current) setRefreshing(false);
   }, []);
 
@@ -105,11 +114,10 @@ export default function FluxPage() {
   if (oauthReturn) return <PageLayout><PageLoading message="Ouverture des connexions…" /></PageLayout>;
 
   return <PageLayout>
-    <PageHeader title={t("flux.title")} subtitle="Suivez vos flux, envoyez vos produits et retrouvez les points à corriger."
-      actions={<PageButtonSecondary disabled={refreshing || operationPending} onClick={refresh}><RefreshCw size={16}/>{refreshing ? "Actualisation…" : "Actualiser"}</PageButtonSecondary>} />
+    <PageHeader title={t("flux.title")} subtitle="Choisissez un flux pour exporter, envoyer ou consulter son diagnostic."
+      actions={<>{!loading && !error && <StatusBadge>{feeds.length} flux{attentionCount > 0 ? ` · ${attentionCount} à vérifier` : ""}</StatusBadge>}<PageButtonSecondary disabled={refreshing || operationPending} onClick={refresh}><RefreshCw size={16}/>{refreshing ? "Actualisation…" : "Actualiser"}</PageButtonSecondary></>} />
     {warnings.length > 0 && <div className={`${styles.notice} ${styles.warning}`} role="status">{warnings.map((message) => <p key={message}>{message}</p>)}</div>}
-    <DashboardSection title="Vos flux d’export" description="Choisissez un flux pour exporter, envoyer ou consulter son diagnostic."
-      actions={!loading && !error ? <StatusBadge>{feeds.length} flux{attentionCount > 0 ? ` · ${attentionCount} à vérifier` : ""}</StatusBadge> : undefined}>
+    <DashboardSection>
       {loading ? <PageLoading message="Chargement des flux…"/> : error ? <PageError message={error} onRetry={refresh}/> : !feeds.length ? <EmptyState icon={FileText} title="Importez votre premier catalogue" description="Connectez une boutique ou un fichier pour préparer vos produits à la diffusion." action={<Link className={`${styles.button} ${styles.primary}`} href={href("/sources")}>Connecter une source</Link>}/> : <div className={styles.feedList}>
         {orderedFeeds.map((feed) => { const preparation = getFeedPreparation(feed); return <PageCard key={feed.id} className={styles.feedCard}>
           <div className={styles.feedSummary}>
@@ -124,7 +132,7 @@ export default function FluxPage() {
         </PageCard>; })}
       </div>}
     </DashboardSection>
-    {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}><FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={() => {setSelectedId(null); opener.current?.focus();}} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} /></div>}
+    {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}>{destinationsLoading ? <PageLoading message="Chargement des destinations…"/> : <FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={() => {setSelectedId(null); opener.current?.focus();}} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} />}</div>}
     {!loading && google?.connected && <DashboardSection title="Résultats Google Shopping" description={`Compte ${google.merchantName || google.merchantId || "Merchant Center"} · Tous les flux du compte, par pays`} style={{marginTop:28}} actions={outcome?.checkedAt ? <span className={styles.muted}>Vérifié le {formatDiffusionDate(outcome.checkedAt, locale)}</span> : undefined}>
       <PageCard>
       {lastPush && <p className={`${styles.notice} ${lastPush.failed > 0 || lastPush.status === "FAILED" ? styles.warning : ""}`}>
