@@ -46,6 +46,21 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount()); container.remove();});
 
 describe("distribution workflow", () => {
+  it("keeps a feed failure visible after another feed succeeds and marks it historical after its own newer send", async () => {
+    const failure={id:"old",feedid:feed.id,platform:"gmc",status:"partial",createdat:"2026-09-29T10:00:00Z",succeeded:2,failed:1,errormessage:JSON.stringify([{productId:"failed-product",error:"INVALID_ARGUMENT"}])};
+    let logs=[{...failure,id:"other",feedid:"other",createdat:"2026-10-01T10:00:00Z",failed:0,status:"success"},failure];
+    mocks.get.mockImplementation(async(url:string)=>({data:url.startsWith("/platforms/export-logs") ? logs : {available:true,countries:[]}}));
+    await act(async()=>root.render(<FluxPage/>));
+    await click("Erreurs d’envoi · Google");
+    expect(container.textContent).toContain("failed-product");
+    expect(container.textContent).not.toContain("Ces erreurs sont historiques");
+    logs=[{...failure,id:"new",createdat:"2026-10-01T11:00:00Z",failed:0,status:"success"},...logs];
+    await click("Actualiser");
+    expect(container.textContent).toContain("Google · Envoi réussi");
+    expect(container.textContent).toContain("Ces erreurs sont historiques");
+    await click("Masquer les erreurs");
+    expect(container.textContent).toContain("Anciennes erreurs · Google");
+  });
   it("saves a simplified generated name without altering the source or feed identity", async () => {
     mocks.feeds.mockResolvedValue([{...feed,name:"Flux principal - boutique-test",source:{...feed.source,name:"boutique-test"}}]);
     await act(async()=>root.render(<FluxPage/>)); await click("Ouvrir"); await click("Renommer le flux");
@@ -67,7 +82,7 @@ describe("distribution workflow", () => {
     expect(mocks.rename).toHaveBeenCalledTimes(1);
   });
   it("shows each feed's own send status without treating it as platform acceptance", async () => {
-    mocks.get.mockImplementation(async (url:string)=>({data:url === "/platforms/export-logs" ? [{feedid:"other",platform:"gmc",status:"success",createdat:"2026-10-01T10:00:00Z",succeeded:500,failed:0},{feedid:feed.id,platform:"gmc",status:"partial",createdat:"2026-09-30T10:00:00Z",succeeded:2,failed:1}] : {available:true,countries:[]}}));
+    mocks.get.mockImplementation(async (url:string)=>({data:url === "/platforms/export-logs?includeFeedHistory=true" ? [{feedid:"other",platform:"gmc",status:"success",createdat:"2026-10-01T10:00:00Z",succeeded:500,failed:0},{feedid:feed.id,platform:"gmc",status:"partial",createdat:"2026-09-30T10:00:00Z",succeeded:2,failed:1}] : {available:true,countries:[]}}));
     await act(async()=>root.render(<FluxPage/>));
     expect(container.textContent).toContain("Catalogue importé");
     expect(container.textContent).toContain("Google · Envoi partiel");
@@ -78,9 +93,9 @@ describe("distribution workflow", () => {
   it("reuses history for matching errors and links sampled products", async () => {
     const createdAt="2026-09-30T07:06:00Z";
     mocks.lastPush.mockResolvedValue({succeeded:97,failed:7759,status:"partial",createdAt});
-    mocks.get.mockImplementation(async (url:string) => ({data:url === "/platforms/export-logs" ? [{platform:"gmc",createdat:createdAt,succeeded:97,failed:7759,feedid:"feed-a",errormessage:JSON.stringify([{productId:"p/1",error:"INVALID_ARGUMENT: missing required title"},{productId:"p2",error:"HTTP 429"}])}] : {available:true,countries:[]}}));
+    mocks.get.mockImplementation(async (url:string) => ({data:url === "/platforms/export-logs?includeFeedHistory=true" ? [{platform:"gmc",createdat:createdAt,succeeded:97,failed:7759,feedid:"feed-a",errormessage:JSON.stringify([{productId:"p/1",error:"INVALID_ARGUMENT: missing required title"},{productId:"p2",error:"HTTP 429"}])}] : {available:true,countries:[]}}));
     await act(async () => root.render(<FluxPage/>));
-    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs")).toHaveLength(1);
+    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs?includeFeedHistory=true")).toHaveLength(1);
     await click("Comprendre les erreurs");
     expect(container.textContent).toContain("2 erreurs documentées");
     expect(container.textContent).toContain("uniquement sur cet échantillon");
@@ -88,11 +103,11 @@ describe("distribution workflow", () => {
     expect(container.textContent).toContain("Limite d’envoi atteinte");
     expect(Array.from(container.querySelectorAll("a"), a=>a.getAttribute("href"))).toContain("/catalogue/p%2F1");
     await click("Masquer les erreurs"); await click("Comprendre les erreurs");
-    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs")).toHaveLength(1);
+    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs?includeFeedHistory=true")).toHaveLength(1);
   });
   it("retries history failures and does not attribute another run's products", async () => {
     mocks.lastPush.mockResolvedValue({succeeded:0,failed:3,status:"partial",createdAt:"2026-09-30T07:06:00Z"});
-    mocks.get.mockImplementation(async (url:string) => {if(url === "/platforms/export-logs") throw new Error("Historique indisponible"); return {data:{available:true,countries:[]}};});
+    mocks.get.mockImplementation(async (url:string) => {if(url.startsWith("/platforms/export-logs")) throw new Error("Historique indisponible"); return {data:{available:true,countries:[]}};});
     await act(async () => root.render(<FluxPage/>)); await click("Comprendre les erreurs");
     expect(container.textContent).toContain("Historique indisponible");
     mocks.get.mockResolvedValue({data:[{platform:"gmc",createdat:"2026-09-29T07:06:00Z",succeeded:0,failed:3,errormessage:JSON.stringify([{productId:"wrong-product",error:"HTTP 429"}])}]});

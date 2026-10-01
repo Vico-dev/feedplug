@@ -5,11 +5,11 @@ import Link from "next/link";
 import { apiClient } from "@/lib/api";
 import type { GmcLastPush } from "@/lib/services/platforms.service";
 import { describePushError, findPushLog, parsePushErrors, type ExportErrorLog } from "@/lib/push-errors";
-import { errorMessage } from "@/lib/diffusion";
+import { errorMessage, formatDiffusionDate } from "@/lib/diffusion";
 import { PageButtonSecondary, PageError, PageLoading } from "@/components/layout";
 import styles from "./diffusion.module.css";
 
-export function PushErrors({push, href, history}: {push:GmcLastPush; history?:ExportErrorLog[]; href:(path:string)=>string}) {
+export function PushErrors({push, href, history, storedLog, historical = false}: {storedLog?:ExportErrorLog; historical?:boolean; push:GmcLastPush; history?:ExportErrorLog[]; href:(path:string)=>string}) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -19,14 +19,17 @@ export function PushErrors({push, href, history}: {push:GmcLastPush; history?:Ex
   async function load() {
     setLoading(true); setError(undefined);
     try {
+      if (storedLog) {setLog(storedLog); setLoaded(true); return;}
       const data = history ?? (await apiClient.get<ExportErrorLog[]>("/platforms/export-logs")).data;
       setLog(findPushLog(Array.isArray(data) ? data : [], push)); setLoaded(true);
     } catch (reason) {setError(errorMessage(reason, "Impossible de charger les erreurs d’envoi."));}
     finally {setLoading(false);}
   }
+  const platform = storedLog?.platform === "amazon" ? "Amazon" : "Google";
+  const heading = storedLog ? `Erreurs ${platform} du ${formatDiffusionDate(storedLog.createdat, "fr")}` : "Erreurs du dernier envoi";
   const samples = parsePushErrors(log?.errormessage);
   const groups = samples.reduce<Array<{description:ReturnType<typeof describePushError>; samples:typeof samples}>>((result, sample) => {
-    const description = describePushError(sample.message);
+    const description = platform === "Google" ? describePushError(sample.message) : {key:"amazon", title:"Erreur d’envoi Amazon", action:"Consultez le message conservé et vérifiez les données ou les accès dans Seller Central avant de relancer l’envoi.", target:"products" as const};
     const group = result.find(item => item.description.key === description.key);
     if (group) group.samples.push(sample); else result.push({description, samples:[sample]});
     return result;
@@ -34,13 +37,14 @@ export function PushErrors({push, href, history}: {push:GmcLastPush; history?:Ex
   return <div className={styles.pushErrors}>
     <PageButtonSecondary aria-expanded={open} aria-controls={id} onClick={() => {
       setOpen(!open); if (!open && !loaded && !loading) void load();
-    }}>{open ? "Masquer les erreurs" : "Comprendre les erreurs"}</PageButtonSecondary>
-    {open && <section id={id} aria-label="Erreurs du dernier envoi" className={styles.detailSection}>
+    }}>{open ? "Masquer les erreurs" : (storedLog ? `${historical ? "Anciennes erreurs" : "Erreurs d’envoi"} · ${platform}` : "Comprendre les erreurs")}</PageButtonSecondary>
+    {open && <section id={id} aria-label={heading} className={styles.detailSection}>
       {loading ? <PageLoading message="Chargement des motifs…"/> : error ? <PageError message={error} onRetry={load}/> : <>
-        <h3>Erreurs du dernier envoi</h3>
-        <p className={styles.muted}>Ces erreurs concernent la transmission à Google. Les refus après traitement par Google sont présentés séparément, par pays.</p>
+        <h3>{heading}</h3>
+        {historical && <p className={styles.muted}>Un envoi plus récent existe pour ce flux sur {platform}. Ces erreurs sont historiques ; elles ne décrivent pas nécessairement son état actuel.</p>}
+        <p className={styles.muted}>Ces erreurs concernent la transmission à {platform}. Elles sont distinctes des refus après traitement par la plateforme.</p>
         {samples.length ? <>
-          <p className={styles.muted}>{samples.length} {samples.length > 1 ? "erreurs documentées" : "erreur documentée"} sur {push.failed.toLocaleString("fr")} {push.failed > 1 ? "échecs" : "échec"}. L’historique conserve au maximum 10 erreurs ; les motifs ci-dessous portent uniquement sur cet échantillon.</p>
+          <p className={styles.muted}>{samples.length} {samples.length > 1 ? "erreurs documentées" : "erreur documentée"} sur {push.failed.toLocaleString("fr")} {push.failed > 1 ? "échecs" : "échec"}. L’historique conserve au maximum {platform === "Amazon" ? 5 : 10} erreurs ; les motifs ci-dessous portent uniquement sur cet échantillon.</p>
           {groups.map(({description, samples:entries}) => <div key={description.key} className={styles.issue}>
             <strong>{description.title}</strong><span className={styles.muted}> · {entries.length} dans l’échantillon</span>
             <p>{description.action}</p>

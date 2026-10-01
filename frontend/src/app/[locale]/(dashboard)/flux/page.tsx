@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ChevronDown, FileText, RefreshCw } from "lucide-react";
 import { PageLayout, PageHeader, PageCard, DashboardSection, PageButtonSecondary, StatusBadge, PageLoading, PageError, EmptyState } from "@/components/layout";
-import type { ExportErrorLog } from "@/lib/push-errors";
+import { getFeedFailures, type ExportErrorLog } from "@/lib/push-errors";
 import { PushErrors } from "@/components/diffusion/push-errors";
 import { FeedDetail } from "@/components/diffusion/feed-detail";
 import { getFeeds, type Feed } from "@/lib/services/flux.service";
@@ -65,7 +65,7 @@ export default function FluxPage() {
   const load = useCallback(async () => {
     const current = ++request.current;
     // The primary workspace must not wait for auxiliary platform requests.
-    const historyRequest = apiClient.get<ExportErrorLog[]>("/platforms/export-logs").then(({data}) => {
+    const historyRequest = apiClient.get<ExportErrorLog[]>("/platforms/export-logs?includeFeedHistory=true").then(({data}) => {
       if (current !== request.current) return;
       setSendLogs(Array.isArray(data) ? data : []); setSendLogsState("ready");
     }).catch(() => {if (current === request.current) setSendLogsState("error");});
@@ -127,7 +127,7 @@ export default function FluxPage() {
     {warnings.length > 0 && <div className={`${styles.notice} ${styles.warning}`} role="status">{warnings.map((message) => <p key={message}>{message}</p>)}</div>}
     <DashboardSection>
       {loading ? <PageLoading message="Chargement des flux…"/> : error ? <PageError message={error} onRetry={refresh}/> : !feeds.length ? <EmptyState icon={FileText} title="Importez votre premier catalogue" description="Connectez une boutique ou un fichier pour préparer vos produits à la diffusion." action={<Link className={`${styles.button} ${styles.primary}`} href={href("/sources")}>Connecter une source</Link>}/> : <div className={styles.feedList}>
-        {orderedFeeds.map((feed) => { const preparation = getFeedPreparation(feed); const sent = getFeedSendStatus(feed.id, sendLogs); return <PageCard key={feed.id} className={styles.feedCard}>
+        {orderedFeeds.map((feed) => { const preparation = getFeedPreparation(feed); const sent = getFeedSendStatus(feed.id, sendLogs); const failures = getFeedFailures(feed.id, sendLogs); return <PageCard key={feed.id} className={styles.feedCard}>
           <div className={styles.feedSummary}>
             <div className={styles.feedIcon}><FileText size={20}/></div>
             <div className={styles.feedIdentity}>
@@ -140,11 +140,12 @@ export default function FluxPage() {
               </dl>
             </div>
           </div>
+          {sendLogsState === "ready" && failures.length > 0 && <div className={styles.feedErrors}>{failures.map(({log,historical}) => <PushErrors key={log.id || `${log.platform}-${log.createdat}`} storedLog={log} historical={historical} push={{status:log.status || "", total:log.succeeded + log.failed, succeeded:log.succeeded, failed:log.failed, createdAt:log.createdat}} href={href}/>)}</div>}
           <PageButtonSecondary disabled={operationPending} aria-expanded={selectedId === feed.id} aria-controls={selectedId === feed.id ? "feed-detail-region" : undefined} onClick={(event) => {opener.current = event.currentTarget; setSelectedId(feed.id);}}>{preparation.attention ? "Examiner" : "Ouvrir"}</PageButtonSecondary>
         </PageCard>; })}
       </div>}
     </DashboardSection>
-    {!loading && feeds.length > 0 && <p className={styles.muted}>L’historique couvre les 20 derniers envois du compte. Un envoi réussi confirme la transmission, pas l’acceptation des produits.</p>}
+    {!loading && feeds.length > 0 && <p className={styles.muted}>L’historique conserve les 20 derniers envois du compte, ainsi que le dernier envoi et le dernier échec de chaque flux par plateforme. Un envoi réussi confirme la transmission, pas l’acceptation des produits.</p>}
     {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}>{destinationsLoading ? <PageLoading message="Chargement des destinations…"/> : <FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={() => {setSelectedId(null); opener.current?.focus();}} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} />}</div>}
     {!loading && google?.connected && <div id="platform-results"><DashboardSection title="Acceptation Google · résultats du compte" description={`Compte ${google.merchantName || google.merchantId || "Merchant Center"} · Tous les flux du compte, par pays`} style={{marginTop:28}} actions={outcome?.checkedAt ? <span className={styles.muted}>Vérifié le {formatDiffusionDate(outcome.checkedAt, locale)}</span> : undefined}>
       <PageCard>

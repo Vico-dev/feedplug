@@ -1776,9 +1776,31 @@ app.get('/api/v1/platforms/export-logs', requireAuth, async (req, res) => {
   try {
     if (!prismaReady || !prisma) return res.json([]);
     
-    const logs = await prisma.$queryRawUnsafe(`
-      SELECT el.*, f.name as feedname 
-      FROM "ExportLog" el 
+    // Keep failures accessible even after another feed has produced 20 newer logs.
+    // Scope the CTE before selecting either recent logs or per-feed history.
+    const includeFeedHistory = req.query.includeFeedHistory === 'true';
+    const logs = await prisma.$queryRawUnsafe(includeFeedHistory ? `
+      WITH account_logs AS (
+        SELECT * FROM "ExportLog" WHERE accountid = $1::text
+      ), selected_ids AS (
+        (SELECT id FROM account_logs ORDER BY createdat DESC, id DESC LIMIT 20)
+        UNION
+        (SELECT DISTINCT ON (feedid, platform) id FROM account_logs
+         WHERE feedid IS NOT NULL AND platform IN ('gmc', 'amazon')
+         ORDER BY feedid, platform, createdat DESC, id DESC)
+        UNION
+        (SELECT DISTINCT ON (feedid, platform) id FROM account_logs
+         WHERE feedid IS NOT NULL AND platform IN ('gmc', 'amazon')
+           AND (failed > 0 OR LOWER(status) IN ('failed', 'error', 'partial'))
+         ORDER BY feedid, platform, createdat DESC, id DESC)
+      )
+      SELECT el.*, f.name AS feedname FROM account_logs el
+      JOIN selected_ids selected ON selected.id = el.id
+      LEFT JOIN "Feed" f ON f.id = el.feedid AND f.accountid = $1::text
+      ORDER BY el.createdat DESC, el.id DESC
+    ` : `
+      SELECT el.*, f.name as feedname
+      FROM "ExportLog" el
       LEFT JOIN "Feed" f ON el.feedid = f.id
       WHERE el.accountid = $1::text
       ORDER BY el.createdat DESC LIMIT 20
