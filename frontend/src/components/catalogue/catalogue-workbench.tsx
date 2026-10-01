@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
+import { withFeedReturn } from "@/lib/feed-return";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { usePathname } from "next/navigation";
@@ -571,6 +572,7 @@ export function CatalogueWorkbench() {
   const [catalogueMarkets, setCatalogueMarkets] = useState<Market[]>([]);
   const [items, setItems] = useState<FeedItem[]>([]);
   const [locationSearch, setLocationSearch] = useState(() => (typeof window !== "undefined" ? window.location.search : ""));
+  const originFeedId = useMemo(() => new URLSearchParams(locationSearch).get("fromFeed"), [locationSearch]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadingScore, setLoadingScore] = useState(true);
@@ -754,14 +756,14 @@ export function CatalogueWorkbench() {
 
   const replaceBrowserUrl = useCallback((nextUrl: string) => {
     if (typeof window === "undefined") return;
-    const next = new URL(nextUrl, window.location.origin);
+    const next = new URL(withFeedReturn(nextUrl, originFeedId), window.location.origin);
     const nextPathAndSearch = `${next.pathname}${next.search}`;
     const currentPathAndSearch = `${window.location.pathname}${window.location.search}`;
     if (currentPathAndSearch !== nextPathAndSearch) {
       window.history.replaceState(window.history.state, "", nextPathAndSearch);
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
-  }, []);
+  }, [originFeedId]);
 
   const hardNavigate = useCallback((nextUrl: string) => {
     if (typeof window === "undefined") return;
@@ -1286,8 +1288,8 @@ export function CatalogueWorkbench() {
 
   const goToProduct = useCallback((productId: string) => {
     prepareProductNavigation();
-    hardNavigate(`${localePrefix}/catalogue/${productId}`);
-  }, [hardNavigate, localePrefix, prepareProductNavigation]);
+    hardNavigate(withFeedReturn(`${localePrefix}/catalogue/${encodeURIComponent(productId)}`, originFeedId));
+  }, [hardNavigate, localePrefix, prepareProductNavigation, originFeedId]);
 
   const filteredItems = items;
   const selectedDestinationOption = useMemo(
@@ -3986,7 +3988,7 @@ export function CatalogueWorkbench() {
                       <BulkGridRow
                         key={item.id}
                         item={item}
-                        productHref={`${localePrefix}/catalogue/${item.mpn || item.sku || item.id}`}
+                        productHref={withFeedReturn(`${localePrefix}/catalogue/${encodeURIComponent(item.mpn || item.sku || item.id)}`, originFeedId)}
                         draft={draft}
                         dirtyFields={dirtyFields}
                         attributeColumns={gridAttributeColumns}

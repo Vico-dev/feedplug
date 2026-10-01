@@ -49,9 +49,9 @@ export default function FluxPage() {
   const [destinationsLoading, setDestinationsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
-  const [outcomeError, setOutcomeError] = useState<string | null>(null);
+  const [outcomeError, setOutcomeError] = useState<string | null>(searchParams.get("feed"));
   const [operationPending, setOperationPending] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(searchParams.get("feed"));
   const request = useRef(0);
   const opener = useRef<HTMLButtonElement | null>(null);
   const href = (path: string) => appendShopifyEmbeddedParams(`${prefix}${path}`, searchParams);
@@ -104,6 +104,14 @@ export default function FluxPage() {
     if (current === request.current) setRefreshing(false);
   }, []);
 
+  const closeDetail = () => {
+    setSelectedId(null);
+    if (searchParams.has("feed")) {
+      const next = new URLSearchParams(searchParams.toString()); next.delete("feed");
+      router.replace(`${prefix}/flux${next.size ? `?${next}` : ""}`);
+    }
+    opener.current?.focus();
+  };
   const refresh = () => { setRefreshing(true); void load(); };
 
   useEffect(() => {
@@ -146,7 +154,8 @@ export default function FluxPage() {
       </div>}
     </DashboardSection>
     {!loading && feeds.length > 0 && <p className={styles.muted}>L’historique conserve les 20 derniers envois du compte, ainsi que le dernier envoi et le dernier échec de chaque flux par plateforme. Un envoi réussi confirme la transmission, pas l’acceptation des produits.</p>}
-    {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}>{destinationsLoading ? <PageLoading message="Chargement des destinations…"/> : <FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={() => {setSelectedId(null); opener.current?.focus();}} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} />}</div>}
+    {!loading && !error && selectedId && !selected && <div className={styles.notice} role="status">Le flux d’origine n’est plus accessible. <PageButtonSecondary onClick={closeDetail}>Afficher la liste des flux</PageButtonSecondary></div>}
+    {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}>{destinationsLoading ? <PageLoading message="Chargement des destinations…"/> : <FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={closeDetail} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} />}</div>}
     {!loading && google?.connected && <div id="platform-results"><DashboardSection title="Acceptation Google · résultats du compte" description={`Compte ${google.merchantName || google.merchantId || "Merchant Center"} · Tous les flux du compte, par pays`} style={{marginTop:28}} actions={outcome?.checkedAt ? <span className={styles.muted}>Vérifié le {formatDiffusionDate(outcome.checkedAt, locale)}</span> : undefined}>
       <PageCard>
       {lastPush && <p className={`${styles.notice} ${lastPush.failed > 0 || lastPush.status === "FAILED" ? styles.warning : ""}`}>

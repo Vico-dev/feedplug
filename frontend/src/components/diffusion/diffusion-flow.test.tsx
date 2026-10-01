@@ -46,6 +46,21 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount()); container.remove();});
 
 describe("distribution workflow", () => {
+  it("reopens the origin feed after returning from a product without sending or running an audit", async () => {
+    mocks.query="feed=feed-a";
+    await act(async()=>root.render(<FluxPage/>));
+    expect(container.querySelector('#diffusion-detail-title')?.textContent).toBe("Catalogue test");
+    expect(mocks.post).not.toHaveBeenCalled(); expect(mocks.audit).not.toHaveBeenCalled();
+    await click("Fermer");
+    expect(mocks.replace).toHaveBeenCalledWith("/flux");
+  });
+  it("offers the list when the origin feed is no longer accessible", async () => {
+    mocks.query="feed=missing&shop=store.myshopify.com";
+    await act(async()=>root.render(<FluxPage/>));
+    expect(container.textContent).toContain("Le flux d’origine n’est plus accessible");
+    await click("Afficher la liste des flux");
+    expect(mocks.replace).toHaveBeenCalledWith("/flux?shop=store.myshopify.com");
+  });
   it("keeps a feed failure visible after another feed succeeds and marks it historical after its own newer send", async () => {
     const failure={id:"old",feedid:feed.id,platform:"gmc",status:"partial",createdat:"2026-09-29T10:00:00Z",succeeded:2,failed:1,errormessage:JSON.stringify([{productId:"failed-product",error:"INVALID_ARGUMENT"}])};
     let logs=[{...failure,id:"other",feedid:"other",createdat:"2026-10-01T10:00:00Z",failed:0,status:"success"},failure];
@@ -101,7 +116,7 @@ describe("distribution workflow", () => {
     expect(container.textContent).toContain("uniquement sur cet échantillon");
     expect(container.textContent).toContain("Données produit à corriger");
     expect(container.textContent).toContain("Limite d’envoi atteinte");
-    expect(Array.from(container.querySelectorAll("a"), a=>a.getAttribute("href"))).toContain("/catalogue/p%2F1");
+    expect(Array.from(container.querySelectorAll("a"), a=>a.getAttribute("href"))).toContain("/catalogue/p%2F1?fromFeed=feed-a");
     await click("Masquer les erreurs"); await click("Comprendre les erreurs");
     expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs?includeFeedHistory=true")).toHaveLength(1);
   });

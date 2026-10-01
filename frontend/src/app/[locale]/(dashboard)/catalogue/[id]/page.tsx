@@ -23,6 +23,8 @@ import { cn } from '@/lib/utils';
 import { ProductMappingGrid, ProductFieldWithSource, ProductDetailSkeleton } from '@/components/catalogue';
 import type { FieldSource } from '@/components/catalogue';
 import { Chart } from '@/components/ui/chart';
+import { getFeedReturnHref, withFeedReturn } from "@/lib/feed-return";
+import { ReturnToFeed } from "@/components/catalogue/return-to-feed";
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 interface FieldStatus {
@@ -722,9 +724,9 @@ export default function ProductDetailPage() {
       const data = raw ? JSON.parse(raw) : {};
       const q = data.searchQuery ?? '';
       const url = q ? `${localePrefix}/catalogue?q=${encodeURIComponent(q)}` : `${localePrefix}/catalogue`;
-      window.location.assign(url);
+      window.location.assign(withFeedReturn(url, new URLSearchParams(window.location.search).get("fromFeed")));
     } catch {
-      window.location.assign(`${localePrefix}/catalogue`);
+      window.location.assign(withFeedReturn(`${localePrefix}/catalogue`, new URLSearchParams(window.location.search).get("fromFeed")));
     }
   };
 
@@ -790,6 +792,7 @@ export default function ProductDetailPage() {
   if (error && !item) {
     return (
       <PageLayout>
+        <ReturnToFeed localePrefix={localePrefix}/>
         <PageError message={error} onRetry={() => { setError(null); fetchItem(); }} />
         <Button variant="outline" onClick={goBackToCatalogue} className="mt-4">
           <ArrowLeft className="w-4 h-4 mr-2" />
@@ -949,7 +952,7 @@ export default function ProductDetailPage() {
 
   const goToFlux = () => {
     if (typeof window === 'undefined') return;
-    window.location.assign(`${localePrefix}/flux`);
+    window.location.assign(getFeedReturnHref(window.location.search, localePrefix) || `${localePrefix}/flux`);
   };
 
   const googleCanActivate = outputSummary.google.connected;
@@ -1200,10 +1203,11 @@ export default function ProductDetailPage() {
 
       {/* Sticky bar : actions uniquement */}
       <div className="sticky top-0 z-10 -mx-[var(--page-padding-x)] flex flex-wrap items-start justify-between gap-2 border-b border-border bg-background px-[var(--page-padding-x)] py-3 sm:items-center">
+        <div className="flex flex-wrap gap-2"><ReturnToFeed localePrefix={localePrefix} editing={isEditing} busy={saving || enriching || revertingToFeed || !!restoringRevisionId}/>
         <Button onClick={goBackToCatalogue} variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal text-left">
           <ArrowLeft className="w-4 h-4 mr-2" />
           Retour au catalogue
-        </Button>
+        </Button></div>
         <div className="flex flex-wrap items-stretch justify-end gap-2">
           {isEditing ? (
             <>

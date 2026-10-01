@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { withFeedReturn } from "@/lib/feed-return";
 import { Download, Send, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
 import { exportFeedForPlatform, updateFeedAutoPush, renameFeed, type ExportPlatform, type Feed } from "@/lib/services/flux.service";
@@ -32,7 +33,7 @@ export function FeedDetail({ feed, targets, googleConnected, amazonConnected, hr
   const target = targets.find((item) => item.id === targetId);
   const canSend = target && (target.platform === "gmc" ? googleConnected : target.platform === "amazon" ? amazonConnected : false);
   const preparation = getFeedPreparation(feed);
-  const catalogueHref = href(`/catalogue?feed=${encodeURIComponent(feed.id)}`);
+  const catalogueHref = href(withFeedReturn(`/catalogue?feed=${encodeURIComponent(feed.id)}`, feed.id));
 
   useEffect(() => {
     panel.current?.focus({preventScroll:true});
