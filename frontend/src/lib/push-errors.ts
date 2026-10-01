@@ -1,7 +1,7 @@
 /** Historical exports retain at most ten product errors, never a full breakdown. */
 export interface PushErrorSample { productId?: string; message: string }
 export interface ExportErrorLog {
-  platform: string; createdat: string; feedid?: string; feedname?: string;
+  platform: string; status?: string; createdat: string; feedid?: string; feedname?: string;
   succeeded: number; failed: number; errormessage?: unknown;
 }
 export function findPushLog(logs: ExportErrorLog[], push: {createdAt?: string; succeeded: number; failed: number}) {

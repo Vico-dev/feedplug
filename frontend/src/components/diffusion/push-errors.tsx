@@ -9,7 +9,7 @@ import { errorMessage } from "@/lib/diffusion";
 import { PageButtonSecondary, PageError, PageLoading } from "@/components/layout";
 import styles from "./diffusion.module.css";
 
-export function PushErrors({push, href}: {push:GmcLastPush; href:(path:string)=>string}) {
+export function PushErrors({push, href, history}: {push:GmcLastPush; history?:ExportErrorLog[]; href:(path:string)=>string}) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -19,7 +19,7 @@ export function PushErrors({push, href}: {push:GmcLastPush; href:(path:string)=>
   async function load() {
     setLoading(true); setError(undefined);
     try {
-      const {data} = await apiClient.get<ExportErrorLog[]>("/platforms/export-logs");
+      const data = history ?? (await apiClient.get<ExportErrorLog[]>("/platforms/export-logs")).data;
       setLog(findPushLog(Array.isArray(data) ? data : [], push)); setLoaded(true);
     } catch (reason) {setError(errorMessage(reason, "Impossible de charger les erreurs d’envoi."));}
     finally {setLoading(false);}

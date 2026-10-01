@@ -294,3 +294,10 @@ export async function exportFeedForPlatform(
   document.body.removeChild(link);
   URL.revokeObjectURL(link.href);
 }
+
+/** Rename only: do not overwrite mapping or scheduling with stale client data. */
+export async function renameFeed(feedId: string, name: string): Promise<void> {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 120) throw new Error("Choisissez un nom de 1 à 120 caractères.");
+  await apiClient.put(`/ingestion/feeds/${encodeURIComponent(feedId)}`, {name:trimmed});
+}

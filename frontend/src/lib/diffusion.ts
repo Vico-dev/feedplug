@@ -28,7 +28,7 @@ export function getFeedPreparation(feed: Feed, now = Date.now()) {
   const frequency = (feed.frequency || "").toLowerCase();
   const interval = /hour/.test(frequency) ? 3600000 : /dai|day/.test(frequency) ? 86400000 : /week/.test(frequency) ? 604800000 : /month/.test(frequency) ? 2678400000 : null;
   if (interval && now - Date.parse(importedAt) > interval * 2) return state("Données à actualiser", "La dernière synchronisation remonte à plus de deux intervalles prévus.", true);
-  return state("Import disponible", "Vérifiez le diagnostic avant l’envoi. L’acceptation dépend de la plateforme.", false);
+  return state("Catalogue importé", "Vérifiez le diagnostic avant l’envoi. L’acceptation dépend de la plateforme.", false);
 }
 
 export interface DiffusionTarget {
@@ -71,4 +71,28 @@ export function getDiffusionTargets(markets: Market[], locale: string): Diffusio
 
 export function errorMessage(error: unknown, fallback: string): string {
   return error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : fallback;
+}
+
+/** Only generated labels are normalized; user-authored names stay intact. */
+export function getFeedDisplayName(feed: Feed) {
+  const generated = `Flux principal - ${feed.source?.name}`;
+  if (feed.name !== generated) return feed.name;
+  const name = (feed.source?.name || feed.name).replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+export interface FeedSendLog {
+  feedid?: string; platform: string; status?: string; createdat: string;
+  succeeded: number; failed: number;
+}
+export function getFeedSendStatus(feedId: string, logs: FeedSendLog[]) {
+  const log = logs.filter(entry => entry.feedid === feedId && ["gmc", "amazon"].includes(entry.platform) && Number.isFinite(Date.parse(entry.createdat)))
+    .sort((a,b) => Date.parse(b.createdat) - Date.parse(a.createdat))[0];
+  if (!log) return null;
+  const status = (log.status || "").toLowerCase();
+  const label = ["pending","running","processing"].includes(status) ? "Envoi en cours"
+    : log.failed > 0 ? (log.succeeded > 0 ? "Envoi partiel" : "Envoi échoué")
+    : ["failed","error"].includes(status) ? "Envoi échoué"
+    : log.succeeded > 0 ? "Envoi réussi" : "Aucun produit envoyé";
+  return {log, label, platform:log.platform === "gmc" ? "Google" : "Amazon", attention:log.failed > 0 || ["failed","error"].includes(status)};
 }

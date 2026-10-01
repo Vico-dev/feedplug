@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDiffusionDate, formatDiffusionCountry, getDiffusionTargets, getFeedPreparation } from "./diffusion";
+import { formatDiffusionDate, formatDiffusionCountry, getDiffusionTargets, getFeedPreparation, getFeedDisplayName, getFeedSendStatus } from "./diffusion";
 import type { Feed } from "./services/flux.service";
 import type { Market } from "./services/markets.service";
 
@@ -8,7 +8,7 @@ const feed: Feed = {id:"feed-1", name:"Catalogue", sourceId:"source-1", frequenc
 
 describe("feed preparation is independent from publication", () => {
   it("never treats an available import as approved or published", () => {
-    expect(getFeedPreparation(feed, now)).toMatchObject({label:"Import disponible", attention:false});
+    expect(getFeedPreparation(feed, now)).toMatchObject({label:"Catalogue importé", attention:false});
     expect(getFeedPreparation(feed, now).detail).toContain("acceptation dépend");
   });
   it("prioritizes failed imports over previous freshness and recognizes pending runs", () => {
@@ -56,5 +56,24 @@ describe("Google country labels", () => {
     expect(formatDiffusionCountry("FR", "fr")).toBe("France");
     expect(formatDiffusionCountry("—", "fr")).toBe("—");
     expect(formatDiffusionCountry("", "fr")).toBe("Pays non précisé");
+  });
+});
+
+
+describe("feed identity and send status", () => {
+  it("simplifies generated names and preserves custom names", () => {
+    const source={...feed.source,name:"yves-rocher-google-shopping"};
+    expect(getFeedDisplayName({...feed,source,name:`Flux principal - ${source.name}`})).toBe("Yves rocher google shopping");
+    expect(getFeedDisplayName({...feed,name:"France - été 2026"})).toBe("France - été 2026");
+  });
+  it("keeps successful, partial, failed, and empty sends distinct", () => {
+    const log={feedid:feed.id,platform:"gmc",createdat:"2026-09-30T10:00:00Z",status:"success",succeeded:3,failed:0};
+    expect(getFeedSendStatus(feed.id,[log])?.label).toBe("Envoi réussi");
+    expect(getFeedSendStatus(feed.id,[{...log,failed:2}])?.label).toBe("Envoi partiel");
+    expect(getFeedSendStatus(feed.id,[{...log,failed:2,succeeded:0}])?.label).toBe("Envoi échoué");
+    expect(getFeedSendStatus(feed.id,[{...log,succeeded:0}])?.label).toBe("Aucun produit envoyé");
+    expect(getFeedSendStatus("other",[log])).toBeNull();
+    expect(getFeedSendStatus(feed.id,[{...log,createdat:"invalid"}])).toBeNull();
+    expect(getFeedSendStatus(feed.id,[log,{...log,createdat:"2026-10-01T10:00:00Z",platform:"amazon",status:"FAILED",succeeded:0}])?.label).toBe("Envoi échoué");
   });
 });

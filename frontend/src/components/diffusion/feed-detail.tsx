@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Download, Send, X } from "lucide-react";
 import { apiClient } from "@/lib/api";
-import { exportFeedForPlatform, updateFeedAutoPush, type ExportPlatform, type Feed } from "@/lib/services/flux.service";
-import { errorMessage, getFeedPreparation, type DiffusionTarget } from "@/lib/diffusion";
+import { exportFeedForPlatform, updateFeedAutoPush, renameFeed, type ExportPlatform, type Feed } from "@/lib/services/flux.service";
+import { errorMessage, getFeedPreparation, getFeedDisplayName, type DiffusionTarget } from "@/lib/diffusion";
 import { PageCard, PageButtonPrimary, PageButtonSecondary } from "@/components/layout";
 import { FeedDiagnostic } from "./feed-diagnostic";
 import styles from "./diffusion.module.css";
@@ -22,9 +22,12 @@ export function FeedDetail({ feed, targets, googleConnected, amazonConnected, hr
   const panel = useRef<HTMLElement>(null);
   const [targetId, setTargetId] = useState("");
   const [format, setFormat] = useState<"csv" | "json">("csv");
-  const [busy, setBusy] = useState<"export" | "send" | "auto" | null>(null);
+  const [busy, setBusy] = useState<"export" | "send" | "auto" | "rename" | null>(null);
   const [feedback, setFeedback] = useState<{error: boolean; text: string} | null>(null);
-  const setOperation = (operation: "export" | "send" | "auto" | null) => { setBusy(operation); onBusyChange(operation !== null); };
+  const setOperation = (operation: "export" | "send" | "auto" | "rename" | null) => { setBusy(operation); onBusyChange(operation !== null); };
+  const [renaming, setRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(feed.name);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const target = targets.find((item) => item.id === targetId);
   const canSend = target && (target.platform === "gmc" ? googleConnected : target.platform === "amazon" ? amazonConnected : false);
@@ -35,6 +38,18 @@ export function FeedDetail({ feed, targets, googleConnected, amazonConnected, hr
     panel.current?.focus({preventScroll:true});
     panel.current?.scrollIntoView({block:"nearest", behavior:"instant"});
   }, []);
+
+  async function saveName(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setOperation("rename"); setRenameError(null);
+    try {
+      await renameFeed(feed.id, draftName);
+      onUpdated({...feed, name:draftName.trim()}); setRenaming(false);
+      setFeedback({error:false, text:"Nom du flux enregistré."});
+    } catch (reason) {setRenameError(errorMessage(reason, "Impossible de renommer le flux."));}
+    finally {setOperation(null);}
+  }
 
   async function exportFile() {
     if (!target || busy) return;
@@ -82,11 +97,17 @@ export function FeedDetail({ feed, targets, googleConnected, amazonConnected, hr
 
   return <section className={styles.detail} ref={panel} tabIndex={-1} aria-labelledby="diffusion-detail-title"><PageCard>
     <div className={styles.heading}>
-      <div><h2 id="diffusion-detail-title">{feed.name}</h2><p className={styles.muted}>{feed.source?.name}</p></div>
+      <div><h2 id="diffusion-detail-title">{getFeedDisplayName(feed)}</h2><p className={styles.muted}>{feed.source?.name}</p></div>
       <PageButtonSecondary disabled={!!busy} onClick={onClose} aria-label="Fermer le détail du flux"><X size={16} />Fermer</PageButtonSecondary>
     </div>
+    {renaming ? <form onSubmit={saveName} className={styles.renameForm}>
+      <label htmlFor="feed-name">Nom du flux</label>
+      <input id="feed-name" autoFocus className={styles.select} value={draftName} maxLength={120} required disabled={!!busy} onChange={event=>setDraftName(event.target.value)} aria-describedby={renameError ? "feed-name-error" : undefined}/>
+      <div className={styles.actions}><PageButtonPrimary type="submit" disabled={!!busy || !draftName.trim()}>{busy === "rename" ? "Enregistrement…" : "Enregistrer le nom"}</PageButtonPrimary><PageButtonSecondary type="button" disabled={!!busy} onClick={()=>setRenaming(false)}>Annuler</PageButtonSecondary></div>
+      {renameError && <p id="feed-name-error" role="alert" className={styles.danger}>{renameError}</p>}
+    </form> : <PageButtonSecondary disabled={!!busy} onClick={()=>{setDraftName(getFeedDisplayName(feed));setRenameError(null);setRenaming(true);}}>Renommer le flux</PageButtonSecondary>}
     {preparation.attention && <div className={`${styles.notice} ${styles.warning}`}><strong>{preparation.label}</strong><p>{preparation.detail} <Link href={href("/sources")}>Vérifier la source →</Link></p></div>}
-    <h3>Canal et marché de destination</h3>
+    <h3 style={{marginTop:22}}>Canal et marché de destination</h3>
     <div className={styles.fields}>
       <label>Envoyer ou exporter vers
         <select className={styles.select} value={targetId} disabled={!!busy} onChange={(event) => { setTargetId(event.target.value); setFeedback(null); }}>

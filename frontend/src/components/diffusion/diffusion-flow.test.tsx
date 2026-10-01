@@ -4,11 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Feed, FeedAudit } from "@/lib/services/flux.service";
 import type { Market } from "@/lib/services/markets.service";
 
-const mocks = vi.hoisted(() => ({feeds:vi.fn(), audit:vi.fn(), markets:vi.fn(), get:vi.fn(), post:vi.fn(), auto:vi.fn(), download:vi.fn(), replace:vi.fn(), google:vi.fn(), lastPush:vi.fn(), amazon:vi.fn(), query:""}));
+const mocks = vi.hoisted(() => ({feeds:vi.fn(), audit:vi.fn(), markets:vi.fn(), get:vi.fn(), post:vi.fn(), auto:vi.fn(), rename:vi.fn(), download:vi.fn(), replace:vi.fn(), google:vi.fn(), lastPush:vi.fn(), amazon:vi.fn(), query:""}));
 vi.mock("next-intl", () => ({useLocale:() => "fr", useTranslations:() => (key:string) => key}));
 vi.mock("next/navigation", () => ({useRouter:() => ({replace:mocks.replace}), useSearchParams:() => new URLSearchParams(mocks.query)}));
 vi.mock("next/link", () => ({default:({prefetch: _prefetch, ...props}: React.AnchorHTMLAttributes<HTMLAnchorElement> & {prefetch?:boolean}) => { void _prefetch; return <a {...props}/>; }}));
-vi.mock("@/lib/services/flux.service", () => ({getFeeds:mocks.feeds,getFeedAudit:mocks.audit,updateFeedAutoPush:mocks.auto,exportFeedForPlatform:mocks.download}));
+vi.mock("@/lib/services/flux.service", () => ({getFeeds:mocks.feeds,getFeedAudit:mocks.audit,updateFeedAutoPush:mocks.auto,renameFeed:mocks.rename,exportFeedForPlatform:mocks.download}));
 vi.mock("@/lib/services/markets.service", () => ({getMarkets:mocks.markets}));
 vi.mock("@/lib/services/platforms.service", () => ({getGmcStatus:mocks.google, getAmazonStatus:mocks.amazon, getGmcLastPush:mocks.lastPush}));
 vi.mock("@/lib/api", () => ({apiClient:{get:mocks.get,post:mocks.post}}));
@@ -31,6 +31,7 @@ async function click(text:string) { await act(async () => {button(text).click();
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.query = "";
+  mocks.rename.mockResolvedValue(undefined);
   mocks.lastPush.mockResolvedValue({succeeded:3,failed:0,status:"SUCCESS"});
   mocks.google.mockResolvedValue({connected:true,merchantName:"Boutique"});
   mocks.amazon.mockResolvedValue({connected:true});
@@ -45,12 +46,41 @@ beforeEach(() => {
 afterEach(async () => {await act(async () => root.unmount()); container.remove();});
 
 describe("distribution workflow", () => {
-  it("loads matching errors on demand and links sampled products", async () => {
+  it("saves a simplified generated name without altering the source or feed identity", async () => {
+    mocks.feeds.mockResolvedValue([{...feed,name:"Flux principal - boutique-test",source:{...feed.source,name:"boutique-test"}}]);
+    await act(async()=>root.render(<FluxPage/>)); await click("Ouvrir"); await click("Renommer le flux");
+    expect(container.querySelector<HTMLInputElement>("#feed-name")?.value).toBe("Boutique test");
+    await click("Enregistrer le nom");
+    expect(mocks.rename).toHaveBeenCalledExactlyOnceWith("feed-a","Boutique test");
+    expect(container.textContent).toContain("Nom du flux enregistré");
+    expect(container.textContent).toContain("Source : boutique-test");
+    expect(container.querySelector("#feed-name")).toBeNull();
+  });
+  it("keeps the current name on failure and allows cancellation", async () => {
+    mocks.rename.mockRejectedValue(new Error("Sauvegarde indisponible"));
+    await act(async()=>root.render(<FluxPage/>)); await click("Ouvrir"); await click("Renommer le flux");
+    await click("Enregistrer le nom");
+    expect(container.textContent).toContain("Sauvegarde indisponible");
+    expect(container.querySelector<HTMLInputElement>("#feed-name")?.value).toBe("Catalogue test");
+    await click("Annuler");
+    expect(container.querySelector("#feed-name")).toBeNull();
+    expect(mocks.rename).toHaveBeenCalledTimes(1);
+  });
+  it("shows each feed's own send status without treating it as platform acceptance", async () => {
+    mocks.get.mockImplementation(async (url:string)=>({data:url === "/platforms/export-logs" ? [{feedid:"other",platform:"gmc",status:"success",createdat:"2026-10-01T10:00:00Z",succeeded:500,failed:0},{feedid:feed.id,platform:"gmc",status:"partial",createdat:"2026-09-30T10:00:00Z",succeeded:2,failed:1}] : {available:true,countries:[]}}));
+    await act(async()=>root.render(<FluxPage/>));
+    expect(container.textContent).toContain("Catalogue importé");
+    expect(container.textContent).toContain("Google · Envoi partiel");
+    expect(container.textContent).not.toContain("500 envoyés");
+    expect(container.textContent).toContain("Non attribuée à ce flux");
+    expect(container.textContent).toContain("20 derniers envois");
+  });
+  it("reuses history for matching errors and links sampled products", async () => {
     const createdAt="2026-09-30T07:06:00Z";
     mocks.lastPush.mockResolvedValue({succeeded:97,failed:7759,status:"partial",createdAt});
     mocks.get.mockImplementation(async (url:string) => ({data:url === "/platforms/export-logs" ? [{platform:"gmc",createdat:createdAt,succeeded:97,failed:7759,feedid:"feed-a",errormessage:JSON.stringify([{productId:"p/1",error:"INVALID_ARGUMENT: missing required title"},{productId:"p2",error:"HTTP 429"}])}] : {available:true,countries:[]}}));
     await act(async () => root.render(<FluxPage/>));
-    expect(mocks.get).not.toHaveBeenCalledWith("/platforms/export-logs");
+    expect(mocks.get.mock.calls.filter(([url])=>url === "/platforms/export-logs")).toHaveLength(1);
     await click("Comprendre les erreurs");
     expect(container.textContent).toContain("2 erreurs documentées");
     expect(container.textContent).toContain("uniquement sur cet échantillon");

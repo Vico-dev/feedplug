@@ -6,13 +6,14 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ChevronDown, FileText, RefreshCw } from "lucide-react";
 import { PageLayout, PageHeader, PageCard, DashboardSection, PageButtonSecondary, StatusBadge, PageLoading, PageError, EmptyState } from "@/components/layout";
+import type { ExportErrorLog } from "@/lib/push-errors";
 import { PushErrors } from "@/components/diffusion/push-errors";
 import { FeedDetail } from "@/components/diffusion/feed-detail";
 import { getFeeds, type Feed } from "@/lib/services/flux.service";
 import { getMarkets, type Market } from "@/lib/services/markets.service";
 import { getGmcStatus, getGmcLastPush, getAmazonStatus, type GmcStatus, type GmcLastPush, type AmazonStatus } from "@/lib/services/platforms.service";
 import { apiClient } from "@/lib/api";
-import { errorMessage, formatDiffusionDate, formatDiffusionCountry, getDiffusionTargets, getFeedPreparation } from "@/lib/diffusion";
+import { errorMessage, formatDiffusionDate, formatDiffusionCountry, getDiffusionTargets, getFeedPreparation, getFeedDisplayName, getFeedSendStatus, } from "@/lib/diffusion";
 import { getLocalePrefixForLocale } from "@/lib/locale-navigation";
 import { appendShopifyEmbeddedParams } from "@/lib/shopify-navigation";
 import styles from "@/components/diffusion/diffusion.module.css";
@@ -35,6 +36,8 @@ export default function FluxPage() {
   const prefix = getLocalePrefixForLocale(locale);
   const searchParams = useSearchParams();
   const router = useRouter();
+  const [sendLogs, setSendLogs] = useState<ExportErrorLog[]>([]);
+  const [sendLogsState, setSendLogsState] = useState<"loading" | "ready" | "error">("loading");
   const [feeds, setFeeds] = useState<Feed[]>([]);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [google, setGoogle] = useState<GmcStatus | null>(null);
@@ -62,6 +65,10 @@ export default function FluxPage() {
   const load = useCallback(async () => {
     const current = ++request.current;
     // The primary workspace must not wait for auxiliary platform requests.
+    const historyRequest = apiClient.get<ExportErrorLog[]>("/platforms/export-logs").then(({data}) => {
+      if (current !== request.current) return;
+      setSendLogs(Array.isArray(data) ? data : []); setSendLogsState("ready");
+    }).catch(() => {if (current === request.current) setSendLogsState("error");});
     const feedRequest = getFeeds().then((value) => {
       if (current !== request.current) return;
       setFeeds(value); setError(null);
@@ -93,7 +100,7 @@ export default function FluxPage() {
         setOutcome(null); setOutcomeError(errorMessage(reason, "Résultats Google temporairement indisponibles."));
       }
     } else { setOutcome(null); setOutcomeError(null); }
-    await feedRequest;
+    await Promise.all([feedRequest, historyRequest]);
     if (current === request.current) setRefreshing(false);
   }, []);
 
@@ -120,26 +127,31 @@ export default function FluxPage() {
     {warnings.length > 0 && <div className={`${styles.notice} ${styles.warning}`} role="status">{warnings.map((message) => <p key={message}>{message}</p>)}</div>}
     <DashboardSection>
       {loading ? <PageLoading message="Chargement des flux…"/> : error ? <PageError message={error} onRetry={refresh}/> : !feeds.length ? <EmptyState icon={FileText} title="Importez votre premier catalogue" description="Connectez une boutique ou un fichier pour préparer vos produits à la diffusion." action={<Link className={`${styles.button} ${styles.primary}`} href={href("/sources")}>Connecter une source</Link>}/> : <div className={styles.feedList}>
-        {orderedFeeds.map((feed) => { const preparation = getFeedPreparation(feed); return <PageCard key={feed.id} className={styles.feedCard}>
+        {orderedFeeds.map((feed) => { const preparation = getFeedPreparation(feed); const sent = getFeedSendStatus(feed.id, sendLogs); return <PageCard key={feed.id} className={styles.feedCard}>
           <div className={styles.feedSummary}>
             <div className={styles.feedIcon}><FileText size={20}/></div>
             <div className={styles.feedIdentity}>
-              <div className={styles.actions}><h3>{feed.name}</h3><StatusBadge variant={preparation.attention ? "warning" : "neutral"}>{preparation.label}</StatusBadge></div>
+              <div className={styles.actions}><h3 title={feed.name}>{getFeedDisplayName(feed)}</h3></div>
               <p className={styles.muted}>Source : {feed.source?.name || "—"} · {feed.autoPushEnabled ? "Envoi auto quotidien" : "Envoi manuel"}</p>
-              <p className={styles.muted}>Dernière synchronisation : {formatDiffusionDate(feed.latestRun?.finishedAt || feed.source?.lastRunAt, locale)}</p>
+              <dl className={styles.feedStages}>
+                <div><dt>Import du catalogue</dt><dd className={preparation.attention ? styles.danger : undefined}>{preparation.label}</dd><dd className={styles.muted}>{formatDiffusionDate(feed.latestRun?.finishedAt || feed.source?.lastRunAt, locale)}</dd></div>
+                <div><dt>Dernier envoi connu</dt><dd className={sent?.attention ? styles.danger : undefined}>{sendLogsState === "loading" ? "Lecture de l’historique…" : sendLogsState === "error" ? "Historique indisponible" : sent ? `${sent.platform} · ${sent.label}` : "Aucun envoi dans l’historique récent"}</dd>{sendLogsState === "ready" && sent && <dd className={styles.muted}>{formatDiffusionDate(sent.log.createdat, locale)} · {sent.log.succeeded.toLocaleString(locale)} envoyés{sent.log.failed > 0 ? ` · ${sent.log.failed.toLocaleString(locale)} échecs` : ""}</dd>}</div>
+                <div><dt>Acceptation des produits</dt><dd className={styles.muted}>Non attribuée à ce flux</dd>{google?.connected && <dd><a className={styles.textButton} href="#platform-results">Voir les résultats du compte Google ↓</a></dd>}</div>
+              </dl>
             </div>
           </div>
           <PageButtonSecondary disabled={operationPending} aria-expanded={selectedId === feed.id} aria-controls={selectedId === feed.id ? "feed-detail-region" : undefined} onClick={(event) => {opener.current = event.currentTarget; setSelectedId(feed.id);}}>{preparation.attention ? "Examiner" : "Ouvrir"}</PageButtonSecondary>
         </PageCard>; })}
       </div>}
     </DashboardSection>
+    {!loading && feeds.length > 0 && <p className={styles.muted}>L’historique couvre les 20 derniers envois du compte. Un envoi réussi confirme la transmission, pas l’acceptation des produits.</p>}
     {selected && !error && <div id="feed-detail-region" style={{marginTop:24}}>{destinationsLoading ? <PageLoading message="Chargement des destinations…"/> : <FeedDetail key={selected.id} feed={selected} targets={targets} googleConnected={google?.connected === true} amazonConnected={amazon?.connected === true} href={href} onClose={() => {setSelectedId(null); opener.current?.focus();}} onUpdated={(updated) => setFeeds((current) => current.map((feed) => feed.id === updated.id ? updated : feed))} onSent={refresh} onBusyChange={setOperationPending} />}</div>}
-    {!loading && google?.connected && <DashboardSection title="Résultats Google Shopping" description={`Compte ${google.merchantName || google.merchantId || "Merchant Center"} · Tous les flux du compte, par pays`} style={{marginTop:28}} actions={outcome?.checkedAt ? <span className={styles.muted}>Vérifié le {formatDiffusionDate(outcome.checkedAt, locale)}</span> : undefined}>
+    {!loading && google?.connected && <div id="platform-results"><DashboardSection title="Acceptation Google · résultats du compte" description={`Compte ${google.merchantName || google.merchantId || "Merchant Center"} · Tous les flux du compte, par pays`} style={{marginTop:28}} actions={outcome?.checkedAt ? <span className={styles.muted}>Vérifié le {formatDiffusionDate(outcome.checkedAt, locale)}</span> : undefined}>
       <PageCard>
       {lastPush && <p className={`${styles.notice} ${lastPush.failed > 0 || lastPush.status === "FAILED" ? styles.warning : ""}`}>
         Dernier envoi du compte · {formatDiffusionDate(lastPush.createdAt, locale)} : {lastPush.succeeded.toLocaleString(locale)} produits envoyés{lastPush.failed > 0 ? `, ${lastPush.failed.toLocaleString(locale)} erreurs d’envoi` : ""}. L’acceptation par Google est indiquée ci-dessous.
       </p>}
-      {lastPush && (lastPush.failed > 0 || lastPush.status.toLowerCase() === "failed") && <PushErrors key={lastPush.createdAt || "last-push"} push={lastPush} href={href}/>}
+      {lastPush && (lastPush.failed > 0 || lastPush.status.toLowerCase() === "failed") && <PushErrors key={lastPush.createdAt || "last-push"} push={lastPush} history={sendLogsState === "ready" ? sendLogs : undefined} href={href}/>}
       {outcomeError ? <PageError message={outcomeError} onRetry={refresh}/> : outcome?.available ? <>
         {outcome.partial && <p className={`${styles.notice} ${styles.warning}`}>Résultats partiels : certains produits ou pays n’ont pas pu être vérifiés.</p>}
         {countries.length === 0 && <p className={styles.muted}>Aucun résultat par pays disponible pour le moment.</p>}
@@ -151,7 +163,7 @@ export default function FluxPage() {
         </details>)}
       </> : <p className={styles.muted}>{refreshing ? "Lecture des résultats Google…" : outcome?.message || "Aucun résultat d’acceptation disponible pour le moment."}</p>}
       </PageCard>
-    </DashboardSection>}
+    </DashboardSection></div>}
     {!loading && google && !google.connected && <div className={styles.notice} style={{marginTop:24}}>Google Merchant Center n’est pas connecté. <Link href={href("/channels")}>Gérer les connexions dans Canaux →</Link><p>Les exports par fichier restent accessibles depuis le détail de chaque flux.</p></div>}
     {!loading && feeds.length > 0 && <p className={styles.muted}>L’import, l’envoi et l’acceptation sont trois étapes distinctes. Les résultats des exports par fichier et l’acceptation Amazon se consultent sur la plateforme concernée.</p>}
   </PageLayout>;
