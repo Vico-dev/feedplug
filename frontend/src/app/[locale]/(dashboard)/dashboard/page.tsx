@@ -103,6 +103,7 @@ export default function DashboardPage() {
     try {
       setLoading(true);
       setError(null);
+      void fetchCatalogueScore();
       const res = await authFetch(`${API_URL}/dashboard/overview`);
       if (res.status === 401) {
         setError(t("dashboardPage.errorAuth"));
@@ -111,7 +112,6 @@ export default function DashboardPage() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.message || t("dashboardPage.errorLoad"));
       setData(json);
-      void fetchCatalogueScore();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t("dashboardPage.errorGeneric");
       // "Failed to fetch" = blocage CORS ou réseau (pas de réponse reçue du backend)

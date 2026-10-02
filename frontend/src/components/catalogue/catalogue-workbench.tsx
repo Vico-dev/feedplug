@@ -1,9 +1,10 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
+import { readCatalogueContext, catalogueContextHref } from "@/lib/catalogue-context";
 import { withFeedReturn } from "@/lib/feed-return";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useLocale } from "next-intl";
 import {
   AlertCircle,
@@ -18,8 +19,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Table2,
-  Target,
   TriangleAlert,
   Wand2,
   X,
@@ -554,7 +553,9 @@ const BulkGridRow = memo(function BulkGridRow({
 
 export function CatalogueWorkbench() {
   const pathname = usePathname();
+  const router = useRouter();
   const locale = useLocale();
+  const [initialContext] = useState(() => readCatalogueContext(typeof window !== "undefined" ? window.location.search : ""));
   const filterPanelRef = useRef<HTMLDivElement>(null);
   const columnsPanelRef = useRef<HTMLDivElement>(null);
   const gridColumnsPanelRef = useRef<HTMLDivElement>(null);
@@ -588,26 +589,26 @@ export function CatalogueWorkbench() {
     if (typeof window === "undefined") return null;
     return new URLSearchParams(window.location.search).get("feed");
   });
-  const [selectedDestinationId, setSelectedDestinationId] = useState<string>("all");
+  const [selectedDestinationId, setSelectedDestinationId] = useState<string>(initialContext.destination);
   const [selectedDestinationContext, setSelectedDestinationContext] = useState<CatalogueDestinationContext | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(initialContext.q);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(initialContext.q);
   const [searchFocused, setSearchFocused] = useState(false);
   const [showFilterPanel, setShowFilterPanel] = useState(false);
   const [showColumnsPanel, setShowColumnsPanel] = useState(false);
   const [showGridColumnsPanel, setShowGridColumnsPanel] = useState(false);
   const [openColumnMenu, setOpenColumnMenu] = useState<ColumnKey | null>(null);
 
-  const [filterImage, setFilterImage] = useState<FilterImage>("all");
-  const [filterOptimized, setFilterOptimized] = useState<FilterOptimized>("all");
-  const [filterChannel, setFilterChannel] = useState<FilterChannel>("all");
-  const [filterStock, setFilterStock] = useState<FilterStock>("all");
-  const [filterBrand, setFilterBrand] = useState("all");
-  const [filterCategory, setFilterCategory] = useState("all");
-  const [filterSource, setFilterSource] = useState("all");
-  const [filterUpdatedRecent, setFilterUpdatedRecent] = useState(false);
-  const [sortBy, setSortBy] = useState<SortOption>("date_desc");
+  const [filterImage, setFilterImage] = useState<FilterImage>(initialContext.image);
+  const [filterOptimized, setFilterOptimized] = useState<FilterOptimized>(initialContext.optimized);
+  const [filterChannel, setFilterChannel] = useState<FilterChannel>(initialContext.channel);
+  const [filterStock, setFilterStock] = useState<FilterStock>(initialContext.stock);
+  const [filterBrand, setFilterBrand] = useState(initialContext.brand);
+  const [filterCategory, setFilterCategory] = useState(initialContext.category);
+  const [filterSource, setFilterSource] = useState(initialContext.source);
+  const [filterUpdatedRecent, setFilterUpdatedRecent] = useState(initialContext.recent);
+  const [sortBy, setSortBy] = useState<SortOption>(initialContext.sort);
 
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
 
@@ -649,7 +650,7 @@ export function CatalogueWorkbench() {
   const [activeGridCell, setActiveGridCell] = useState<GridCellPosition | null>(null);
   const [gridSelectionAnchor, setGridSelectionAnchor] = useState<GridCellPosition | null>(null);
   const [dragFillState, setDragFillState] = useState<DragFillState | null>(null);
-  const [activeSmartView, setActiveSmartView] = useState<SmartViewKey>("all");
+  const [activeSmartView, setActiveSmartView] = useState<SmartViewKey>(initialContext.smartView);
   const [bulkActionLoading, setBulkActionLoading] = useState<"ai" | "google_on" | "google_off" | "bulk_edit" | "grid_save" | null>(null);
 
   const [catalogueScore, setCatalogueScore] = useState<{
@@ -757,18 +758,20 @@ export function CatalogueWorkbench() {
   const replaceBrowserUrl = useCallback((nextUrl: string) => {
     if (typeof window === "undefined") return;
     const next = new URL(withFeedReturn(nextUrl, originFeedId), window.location.origin);
+    const existing = new URLSearchParams(window.location.search);
+    existing.forEach((value, key) => { if (key !== "q" && key !== "smartView" && !next.searchParams.has(key)) next.searchParams.set(key, value); });
+    if (selectedFeedId) next.searchParams.set("feed", selectedFeedId);
     const nextPathAndSearch = `${next.pathname}${next.search}`;
     const currentPathAndSearch = `${window.location.pathname}${window.location.search}`;
     if (currentPathAndSearch !== nextPathAndSearch) {
       window.history.replaceState(window.history.state, "", nextPathAndSearch);
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
-  }, [originFeedId]);
+  }, [originFeedId, selectedFeedId]);
 
-  const hardNavigate = useCallback((nextUrl: string) => {
-    if (typeof window === "undefined") return;
-    window.location.assign(nextUrl);
-  }, []);
+  const navigateTo = useCallback((nextUrl: string) => {
+    router.push(nextUrl);
+  }, [router]);
 
   useEffect(() => {
     if (searchDebounceRef.current) {
@@ -788,14 +791,14 @@ export function CatalogueWorkbench() {
   }, [localePrefix, replaceBrowserUrl, searchQuery]);
 
   useEffect(() => {
-    if (scrollRestored.current) return;
+    if (scrollRestored.current || loading || items.length === 0) return;
     const saved = typeof window !== "undefined" ? sessionStorage.getItem(CATALOGUE_SCROLL_KEY) : null;
     if (!saved) return;
     scrollRestored.current = true;
     sessionStorage.removeItem(CATALOGUE_SCROLL_KEY);
     const y = parseInt(saved, 10);
     if (!Number.isNaN(y)) requestAnimationFrame(() => window.scrollTo(0, y));
-  }, [loading]);
+  }, [loading, items.length]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -901,7 +904,6 @@ export function CatalogueWorkbench() {
       setLoading(false);
       return;
     }
-    void fetchCatalogueScore(selectedFeedId);
     void fetchItems(selectedFeedId, false, debouncedSearchQuery);
   }, [
     activeSmartView,
@@ -919,6 +921,11 @@ export function CatalogueWorkbench() {
     sortBy,
   ]);
   /* eslint-enable react-hooks/exhaustive-deps */
+
+  // The score describes the whole feed, independently of search and table filters.
+  useEffect(() => {
+    if (selectedFeedId) void fetchCatalogueScore(selectedFeedId);
+  }, [selectedFeedId]);
 
   useEffect(() => {
     if (!selectedFeedId) {
@@ -1090,7 +1097,7 @@ export function CatalogueWorkbench() {
 
       const offset = append ? items.length : 0;
       const searchParams = new URLSearchParams();
-      searchParams.set("limit", String(PAGE_SIZE));
+      searchParams.set("limit", String(append ? PAGE_SIZE : initialContext.limit));
       searchParams.set("offset", String(offset));
       if (selectedDestinationId !== "all") searchParams.set("destinationId", selectedDestinationId);
       if (query) searchParams.set("q", query);
@@ -1281,15 +1288,26 @@ export function CatalogueWorkbench() {
 
   const prepareProductNavigation = useCallback(() => {
     if (typeof window !== "undefined") {
-      sessionStorage.setItem(CATALOGUE_CONTEXT_KEY, JSON.stringify({ searchQuery }));
-      sessionStorage.setItem(CATALOGUE_SCROLL_KEY, String(window.scrollY));
+      const returnUrl = withFeedReturn(catalogueContextHref(localePrefix, {
+        feed: selectedFeedId, q: searchQuery, destination: selectedDestinationId,
+        smartView: activeSmartView, image: filterImage, optimized: filterOptimized,
+        channel: filterChannel, stock: filterStock, brand: filterBrand,
+        category: filterCategory, source: filterSource, recent: filterUpdatedRecent,
+        sort: sortBy, limit: Math.max(PAGE_SIZE, items.length),
+      }), originFeedId);
+      // Browser Back restores the same context as the explicit return button.
+      window.history.replaceState(window.history.state, "", returnUrl);
+      try {
+        sessionStorage.setItem(CATALOGUE_CONTEXT_KEY, JSON.stringify({ searchQuery, returnUrl }));
+        sessionStorage.setItem(CATALOGUE_SCROLL_KEY, String(window.scrollY));
+      } catch { /* Navigation remains available if browser storage is full. */ }
     }
-  }, [searchQuery]);
+  }, [searchQuery, localePrefix, selectedFeedId, selectedDestinationId, activeSmartView, filterImage, filterOptimized, filterChannel, filterStock, filterBrand, filterCategory, filterSource, filterUpdatedRecent, sortBy, items.length, originFeedId]);
 
   const goToProduct = useCallback((productId: string) => {
     prepareProductNavigation();
-    hardNavigate(withFeedReturn(`${localePrefix}/catalogue/${encodeURIComponent(productId)}`, originFeedId));
-  }, [hardNavigate, localePrefix, prepareProductNavigation, originFeedId]);
+    navigateTo(withFeedReturn(`${localePrefix}/catalogue/${encodeURIComponent(productId)}`, originFeedId));
+  }, [navigateTo, localePrefix, prepareProductNavigation, originFeedId]);
 
   const filteredItems = items;
   const selectedDestinationOption = useMemo(
@@ -1344,12 +1362,9 @@ export function CatalogueWorkbench() {
     [items, searchFocused, searchQuery]
   );
 
-  const visibleSelectedCount = selectedItemIds.filter((id) => filteredItems.some((item) => item.id === id)).length;
   const selectedItems = filteredItems.filter((item) => selectedItemIds.includes(item.id));
   const selectedItemsKey = useMemo(() => selectedItems.map((item) => item.id).join("|"), [selectedItems]);
   const gridAttributeColumnsKey = useMemo(() => gridAttributeColumns.join("|"), [gridAttributeColumns]);
-  const selectedOptimizedCount = selectedItems.filter(hasOptimizedContent).length;
-  const selectedGoogleOffCount = selectedItems.filter((item) => !isGoogleEnabled(item)).length;
   const bulkOptimizationAudit = useMemo(() => {
     const getTargetContent = (item: FeedItem) => {
       const content = getStoredOptimizedPlatformContent(item.customfields, bulkAiPlatform, bulkTargetDestinationId ? {
@@ -1558,9 +1573,6 @@ export function CatalogueWorkbench() {
   }, [bulkAiPlatform, gridAttributeColumnsKey, selectedItemsKey, showBulkGridModal]);
   /* eslint-enable react-hooks/exhaustive-deps */
 
-  const currentFeed = feedsList.find((feed) => feed.id === selectedFeedId) || null;
-  const currentFeedName = currentFeed?.name || "Flux";
-  const currentSourceName = currentFeed?.source?.name || "Source inconnue";
 
   const selectionStats = useMemo(() => {
     const withImage = catalogueSummary?.withImage ?? filteredItems.filter((item) => !!item.imageUrl).length;
@@ -1594,38 +1606,6 @@ export function CatalogueWorkbench() {
       missing_image: items.filter((item) => !item.imageUrl).length,
     };
   }, [catalogueSummary, items]);
-
-  const scoreTone = catalogueScore?.globalScore != null
-    ? catalogueScore.globalScore >= 80
-      ? "success"
-      : catalogueScore.globalScore >= 60
-        ? "warning"
-        : "error"
-    : "warning";
-
-  const scoreAccentClass = catalogueScore?.globalScore != null
-    ? catalogueScore.globalScore >= 80
-      ? "from-emerald-500/18 via-emerald-500/8 to-white border-emerald-200/80"
-      : catalogueScore.globalScore >= 60
-        ? "from-amber-500/18 via-amber-500/8 to-white border-amber-200/80"
-        : "from-rose-500/20 via-rose-500/8 to-white border-rose-200/80"
-    : "from-slate-200/40 via-white to-white border-border/70";
-
-  const scoreBadgeClass = catalogueScore?.globalScore != null
-    ? catalogueScore.globalScore >= 80
-      ? "bg-emerald-600 text-white"
-      : catalogueScore.globalScore >= 60
-        ? "bg-amber-500 text-slate-950"
-        : "bg-rose-600 text-white"
-    : "bg-slate-900 text-white";
-
-  const scoreTextClass = catalogueScore?.globalScore != null
-    ? catalogueScore.globalScore >= 80
-      ? "text-emerald-700"
-      : catalogueScore.globalScore >= 60
-        ? "text-amber-700"
-        : "text-rose-700"
-    : "text-foreground";
 
   const priorityActions = useMemo(() => {
     const fromScore = (catalogueScore?.topIssues || [])
@@ -1662,54 +1642,6 @@ export function CatalogueWorkbench() {
       },
     ].filter((issue) => issue.count > 0);
   }, [catalogueScore?.topIssues, smartViewStats.missing_brand, smartViewStats.missing_category, smartViewStats.missing_image]);
-
-  const pillarLead = useMemo(() => {
-    const pillars = catalogueScore?.auditPillars || [];
-    if (pillars.length === 0) return null;
-    return [...pillars].sort((a, b) => a.score - b.score)[0] || null;
-  }, [catalogueScore?.auditPillars]);
-
-  const workspaceMetrics = useMemo(
-    () => [
-      {
-        key: "all",
-        label: "Produits",
-        value: smartViewStats.all,
-        hint: "catalogue actif",
-        icon: Package,
-        accent: "text-slate-700",
-        badge: "bg-slate-100 text-slate-700",
-      },
-      {
-        key: "ready_google",
-        label: "Prets a diffuser",
-        value: smartViewStats.ready_google,
-        hint: activeDistributionLabel ? activeDistributionLabel.toLowerCase() : "eligibles Google",
-        icon: CheckCircle,
-        accent: "text-emerald-700",
-        badge: "bg-emerald-100 text-emerald-700",
-      },
-      {
-        key: "optimized",
-        label: "Optimises",
-        value: selectionStats.optimized,
-        hint: "contenu enrichi",
-        icon: Sparkles,
-        accent: "text-sky-700",
-        badge: "bg-sky-100 text-sky-700",
-      },
-      {
-        key: "to_fix",
-        label: "A corriger",
-        value: smartViewStats.to_fix,
-        hint: "donnees coeur a reprendre",
-        icon: TriangleAlert,
-        accent: "text-amber-700",
-        badge: "bg-amber-100 text-amber-700",
-      },
-    ],
-    [activeDistributionLabel, selectionStats.optimized, smartViewStats.all, smartViewStats.ready_google, smartViewStats.to_fix]
-  );
 
   const brandOptions = useMemo(
     () =>
@@ -2653,7 +2585,7 @@ export function CatalogueWorkbench() {
 
       <PageHeader
         title="Catalogue"
-        subtitle="Travaillez votre catalogue comme une table d'operations: filtrez, selectionnez et appliquez vos actions en masse."
+        subtitle="Retrouvez les produits à traiter et corrigez votre catalogue."
         actions={
           <div className="flex flex-wrap gap-2">
             <PageButtonSecondary onClick={handleSyncFromCatalogue} disabled={!selectedFeedId || syncing}>
@@ -2668,254 +2600,44 @@ export function CatalogueWorkbench() {
         }
       />
 
-      <PageCard className="mb-24 overflow-hidden border-border/70 bg-white p-0 shadow-[0_12px_32px_rgba(15,23,42,0.05)]">
-        <div className="border-b border-border/70 bg-[linear-gradient(180deg,#ffffff,#f7faf7)] px-4 py-4 sm:px-5">
-          {/* P0-3 : le diagnostic « Etat du catalogue » (score + actions prioritaires) s'affiche
-              en PLEINE LARGEUR en tête, comme un écran de résultat d'audit, avant la table.
-              Sorti de l'ancienne grille [1fr 360px] pour ne plus être relégué en sidebar. */}
-          {!loadingScore && catalogueScore && (
-            <div className="mb-4 rounded-3xl border border-border/70 bg-white p-4 shadow-[0_10px_24px_rgba(15,23,42,0.04)]">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">Etat du catalogue</p>
-                </div>
-                <span className="rounded-full border border-border/70 bg-[var(--paper-2)] px-2.5 py-1 text-xs font-medium text-muted-foreground">
-                  Flux actif
-                </span>
-              </div>
-              <div className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-                <div className="space-y-4">
-                  <div className={cn("rounded-[28px] border bg-gradient-to-br p-4 shadow-[0_16px_30px_rgba(15,23,42,0.06)]", scoreAccentClass)}>
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={cn("inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.18em]", scoreBadgeClass)}>
-                            {catalogueScore.scoreBand?.label || "Catalogue"}
-                          </span>
-                          {pillarLead ? (
-                            <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-white/80 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-700">
-                              <TriangleAlert className="h-3.5 w-3.5" />
-                              Point faible: {pillarLead.label}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="mt-4 flex items-end gap-3">
-                          <div className={cn("text-4xl font-semibold leading-none tracking-tight sm:text-5xl", scoreTextClass)}>
-                            {catalogueScore.globalScore}
-                          </div>
-                          <div className="pb-1 text-lg font-medium text-muted-foreground">/100</div>
-                        </div>
-                        <p className="mt-3 max-w-[17rem] text-sm leading-6 text-slate-700 sm:max-w-sm">
-                          {catalogueScore?.scoreBand?.description || "Selectionne des produits pour entrer en edition"}
-                        </p>
-                      </div>
-                      <div className="flex h-20 w-20 shrink-0 items-center justify-center self-end rounded-full border border-white/90 bg-white/85 shadow-sm sm:h-24 sm:w-24 sm:self-auto">
-                        <div className="text-center">
-                          <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">Score</div>
-                          <div className={cn("mt-1 text-2xl font-semibold", scoreTextClass)}>{catalogueScore.globalScore}</div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="mt-4">
-                      <Progress value={catalogueScore.globalScore} color={scoreTone} size="sm" />
-                    </div>
-                  </div>
-                  {Array.isArray(catalogueScore.auditPillars) && catalogueScore.auditPillars.length > 0 && (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {catalogueScore.auditPillars.map((pillar) => (
-                        <div
-                          key={pillar.key}
-                          className={cn(
-                            "rounded-2xl border px-3 py-3 transition-colors",
-                            pillarLead?.key === pillar.key
-                              ? "border-rose-200 bg-rose-50/80"
-                              : "border-border/70 bg-[var(--paper-2)]"
-                          )}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] uppercase tracking-wide text-muted-foreground">{pillar.label}</span>
-                            <span className="text-sm font-semibold text-foreground">{pillar.score}/100</span>
-                          </div>
-                          <Progress value={pillar.score} color={pillar.score >= 80 ? "success" : pillar.score >= 60 ? "warning" : "error"} size="sm" className="mt-2" />
-                          <p className="mt-2 text-xs leading-5 text-muted-foreground">{pillar.detail}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                {priorityActions.length > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                        <Target className="h-4 w-4" />
-                        Actions prioritaires
-                      </div>
-                      <span className="text-[11px] font-medium leading-5 text-muted-foreground sm:text-right">Corriger d&apos;abord les plus gros volumes</span>
-                    </div>
-                    <div className="space-y-2">
-                      {priorityActions.map((issue, index) => (
-                        <button
-                          key={issue.key}
-                          type="button"
-                          onClick={() => issue.smartView ? applySmartView(issue.smartView) : undefined}
-                          className={cn(
-                            "group w-full rounded-2xl border px-3 py-3 text-left transition-colors",
-                            issue.smartView ? "border-border/70 bg-white hover:border-slate-300 hover:bg-[var(--paper-2)]" : "border-border/70 bg-white"
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex min-w-0 gap-3">
-                              <div className={cn(
-                                "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-                                index === 0 ? "bg-rose-100 text-rose-700" : index === 1 ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-700"
-                              )}>
-                                {index + 1}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <div className="text-sm font-semibold text-foreground">{issue.label}</div>
-                                  {issue.smartView ? (
-                                    <span className="text-[11px] font-medium text-muted-foreground">Voir la vue</span>
-                                  ) : null}
-                                </div>
-                                <p className="mt-1 text-xs leading-5 text-muted-foreground">{issue.recommendation}</p>
-                              </div>
-                            </div>
-                            <div className="shrink-0 text-right">
-                              <div className="rounded-full bg-slate-950 px-2.5 py-1 text-xs font-semibold text-white">{issue.count}</div>
-                              {issue.smartView ? <ArrowRight className="ml-auto mt-3 h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" /> : null}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* P1 boucle de valeur : quand des produits passent la qualité mais ne sont pas
-              encore poussés, on relie le diagnostic au push GMC. Donnée réelle = readyToPublish. */}
-          {catalogueSummary && catalogueSummary.readyToPublish > 0 && (
-            <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
-                  <CheckCircle className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground">
-                    {catalogueSummary.readyToPublish.toLocaleString()} produit{catalogueSummary.readyToPublish > 1 ? "s" : ""} prêt{catalogueSummary.readyToPublish > 1 ? "s" : ""} à diffuser
-                  </p>
-                  <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-                    Ces fiches passent les contrôles qualité. Poussez-les vers Google pour les mettre en ligne.
-                  </p>
-                </div>
-              </div>
-              <PageButtonPrimary
-                onClick={() => hardNavigate(`${localePrefix}/flux`)}
-                className="w-full shrink-0 sm:w-auto"
-              >
-                Pousser vers Google
-                <ArrowRight className="h-4 w-4" />
-              </PageButtonPrimary>
-            </div>
-          )}
-
-          <div className="grid items-start gap-4">
-            <div className="space-y-4">
-              <div className="min-w-0 rounded-3xl border border-border/70 bg-white p-4 shadow-[0_10px_24px_rgba(15,23,42,0.04)]">
-                <div className="flex flex-col gap-4">
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-2 rounded-full border border-border/70 bg-[var(--paper-2)] px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
-                          <Table2 className="h-3.5 w-3.5" />
-                          Catalogue
-                        </span>
-                        <span className="text-xs text-muted-foreground">
-                          {debouncedSearchQuery ? `${filteredItems.length} resultats sur ${totalCount}` : `${filteredItems.length} produits visibles sur ${totalCount}`}
-                        </span>
-                      </div>
-                      <h2 className="mt-3 text-2xl font-semibold tracking-tight text-foreground">{currentFeedName}</h2>
-                      <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-                        Filtre, selectionne puis ouvre l&apos;editeur pour modifier le flux sans perdre le contexte.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {feedsList.length > 1 && (
-                        <Select value={selectedFeedId ?? ""} onChange={(event) => setSelectedFeedId(event.target.value || null)} className="w-full sm:w-[240px]">
-                          {feedsList.map((feed) => (
-                            <option key={feed.id} value={feed.id}>{feed.name}</option>
-                          ))}
-                        </Select>
-                      )}
-                      {destinationOptions.length > 0 && (
-                        <Select value={selectedDestinationId} onChange={(event) => setSelectedDestinationId(event.target.value)} className="w-full sm:w-[300px]">
-                          <option value="all">Toutes les destinations</option>
-                          {destinationOptions.map((destination) => (
-                            <option key={destination.id} value={destination.id}>{destination.label}</option>
-                          ))}
-                        </Select>
-                      )}
-                      <Button variant="outline" size="sm" onClick={recalculateAllScores} disabled={loadingScore}>
-                        {loadingScore ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                        Recalculer
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <span className="rounded-full border border-border/70 bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                      Source: {currentSourceName}
-                    </span>
-                    {activeDistributionLabel && (
-                      <span className="rounded-full border border-border/70 bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                        Destination: {activeDistributionLabel}
-                      </span>
-                    )}
-                    <span className="rounded-full border border-border/70 bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                      Vue: {activeSmartViewLabel ?? "Tous les produits"}
-                    </span>
-                    {hasSearchContext && (
-                      <span className="rounded-full border border-border/70 bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                        Recherche: {debouncedSearchQuery}
-                      </span>
-                    )}
-                    {activeFilterCount > 0 && (
-                      <span className="rounded-full border border-border/70 bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                        {activeFilterCount} filtre{activeFilterCount > 1 ? "s" : ""} actif{activeFilterCount > 1 ? "s" : ""}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {workspaceMetrics.map((metric) => {
-                  const Icon = metric.icon;
-                  return (
-                    <div
-                      key={metric.key}
-                      className="rounded-[24px] border border-border/70 bg-white px-4 py-4 shadow-[0_8px_20px_rgba(15,23,42,0.04)]"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">{metric.label}</div>
-                          <div className={cn("mt-3 text-2xl font-semibold tracking-tight", metric.accent)}>{metric.value}</div>
-                          <p className="mt-1 text-xs leading-5 text-muted-foreground">{metric.hint}</p>
-                        </div>
-                        <div className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", metric.badge)}>
-                          <Icon className="h-4 w-4" />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+      <PageCard className="mb-24 overflow-hidden p-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <Select aria-label="Flux du catalogue" value={selectedFeedId ?? ""} onChange={(event) => setSelectedFeedId(event.target.value || null)} className="w-full sm:max-w-[340px]">
+              {feedsList.length === 0 && <option value="">Aucun flux</option>}
+              {feedsList.map((feed) => <option key={feed.id} value={feed.id}>{feed.name}</option>)}
+            </Select>
+            {destinationOptions.length > 0 && (
+              <Select aria-label="Destination" value={selectedDestinationId} onChange={(event) => setSelectedDestinationId(event.target.value)} className="w-full sm:w-[260px]">
+                <option value="all">Toutes les destinations</option>
+                {destinationOptions.map((destination) => <option key={destination.id} value={destination.id}>{destination.label}</option>)}
+              </Select>
+            )}
           </div>
+          {selectedFeedId && <Button variant="ghost" size="sm" onClick={() => navigateTo(`${localePrefix}/flux?feed=${encodeURIComponent(selectedFeedId)}`)}>Ouvrir le flux <ArrowRight className="ml-2 h-4 w-4" /></Button>}
         </div>
+        <details className="border-b border-border px-4 py-3 sm:px-5">
+          <summary className="cursor-pointer text-sm font-medium text-foreground">
+            Diagnostic du catalogue <span className="ml-2 text-muted-foreground">{loadingScore ? "Chargement…" : catalogueScore ? `${catalogueScore.globalScore}/100 · Voir les détails` : "Score indisponible"}</span>
+          </summary>
+          <div className="mt-4 space-y-4 pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">{catalogueScore?.scoreBand?.description || "Consultez les points à améliorer dans ce flux."}</p>
+              <Button variant="outline" size="sm" onClick={recalculateAllScores} disabled={loadingScore || !selectedFeedId}>Recalculer le score</Button>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {catalogueScore?.auditPillars?.map((pillar) => <div key={pillar.key}>
+                <div className="flex justify-between gap-2 text-sm"><span>{pillar.label}</span><strong>{pillar.score}/100</strong></div>
+                <Progress value={pillar.score} size="sm" className="mt-2" />
+                <p className="mt-2 text-xs text-muted-foreground">{pillar.detail}</p>
+              </div>)}
+            </div>
+            {priorityActions.map((issue) => <button key={issue.key} type="button" disabled={!issue.smartView} onClick={() => issue.smartView && applySmartView(issue.smartView)} className="flex w-full items-center justify-between gap-3 border-t border-border py-3 text-left text-sm hover:bg-muted/30 disabled:cursor-default">
+              <span><strong>{issue.label}</strong><span className="mt-1 block text-muted-foreground">{issue.recommendation}</span></span>
+              <span className="shrink-0">{issue.count} produits →</span>
+            </button>)}
+          </div>
+        </details>
 
         <div className="border-b border-border/70 overflow-x-hidden px-4 py-3 sm:px-5">
           <div className="mb-2 flex items-center justify-between gap-3">
@@ -2946,13 +2668,9 @@ export function CatalogueWorkbench() {
           <div className="flex max-w-full gap-2 overflow-x-auto pb-1">
             {[
               { key: "all" as SmartViewKey, label: "Tous", count: smartViewStats.all, tone: "text-foreground" },
-              { key: "to_fix" as SmartViewKey, label: "A corriger", count: smartViewStats.to_fix, tone: "text-red-700" },
-              { key: "to_optimize" as SmartViewKey, label: "A optimiser", count: smartViewStats.to_optimize, tone: "text-orange-700" },
-              { key: "ready_google" as SmartViewKey, label: "Prets a diffuser", count: smartViewStats.ready_google, tone: "text-emerald-700" },
-              { key: "google_off" as SmartViewKey, label: "Exclus de Google", count: smartViewStats.google_off, tone: "text-blue-700" },
-              { key: "missing_category" as SmartViewKey, label: "Sans categorie", count: smartViewStats.missing_category, tone: "text-foreground" },
-              { key: "missing_brand" as SmartViewKey, label: "Sans marque", count: smartViewStats.missing_brand, tone: "text-foreground" },
-              { key: "missing_image" as SmartViewKey, label: "Sans image", count: smartViewStats.missing_image, tone: "text-foreground" },
+              { key: "to_fix" as SmartViewKey, label: "À corriger", count: smartViewStats.to_fix, tone: "text-red-700" },
+              { key: "to_optimize" as SmartViewKey, label: "À optimiser", count: smartViewStats.to_optimize, tone: "text-orange-700" },
+              { key: "ready_google" as SmartViewKey, label: "Prêts", count: smartViewStats.ready_google, tone: "text-emerald-700" },
             ].map((view) => (
               <button
                 key={view.key}
@@ -2972,12 +2690,23 @@ export function CatalogueWorkbench() {
                   </span>
                 </button>
             ))}
+            <Select aria-label="Autres vues" className="w-[180px] shrink-0" value={["all", "to_fix", "to_optimize", "ready_google"].includes(activeSmartView) ? "" : activeSmartView} onChange={(event) => event.target.value && applySmartView(event.target.value as SmartViewKey)}>
+              <option value="">Autres vues</option>
+              <option value="google_off">Exclus de Google</option>
+              <option value="missing_category">Sans catégorie</option>
+              <option value="missing_brand">Sans marque</option>
+              <option value="missing_image">Sans image</option>
+              <option value="missing_identifier">Sans identifiant</option>
+              <option value="weak_title">Titres à améliorer</option>
+              <option value="thin_description">Descriptions courtes</option>
+              <option value="missing_price">Sans prix</option>
+            </Select>
           </div>
         </div>
 
         <div className="border-b border-border/70 overflow-x-hidden px-4 py-4 sm:px-5">
           <div className="flex min-w-0 flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center xl:justify-between">
-            <div className="relative min-w-[260px] flex-1">
+            <div className="relative min-w-0 flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 ref={searchInputRef}
@@ -3181,17 +2910,17 @@ export function CatalogueWorkbench() {
                 <option value="price_desc">Prix decroissant</option>
               </Select>
 
-              <PageButtonPrimary onClick={() => hardNavigate(`${localePrefix}/sources`)} className="w-full sm:w-auto">
+              <PageButtonSecondary onClick={() => navigateTo(`${localePrefix}/sources`)} className="w-full sm:w-auto">
                 <Plus className="h-4 w-4" />
                 Ajouter une source
-              </PageButtonPrimary>
+              </PageButtonSecondary>
             </div>
           </div>
 
         </div>
 
         {selectedItemIds.length > 0 && (
-          <div className="border-b border-border/70 bg-[linear-gradient(180deg,#ffffff,#f7faf7)] px-4 py-3 sm:px-5">
+          <div className="border-b border-border/70 bg-muted/20 px-4 py-3 sm:px-5">
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 font-medium text-blue-700">
@@ -3203,7 +2932,7 @@ export function CatalogueWorkbench() {
                   </span>
                 )}
                 <span className="text-muted-foreground">
-                  Passe dans l&apos;editeur pour modifier proprement la selection.
+                  Choisissez une action pour ces produits.
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -3264,10 +2993,10 @@ export function CatalogueWorkbench() {
                         {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
                         {syncing ? "Synchronisation..." : "Synchroniser le flux"}
                       </PageButtonPrimary>
-                      <PageButtonSecondary onClick={() => hardNavigate(`${localePrefix}/sources`)}>Voir les sources</PageButtonSecondary>
+                      <PageButtonSecondary onClick={() => navigateTo(`${localePrefix}/sources`)}>Voir les sources</PageButtonSecondary>
                     </div>
                   ) : (
-                    <PageButtonPrimary onClick={() => hardNavigate(`${localePrefix}/sources`)}>Ajouter une source</PageButtonPrimary>
+                    <PageButtonPrimary onClick={() => navigateTo(`${localePrefix}/sources`)}>Ajouter une source</PageButtonPrimary>
                   )
                 ) : undefined
               }
@@ -3284,7 +3013,7 @@ export function CatalogueWorkbench() {
                       : `Affichage de ${filteredItems.length} produits charges sur ${totalCount} dans ce flux`}
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {activeFilterCount > 0 ? `${activeFilterCount} filtre${activeFilterCount > 1 ? "s" : ""} actif${activeFilterCount > 1 ? "s" : ""}.` : "Aucun filtre secondaire actif."}
+                    {activeFilterCount > 0 ? `${activeFilterCount} filtre${activeFilterCount > 1 ? "s" : ""} actif${activeFilterCount > 1 ? "s" : ""}.` : ""}
                   </div>
                   {activeContextBadges.length > 0 && (
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -3298,7 +3027,7 @@ export function CatalogueWorkbench() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-full border border-border bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
-                    Vue {activeSmartView === "all" ? "Tous les produits" : activeSmartView.replaceAll("_", " ")}
+                    {activeSmartViewLabel || "Tous les produits"}
                   </span>
                   <span className="rounded-full border border-border bg-muted/20 px-3 py-1 text-xs font-medium text-foreground">
                     {visibleColumns.length} colonnes
@@ -3365,45 +3094,6 @@ export function CatalogueWorkbench() {
 
             <div className="hidden p-4 lg:block">
               <div className="max-w-full overflow-hidden rounded-2xl border border-border/80 bg-background shadow-sm">
-                <div className={cn(
-                  "border-b border-border px-4 py-3 transition-colors",
-                  selectedItemIds.length > 0 ? "bg-blue-50/70" : "bg-muted/20"
-                )}>
-                  <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-                    <div className="flex items-start gap-3">
-                      <input type="checkbox" className="mt-1 rounded" checked={allVisibleSelected} onChange={toggleSelectAllVisible} />
-                      <div>
-                        <div className="text-sm font-semibold text-foreground">
-                          {selectedItemIds.length > 0
-                            ? `${selectedItemIds.length} produit${selectedItemIds.length > 1 ? "s" : ""} selectionne${selectedItemIds.length > 1 ? "s" : ""}`
-                            : "Selection par lot"}
-                        </div>
-                        <div className="mt-1 text-xs text-muted-foreground">
-                          {selectedItemIds.length > 0
-                            ? `${selectedOptimizedCount} deja optimises, ${selectedGoogleOffCount} hors diffusion, ${visibleSelectedCount} visibles dans la vue courante.`
-                            : "Coche des lignes pour activer les actions bulk directement dans la table."}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button variant={selectedItemIds.length > 0 ? "secondary" : "outline"} size="sm" onClick={openBulkGrid} disabled={selectedItemIds.length === 0}>
-                        Modifier
-                      </Button>
-                      <Button variant={selectedItemIds.length > 0 ? "secondary" : "outline"} size="sm" onClick={() => openBulkAiModal({ titles: true, descriptions: true })} disabled={selectedItemIds.length === 0}>
-                        Optimiser IA
-                      </Button>
-                      <Button variant={selectedItemIds.length > 0 ? "secondary" : "outline"} size="sm" onClick={() => void applyGoogleSelection(true)} disabled={selectedItemIds.length === 0 || bulkActionLoading !== null}>
-                        Activer la diffusion
-                      </Button>
-                      {selectedItemIds.length > 0 && (
-                        <Button variant="ghost" size="sm" onClick={clearSelection}>
-                          Effacer
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
                 <div className="max-w-full overflow-x-auto overflow-y-hidden">
               <table className="min-w-full border-collapse">
                 <colgroup>
@@ -3420,7 +3110,7 @@ export function CatalogueWorkbench() {
                 </colgroup>
                 <thead className="sticky top-0 z-10 bg-background">
                   <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="w-12 px-3 py-3"></th>
+                    <th className="w-12 px-3 py-3"><input type="checkbox" aria-label="Sélectionner les produits visibles" checked={allVisibleSelected} onChange={toggleSelectAllVisible} /></th>
                     {visibleColumns.includes("product") && (
                       <th className="group relative px-3 py-3">
                         <div className="flex items-start justify-between gap-2 pr-4">

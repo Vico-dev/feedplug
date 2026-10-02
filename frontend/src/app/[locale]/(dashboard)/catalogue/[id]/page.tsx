@@ -1,9 +1,10 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { safeCatalogueReturn } from "@/lib/catalogue-context";
 import { useTranslations } from 'next-intl';
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams, usePathname } from 'next/navigation';
+import { useParams, usePathname, useRouter } from 'next/navigation';
 import * as Sentry from '@sentry/nextjs';
 import { FaAmazon, FaMeta, FaGoogle } from 'react-icons/fa6';
 import { apiClient } from '@/lib/api';
@@ -283,6 +284,7 @@ export default function ProductDetailPage() {
   const t = useTranslations('dashboard');
   const params = useParams();
   const pathname = usePathname();
+  const router = useRouter();
   const localePrefix = getLocalePrefixFromPathname(pathname);
   const [item, setItem] = useState<FeedItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -723,10 +725,10 @@ export default function ProductDetailPage() {
       const raw = sessionStorage.getItem(CATALOGUE_CONTEXT_KEY);
       const data = raw ? JSON.parse(raw) : {};
       const q = data.searchQuery ?? '';
-      const url = q ? `${localePrefix}/catalogue?q=${encodeURIComponent(q)}` : `${localePrefix}/catalogue`;
-      window.location.assign(withFeedReturn(url, new URLSearchParams(window.location.search).get("fromFeed")));
+      const url = safeCatalogueReturn(data.returnUrl, localePrefix) || (q ? `${localePrefix}/catalogue?q=${encodeURIComponent(q)}` : `${localePrefix}/catalogue`);
+      router.push(withFeedReturn(url, new URLSearchParams(window.location.search).get("fromFeed")));
     } catch {
-      window.location.assign(withFeedReturn(`${localePrefix}/catalogue`, new URLSearchParams(window.location.search).get("fromFeed")));
+      router.push(withFeedReturn(`${localePrefix}/catalogue`, new URLSearchParams(window.location.search).get("fromFeed")));
     }
   };
 
@@ -952,7 +954,7 @@ export default function ProductDetailPage() {
 
   const goToFlux = () => {
     if (typeof window === 'undefined') return;
-    window.location.assign(getFeedReturnHref(window.location.search, localePrefix) || `${localePrefix}/flux`);
+    router.push(getFeedReturnHref(window.location.search, localePrefix) || `${localePrefix}/flux`);
   };
 
   const googleCanActivate = outputSummary.google.connected;

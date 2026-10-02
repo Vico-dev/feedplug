@@ -1,13 +1,5 @@
-/**
- * Route du domaine "dashboard" (1 route /api/v1/dashboard/overview) : agrégats
- * d'aperçu du tableau de bord (scores titres/descriptions, complétude catalogue).
- *
- * Extrait de server-minimal.js (même pattern que routes/ingestion.js et
- * routes/platforms.js) : corps de handler copié À L'IDENTIQUE. Seul ajout en tête :
- * `const prisma = getPrisma(); const prismaReady = getPrismaReady();`. Les helpers
- * (requireAuth, calculateTitleScore, calculateDescriptionScore) restent définis/requis
- * dans server-minimal.js et sont injectés via `deps`. AUCUN changement de comportement.
- */
+const { getDashboardAverageScore } = require('../domains/scoring/dashboard-average');
+
 function registerDashboardRoutes(app, {
   getPrisma,
   getPrismaReady,
@@ -24,59 +16,25 @@ app.get('/api/v1/dashboard/overview', requireAuth, async (req, res) => {
 
     const acct = req.accountId;
 
-    // Nombre de sources
-    const sourcesResult = await prisma.$queryRawUnsafe(`
-      SELECT COUNT(*)::int as total, 
-             COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END)::int as active
-      FROM "FeedSource" WHERE accountid = $1::text
-    `, acct);
-
-    // Nombre de feeds
-    const feedsResult = await prisma.$queryRawUnsafe(`
-      SELECT COUNT(*)::int as total,
-             COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END)::int as active
-      FROM "Feed" WHERE accountid = $1::text
-    `, acct);
-
-    // Nombre de produits (colonnes en minuscules en base : feedid)
-    const productsResult = await prisma.$queryRawUnsafe(`
-      SELECT COUNT(*)::int as total
-      FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text AND i.sourceactive = true
-    `, acct);
-
-    // Score moyen sur tout le catalogue (par lots pour limiter la mémoire)
-    const BATCH_SIZE = 500;
-    let totalScore = 0;
-    let totalCount = 0;
-    let offset = 0;
-    let hasMore = true;
-    while (hasMore) {
-      const scoreItems = await prisma.$queryRawUnsafe(`
-        SELECT i.title, i.descriptiontext, i.imageurl, i.brand, i.gtin, i.mpn, i.customfields
+    // Independent aggregates and scoring can progress together (four bounded queries).
+    const [sourcesResult, feedsResult, productsResult, avgScore] = await Promise.all([
+      prisma.$queryRawUnsafe(`
+        SELECT COUNT(*)::int as total,
+               COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END)::int as active
+        FROM "FeedSource" WHERE accountid = $1::text
+      `, acct),
+      prisma.$queryRawUnsafe(`
+        SELECT COUNT(*)::int as total,
+               COUNT(CASE WHEN status = 'ACTIVE' THEN 1 END)::int as active
+        FROM "Feed" WHERE accountid = $1::text
+      `, acct),
+      prisma.$queryRawUnsafe(`
+        SELECT COUNT(*)::int as total
         FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
         WHERE f.accountid = $1::text AND i.sourceactive = true
-        ORDER BY i.id ASC
-        LIMIT $2::int OFFSET $3::int
-      `, acct, BATCH_SIZE, offset);
-      if (!scoreItems || scoreItems.length === 0) break;
-      for (const item of scoreItems) {
-        const titleScore = calculateTitleScore(item.title || '', item);
-        const descScore = calculateDescriptionScore((item.descriptionText ?? item.descriptiontext) || '', item);
-        let imageScore = (item.imageUrl ?? item.imageurl) ? 60 : 0;
-        const cf = item.customfields && typeof item.customfields === 'object' ? item.customfields : {};
-        let techScore = 0;
-        if (item.gtin || cf.gtin) techScore += 30;
-        if (item.mpn || cf.mpn) techScore += 20;
-        if (cf.google_product_category) techScore += 30;
-        if (item.brand) techScore += 20;
-        totalScore += Math.round(titleScore * 0.30 + descScore * 0.25 + imageScore * 0.25 + techScore * 0.20);
-        totalCount += 1;
-      }
-      offset += scoreItems.length;
-      hasMore = scoreItems.length === BATCH_SIZE;
-    }
-    const avgScore = totalCount > 0 ? Math.round(totalScore / totalCount) : 0;
+      `, acct),
+      getDashboardAverageScore(prisma, acct, { calculateTitleScore, calculateDescriptionScore }),
+    ]);
 
     // Enrichissements IA
     const enrichResult = await prisma.$queryRawUnsafe(`
