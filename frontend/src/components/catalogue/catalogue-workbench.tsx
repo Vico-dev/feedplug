@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 import { readCatalogueContext, catalogueContextHref } from "@/lib/catalogue-context";
+import { productPrice, googleSelected, hasRequiredProductFields } from "@/lib/product-state";
 import { withFeedReturn } from "@/lib/feed-return";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
@@ -265,7 +266,7 @@ function isGoogleEnabled(item: FeedItem): boolean {
   const customfields = parseCustomFields(item.customfields);
   const overrides = customfields._channelOverrides;
   if (!overrides || typeof overrides !== "object") return true;
-  return (overrides as Record<string, unknown>).google !== false;
+  return googleSelected(overrides as Record<string, unknown>);
 }
 
 function getItemCategory(item: FeedItem): string {
@@ -273,7 +274,8 @@ function getItemCategory(item: FeedItem): string {
     return item._selectedDestinationCategory.trim();
   }
   const customfields = parseCustomFields(item.customfields);
-  const raw = customfields.product_type ?? customfields.google_product_category ?? customfields.category;
+  const raw = [customfields.product_type, customfields.google_product_category, customfields.category]
+    .find(value => typeof value === "string" && value.trim());
   return typeof raw === "string" ? raw.trim() : "";
 }
 
@@ -338,19 +340,7 @@ function buildCatalogueDestinationOptions(markets: Market[], locale: string): Ca
 }
 
 function hasCoreMerchantData(item: FeedItem): boolean {
-  const customfields = parseCustomFields(item.customfields);
-  const effectiveDescription = item.descriptionText || item.descriptionHtml || customfields.description;
-  const identifier = item.gtin || item.mpn || item.sku;
-  return Boolean(
-    item.title?.trim()
-    && typeof effectiveDescription === "string" && effectiveDescription.trim()
-    && item.imageUrl
-    && item.price !== null && item.price !== undefined
-    && item.url?.trim()
-    && item.brand?.trim()
-    && getItemCategory(item)
-    && identifier?.trim()
-  );
+  return hasRequiredProductFields(item as unknown as Record<string, unknown>, getItemCategory(item));
 }
 
 function createBulkGridDraft(item: FeedItem, platform: BulkPlatform): BulkGridDraft {
@@ -571,6 +561,9 @@ export function CatalogueWorkbench() {
   const [feedsList, setFeedsList] = useState<FeedOption[]>([]);
   const [destinationOptions, setDestinationOptions] = useState<CatalogueDestinationOption[]>([]);
   const [catalogueMarkets, setCatalogueMarkets] = useState<Market[]>([]);
+  const itemsRequest = useRef(0);
+  const scoreRequest = useRef(0);
+  const statsRequest = useRef(0);
   const [items, setItems] = useState<FeedItem[]>([]);
   const [locationSearch, setLocationSearch] = useState(() => (typeof window !== "undefined" ? window.location.search : ""));
   const originFeedId = useMemo(() => new URLSearchParams(locationSearch).get("fromFeed"), [locationSearch]);
@@ -896,6 +889,7 @@ export function CatalogueWorkbench() {
   /* eslint-disable react-hooks/exhaustive-deps */
   useEffect(() => {
     if (!selectedFeedId) {
+      itemsRequest.current += 1;
       setCatalogueScore(null);
       setItems([]);
       setTotalCount(0);
@@ -904,8 +898,18 @@ export function CatalogueWorkbench() {
       setLoading(false);
       return;
     }
+    // Invalidate immediately while the new search is still being debounced.
+    if (searchQuery.trim() !== debouncedSearchQuery) {
+      itemsRequest.current += 1;
+      setItems([]);
+      setLoading(true);
+      setLoadingMore(false);
+      return;
+    }
     void fetchItems(selectedFeedId, false, debouncedSearchQuery);
+    return () => { itemsRequest.current += 1; };
   }, [
+    searchQuery,
     activeSmartView,
     debouncedSearchQuery,
     filterBrand,
@@ -924,7 +928,9 @@ export function CatalogueWorkbench() {
 
   // The score describes the whole feed, independently of search and table filters.
   useEffect(() => {
+    setCatalogueScore(null);
     if (selectedFeedId) void fetchCatalogueScore(selectedFeedId);
+    return () => { scoreRequest.current += 1; };
   }, [selectedFeedId]);
 
   useEffect(() => {
@@ -932,7 +938,9 @@ export function CatalogueWorkbench() {
       setEnrichmentStats(null);
       return;
     }
+    setEnrichmentStats(null);
     void fetchEnrichmentStats(selectedFeedId);
+    return () => { statsRequest.current += 1; };
   }, [selectedFeedId]);
 
   useEffect(() => {
@@ -1012,6 +1020,7 @@ export function CatalogueWorkbench() {
   };
 
   const fetchCatalogueScore = async (feedId?: string | null) => {
+    const request = ++scoreRequest.current;
     try {
       setLoadingScore(true);
       const searchParams = new URLSearchParams();
@@ -1050,15 +1059,17 @@ export function CatalogueWorkbench() {
           conversion: { average: number; count: number };
         };
       }>(`/ingestion/catalogue/score${searchParams.toString() ? `?${searchParams.toString()}` : ""}`);
+      if (request !== scoreRequest.current) return;
       setCatalogueScore(response.data);
     } catch {
-      setCatalogueScore(null);
+      if (request === scoreRequest.current) setCatalogueScore(null);
     } finally {
-      setLoadingScore(false);
+      if (request === scoreRequest.current) setLoadingScore(false);
     }
   };
 
   const fetchEnrichmentStats = async (feedId: string) => {
+    const request = ++statsRequest.current;
     try {
       setLoadingStats(true);
       const response = await apiClient.get<{
@@ -1076,19 +1087,25 @@ export function CatalogueWorkbench() {
           aiUsageRate: number;
         };
       }>(`/ingestion/feeds/${feedId}/enrichment-stats?days=30`);
+      if (request !== statsRequest.current) return;
       setEnrichmentStats(response.data);
     } catch {
-      setEnrichmentStats(null);
+      if (request === statsRequest.current) setEnrichmentStats(null);
     } finally {
-      setLoadingStats(false);
+      if (request === statsRequest.current) setLoadingStats(false);
     }
   };
 
   const fetchItems = async (feedId: string, append: boolean, query?: string) => {
+    const request = ++itemsRequest.current;
     try {
       if (!append) {
         setLoading(true);
         setItems([]);
+        setTotalCount(0);
+        setHasMoreItems(false);
+        setLoadingMore(false);
+        setCatalogueSummary(null);
         setError(null);
         setSelectedItemIds([]);
       } else {
@@ -1134,6 +1151,7 @@ export function CatalogueWorkbench() {
         destination?: CatalogueDestinationContext | null;
       }>(`/ingestion/feeds/${feedId}/items?${searchParams.toString()}`);
 
+      if (request !== itemsRequest.current) return;
       const data = response.data;
       const rawItems = data.items || [];
       const total = typeof data.total === "number" ? data.total : rawItems.length;
@@ -1149,7 +1167,7 @@ export function CatalogueWorkbench() {
         const item = row as unknown as FeedItem & { imageurl?: string; updatedat?: string; createdat?: string };
         return {
           ...item,
-          price: item.price != null ? Number(item.price) : null,
+          price: productPrice(item.price),
           inventory: item.inventory != null ? Number(item.inventory) : null,
           imageUrl: item.imageUrl || item.imageurl || null,
           updatedAt: (item.updatedAt ?? item.updatedat ?? "") as string,
@@ -1170,12 +1188,15 @@ export function CatalogueWorkbench() {
         setSelectedDestinationContext(data.destination ?? null);
       }
     } catch (err: unknown) {
+      if (request !== itemsRequest.current) return;
       setError(getErrorMessage(err, "Erreur lors du chargement des produits"));
       if (!append) setItems([]);
       if (!append) setSelectedDestinationContext(null);
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (request === itemsRequest.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
 

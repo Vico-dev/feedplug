@@ -2790,7 +2790,8 @@ function registerIngestionRoutes(app, {
           }
         
           // Fusionner les champs personnalisés dans l'objet item principal
-          Object.assign(item, customFields);
+          // Canonical database values take precedence over raw imported fields.
+          Object.assign(item, { ...customFields, ...item });
           // Exposer additionalImages (tableau) depuis additional_image_link (string CSV ou tableau)
           const rawAdditional = customFields.additional_image_link ?? customFields.additionalImageLink;
           if (rawAdditional !== undefined && rawAdditional !== null) {

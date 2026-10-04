@@ -47,15 +47,10 @@ function hasText(value) {
 
 function hasRequiredOutputFields(item, { category = null } = {}) {
   const customFields = parseCustomFields(item?.customfields ?? item?.customFields);
-  const effectiveCategory = category
-    ?? customFields.product_type
-    ?? customFields.google_product_category
-    ?? customFields.category;
-  const description = item?.descriptionText
-    ?? item?.descriptiontext
-    ?? item?.descriptionHtml
-    ?? item?.descriptionhtml
-    ?? customFields.description;
+  // Match SQL COALESCE(NULLIF(BTRIM(...), '')) for historical empty fields.
+  const firstText = (...values) => values.find(hasText);
+  const effectiveCategory = category ?? firstText(customFields.product_type, customFields.google_product_category, customFields.category);
+  const description = firstText(item?.descriptionText, item?.descriptiontext, item?.descriptionHtml, item?.descriptionhtml, customFields.description);
   return Boolean(
     hasText(item?.title)
     && hasText(description)
@@ -64,7 +59,7 @@ function hasRequiredOutputFields(item, { category = null } = {}) {
     && hasText(item?.url ?? item?.link)
     && hasText(item?.brand)
     && hasText(effectiveCategory)
-    && hasText(item?.gtin ?? item?.mpn ?? item?.sku)
+    && hasText(firstText(item?.gtin, item?.mpn, item?.sku))
   );
 }
 

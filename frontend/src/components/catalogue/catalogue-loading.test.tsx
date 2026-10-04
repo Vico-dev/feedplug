@@ -79,3 +79,72 @@ it('restores filters, ordering and loaded rows, then saves the complete return c
   expect(params.get('sort')).toBe('price_asc');
   expect(params.get('smartView')).toBe('to_fix');
 });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+async function selectFeed(value: string) {
+  await act(async () => {
+    const select = container.querySelector('select[aria-label="Flux du catalogue"]') as HTMLSelectElement;
+    select.value = value; select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+it('ignores late products and score responses from the previous feed', async () => {
+  const oldItems = deferred<unknown>(); const oldScore = deferred<unknown>();
+  mocks.get.mockImplementation((url: string) => {
+    if (url === '/ingestion/feeds') return Promise.resolve({ data: feeds });
+    if (url.includes('/feed-a/items?')) return oldItems.promise;
+    if (url.includes('/score?feedId=feed-a')) return oldScore.promise;
+    if (url.includes('/items?')) return Promise.resolve({ data: { items: [{ id: 'b', title: 'Produit B', price: 20 }], total: 1 } });
+    if (url.includes('/score?feedId=feed-b')) return Promise.resolve({ data: { globalScore: 88 } });
+    return Promise.resolve({ data: null });
+  });
+  await render(); await selectFeed('feed-b');
+  expect(container.textContent).toContain('Produit B');
+  await act(async () => {
+    oldItems.resolve({ data: { items: [{ id: 'a', title: 'Ancien produit' }], total: 99 } });
+    oldScore.resolve({ data: { globalScore: 12 } });
+  });
+  expect(container.textContent).toContain('Produit B');
+  expect(container.textContent).not.toContain('Ancien produit');
+  expect(container.querySelector('summary')?.textContent).toContain('88/100');
+});
+it('ignores an old failure without ending the current loading state', async () => {
+  const oldItems = deferred<unknown>(); const newItems = deferred<unknown>();
+  mocks.get.mockImplementation((url: string) => {
+    if (url === '/ingestion/feeds') return Promise.resolve({ data: feeds });
+    if (url.includes('/feed-a/items?')) return oldItems.promise;
+    if (url.includes('/feed-b/items?')) return newItems.promise;
+    return Promise.resolve({ data: null });
+  });
+  await render(); await selectFeed('feed-b');
+  await act(async () => oldItems.reject(new Error('Ancienne erreur')));
+  expect(container.textContent).not.toContain('Ancienne erreur');
+  await act(async () => newItems.resolve({ data: { items: [{ id: 'b', title: 'Résultat courant' }], total: 1 } }));
+  expect(container.textContent).toContain('Résultat courant');
+});
+it('discards a search response when the search is cleared and the feed changes rapidly', async () => {
+  window.history.replaceState(null, '', '/catalogue?feed=feed-a&q=Digestion');
+  const oldSearch = deferred<unknown>();
+  mocks.get.mockImplementation((url: string) => {
+    if (url === '/ingestion/feeds') return Promise.resolve({ data: feeds });
+    if (url.includes('/items?') && url.includes('q=Digestion')) return oldSearch.promise;
+    if (url.includes('/items?')) return Promise.resolve({ data: { items: [{ id: 'b', title: 'Catalogue complet' }], total: 7856 } });
+    return Promise.resolve({ data: null });
+  });
+  await render();
+  await act(async () => {
+    const input = container.querySelector('input[placeholder="Rechercher par titre, SKU, marque..."]') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await selectFeed('feed-b');
+  await act(async () => { vi.advanceTimersByTime(500); });
+  await act(async () => oldSearch.resolve({ data: { items: [{ id: 'old', title: 'Recherche périmée' }], total: 80 } }));
+  expect(container.textContent).toContain('Catalogue complet');
+  expect(container.textContent).not.toContain('Recherche périmée');
+  expect(container.textContent).toContain('7856');
+});

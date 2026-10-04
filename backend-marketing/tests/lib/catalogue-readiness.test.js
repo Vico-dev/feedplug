@@ -38,3 +38,10 @@ test('la préparation catalogue exige les mêmes champs de sortie que l’audit'
   assert.match(missingRequiredOutputSql(), /price IS NULL/);
   assert.match(missingRequiredOutputSql(), /BTRIM\(sku\)/);
 });
+
+test('les champs historiques vides utilisent les mêmes replis que les compteurs SQL', () => {
+  assert.equal(hasRequiredOutputFields(validItem({
+    descriptionText: '', descriptionHtml: 'Description HTML', gtin: '', mpn: '',
+    customfields: { product_type: ' ', google_product_category: 'Beauté' },
+  })), true);
+});

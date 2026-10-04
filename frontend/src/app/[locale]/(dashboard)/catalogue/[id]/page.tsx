@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { productPrice, googleSelected, hasRequiredProductFields, requiredProductFields } from "@/lib/product-state";
 import { safeCatalogueReturn } from "@/lib/catalogue-context";
 import { useTranslations } from 'next-intl';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -615,7 +616,7 @@ export default function ProductDetailPage() {
       const itemData = itemResponse.data;
       // S'assurer que price est un nombre
       if (itemData.price !== null && itemData.price !== undefined) {
-        itemData.price = Number(itemData.price);
+        itemData.price = productPrice(itemData.price);
       }
       // S'assurer que inventory est un nombre
       if (itemData.inventory !== null && itemData.inventory !== undefined) {
@@ -649,7 +650,8 @@ export default function ProductDetailPage() {
       const customFields = parseProductCustomFields(itemData.customfields);
       itemData.customfields = customFields;
       itemData.customFields = customFields;
-      Object.assign(itemData, customFields);
+      // Keep canonical API fields (including nulls) ahead of raw import values.
+      Object.assign(itemData, { ...customFields, ...itemData });
       // Normaliser additionalImages si absent (depuis additional_image_link, string CSV ou tableau)
       if (!itemData.additionalImages?.length && (itemData.additional_image_link != null || (itemData.customfields as Record<string, unknown>)?.additional_image_link != null)) {
         const raw = itemData.additional_image_link ?? (itemData.customfields as Record<string, unknown>)?.additional_image_link;
@@ -820,19 +822,18 @@ export default function ProductDetailPage() {
   };
 
   const globalScore = productScore?.qualityScore ?? 0;
-  const isEligibleGoogle = !productScore?.blocking && globalScore >= 50;
+  const hasRequiredFields = hasRequiredProductFields(item as unknown as Record<string, unknown>);
   const scoreColor = globalScore >= 80 ? 'text-green-600' : globalScore >= 60 ? 'text-amber-600' : 'text-red-600';
   const scoreBg = globalScore >= 80 ? 'bg-green-50 border-green-500' : globalScore >= 60 ? 'bg-amber-50 border-amber-500' : 'bg-red-50 border-red-500';
   const dimensions = productScore?.dimensions ?? {};
 
-  const requiredChecklistEntries = getFieldStatusEntries(
-    productScore?.qualityDetails?.required,
-    { title: 'Titre', description: 'Description', image: 'Image', price: 'Prix', link: 'Lien produit', condition: 'Condition', availability: 'Disponibilité', id: 'ID' }
-  ).map((entry) => ({ ...entry, required: true }));
+  const requiredChecklistEntries = requiredProductFields(item as unknown as Record<string, unknown>)
+    .map((entry) => ({ ...entry, required: true }));
   const recommendedChecklistEntries = getFieldStatusEntries(
     productScore?.qualityDetails?.recommended,
     { brand: 'Marque', gtin: 'GTIN', mpn: 'MPN', google_product_category: 'Catégorie Google' }
-  ).map((entry) => ({ ...entry, required: false }));
+  ).filter(entry => !requiredChecklistEntries.some(required => required.field === entry.field))
+    .map((entry) => ({ ...entry, required: false }));
   const checklistEntries = [...requiredChecklistEntries, ...recommendedChecklistEntries];
   const missingRequiredCount = requiredChecklistEntries.filter((entry) => !entry.ok).length;
   const missingRecommendedCount = recommendedChecklistEntries.filter((entry) => !entry.ok).length;
@@ -960,7 +961,7 @@ export default function ProductDetailPage() {
   const googleCanActivate = outputSummary.google.connected;
   const amazonCanActivate = outputSummary.amazon.connected && outputSummary.amazon.channels.length > 0;
   const metaCanActivate = true;
-  const isGoogleActive = googleCanActivate && channelOverrides.google === true;
+  const isGoogleActive = googleCanActivate && googleSelected(channelOverrides);
   const isAmazonActive = amazonCanActivate && channelOverrides.amazon === true;
   const isMetaActive = metaCanActivate && channelOverrides.meta === true;
 
@@ -972,7 +973,7 @@ export default function ProductDetailPage() {
         isGoogleActive
           ? missingBlockingCount > 0
             ? 'Canal actif, mais la fiche doit encore corriger certains champs requis.'
-            : `Connecté${outputSummary.google.email ? ` (${outputSummary.google.email})` : ''}. Le produit peut partir dans le flux.`
+            : `Connecté${outputSummary.google.email ? ` (${outputSummary.google.email})` : ''}. Produit sélectionné pour les exports Google. L’acceptation est vérifiée dans les résultats du flux.`
           : googleCanActivate
             ? 'Canal disponible sur ce compte. Active-le pour inclure ce produit dans la diffusion Google.'
             : 'Connecte Google Merchant Center dans Flux pour activer ce canal.',
@@ -1336,7 +1337,7 @@ export default function ProductDetailPage() {
                     </Badge>
                   )}
                   <Badge variant="outline" className="bg-background">
-                    {isEligibleGoogle ? 'Prêt à diffuser' : 'À finaliser'}
+                    {hasRequiredFields ? 'Champs requis complets' : 'À finaliser'}
                   </Badge>
                 </div>
               </div>
@@ -1395,7 +1396,7 @@ export default function ProductDetailPage() {
                 <div className={cn('mt-2 text-4xl font-bold', scoreColor)}>{globalScore}</div>
                 <div className="text-sm text-muted-foreground">score produit / 100</div>
                 <div className={cn('mt-3 inline-flex rounded-full px-3 py-1 text-sm font-medium', scoreBg)}>
-                  {isEligibleGoogle ? 'Prêt à diffuser' : 'Corrections prioritaires requises'}
+                  {hasRequiredFields ? 'Champs requis complets' : 'Corrections prioritaires requises'}
                 </div>
 
                 <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -1531,7 +1532,7 @@ export default function ProductDetailPage() {
               </div>
               <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4">
                 <div className="text-xs uppercase tracking-wide text-muted-foreground">Statut</div>
-                <div className="mt-1 text-base font-semibold text-foreground">{isEligibleGoogle ? 'Prêt à diffuser' : 'À finaliser'}</div>
+                <div className="mt-1 text-base font-semibold text-foreground">{hasRequiredFields ? 'Champs requis complets' : 'À finaliser'}</div>
               </div>
             </div>
 
@@ -1539,7 +1540,7 @@ export default function ProductDetailPage() {
               <div className="space-y-4">
                 <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4 shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
                   <div className="mb-3 text-sm font-semibold text-foreground">Checklist produit</div>
-                  {productScore?.qualityDetails ? (
+                  {checklistEntries.length > 0 ? (
                     <div className="space-y-2">
                       {checklistEntries.map(({ field, label, ok, required }) => (
                         <button
