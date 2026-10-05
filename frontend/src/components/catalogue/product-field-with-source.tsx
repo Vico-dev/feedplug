@@ -9,6 +9,8 @@ export type FieldSource = "flux" | "custom";
 
 export interface ProductFieldWithSourceProps {
   label: string;
+  /** Direct editing for the product workspace; source remains recoverable. */
+  simpleEditing?: boolean;
   fluxValue: string | number | null | undefined;
   value: string | number | null | undefined;
   onChange: (value: string | number | null) => void;
@@ -39,6 +41,7 @@ function formatDisplayValue(
 
 export function ProductFieldWithSource({
   label,
+  simpleEditing = false,
   fluxValue,
   value,
   onChange,
@@ -54,6 +57,10 @@ export function ProductFieldWithSource({
   highlighted,
   onOptimize,
 }: ProductFieldWithSourceProps) {
+  const updateValue = (next: string | number | null) => {
+    if (simpleEditing) onSourceChange("custom");
+    onChange(next);
+  };
   const fluxDisplay = formatDisplayValue(fluxValue, type);
   const hasFluxValue = fluxDisplay !== "—";
 
@@ -69,7 +76,8 @@ export function ProductFieldWithSource({
       <div
         ref={fieldRef as React.RefObject<HTMLDivElement>}
         className={cn(
-          "rounded-md transition-all",
+          "min-w-0 rounded-md transition-all",
+          className,
           highlighted && "p-3 bg-amber-50 border-2 border-amber-500"
         )}
       >
@@ -95,19 +103,19 @@ export function ProductFieldWithSource({
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 text-sm text-foreground no-underline hover:underline"
           >
-            Voir le produit <ExternalLink className="w-3.5 h-3.5" />
+            {label.toLowerCase().includes("image") ? "Voir l’image" : "Voir le produit"} <ExternalLink className="w-3.5 h-3.5" />
           </a>
         ) : (
           <p
             className={cn(
-              "m-0 text-sm",
+              "m-0 break-words text-sm",
               str !== "—" ? "text-foreground" : "text-muted-foreground italic"
             )}
           >
             {str !== "—" ? str : "Non renseigné"}
           </p>
         )}
-        {str !== "—" && (
+        {!simpleEditing && str !== "—" && (
           <p className="m-0 mt-1 text-xs text-muted-foreground">
             {isFromFeed ? "Source : Flux marchand" : "Valeur enrichie par FeedPlug"}
           </p>
@@ -138,7 +146,7 @@ export function ProductFieldWithSource({
       )}
     >
       <label className="block text-sm font-medium text-muted-foreground">{label}</label>
-      <div className="flex gap-2 flex-wrap">
+      {!simpleEditing && <div className="flex gap-2 flex-wrap">
         <button
           type="button"
           onClick={() => {
@@ -172,15 +180,16 @@ export function ProductFieldWithSource({
         >
           Autre valeur
         </button>
-      </div>
-      {source === "flux" ? (
+      </div>}
+      {!simpleEditing && source === "flux" ? (
         <p className="text-sm text-muted-foreground bg-muted/50 rounded-md px-3 py-2 border border-border">
           {hasFluxValue ? fluxDisplay : "Aucune valeur dans le flux"}
         </p>
       ) : type === "textarea" ? (
         <textarea
+          aria-label={label}
           value={value != null ? String(value) : ""}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => updateValue(e.target.value)}
           placeholder={placeholder}
           rows={5}
           className={cn(
@@ -190,8 +199,9 @@ export function ProductFieldWithSource({
         />
       ) : selectOptions ? (
         <select
+          aria-label={label}
           value={value != null ? String(value) : ""}
-          onChange={(e) => onChange(e.target.value || null)}
+          onChange={(e) => updateValue(e.target.value || null)}
           className={cn(
             "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             inputClassName
@@ -206,6 +216,7 @@ export function ProductFieldWithSource({
         </select>
       ) : (
         <Input
+          aria-label={label}
           type={type}
           step={type === "number" ? "0.01" : undefined}
           value={
@@ -216,9 +227,9 @@ export function ProductFieldWithSource({
               : value ?? ""
           }
           onChange={(e) =>
-            onChange(
+            updateValue(
               type === "number"
-                ? (parseFloat(e.target.value) as number) || null
+                ? (e.target.value === "" ? null : parseFloat(e.target.value))
                 : e.target.value || null
             )
           }
@@ -226,6 +237,7 @@ export function ProductFieldWithSource({
           className={inputClassName}
         />
       )}
+      {simpleEditing && hasFluxValue && value !== fluxValue && <button type="button" className="text-xs text-muted-foreground underline underline-offset-4" onClick={() => { onSourceChange("flux"); onChange(fluxValue ?? null); }}>Rétablir la valeur importée</button>}
     </div>
   );
 }

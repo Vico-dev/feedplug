@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import { productPrice, googleSelected, hasRequiredProductFields, requiredProductFields } from "@/lib/product-state";
+import { productPrice, googleSelected, requiredProductFields } from "@/lib/product-state";
 import { safeCatalogueReturn } from "@/lib/catalogue-context";
 import { useTranslations } from 'next-intl';
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -9,7 +9,7 @@ import { useParams, usePathname, useRouter } from 'next/navigation';
 import * as Sentry from '@sentry/nextjs';
 import { FaAmazon, FaMeta, FaGoogle } from 'react-icons/fa6';
 import { apiClient } from '@/lib/api';
-import { ArrowLeft, Save, Package, Edit2, X, Sparkles, ChevronLeft, ChevronRight, ZoomIn, History, RotateCcw, Undo2, CheckCircle, AlertCircle, ChevronDown, Globe, Power, PowerOff, Settings2 } from 'lucide-react';
+import { ArrowLeft, Save, Package, Edit2, X, Sparkles, ChevronLeft, ChevronRight, History, RotateCcw, Undo2, CheckCircle, AlertCircle, Globe, Power, PowerOff, Settings2 } from 'lucide-react';
 import { ProductAiOptimizationModal } from '@/components/optimization/product-ai-optimization-modal';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -27,6 +27,7 @@ import type { FieldSource } from '@/components/catalogue';
 import { Chart } from '@/components/ui/chart';
 import { getFeedReturnHref, withFeedReturn } from "@/lib/feed-return";
 import { ReturnToFeed } from "@/components/catalogue/return-to-feed";
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 
 interface FieldStatus {
@@ -204,10 +205,6 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function stripHtml(value: string | null | undefined): string {
-  return (value || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
 function formatEnrichmentValue(value: unknown): string {
   if (value == null || value === '') return '—';
   if (typeof value === 'string' || typeof value === 'number') return String(value);
@@ -275,12 +272,6 @@ function getFieldStatusEntries(
   }));
 }
 
-function hasFieldValue(value: unknown): boolean {
-  if (value == null) return false;
-  if (typeof value === 'string') return value.trim().length > 0;
-  return true;
-}
-
 export default function ProductDetailPage() {
   const t = useTranslations('dashboard');
   const params = useParams();
@@ -291,6 +282,7 @@ export default function ProductDetailPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'donnees' | 'diffusion' | 'historique'>('donnees');
   const [isEditing, setIsEditing] = useState(false);
   const [productScore, setProductScore] = useState<ProductScoreData | null>(null);
   const [highlightedField, setHighlightedField] = useState<string | null>(null);
@@ -314,7 +306,6 @@ export default function ProductDetailPage() {
   const [channelOverrides, setChannelOverrides] = useState<Record<string, boolean>>({});
   /** Toast : { message, type: 'success' | 'error' } */
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
-  const [optimizerMenuOpen, setOptimizerMenuOpen] = useState(false);
   const [savingChannels, setSavingChannels] = useState(false);
   const [destinationActivations, setDestinationActivations] = useState<ProductDestinationActivation[]>([]);
   const [destinationActivationSummary, setDestinationActivationSummary] = useState<{ totalDestinations: number; activeDestinations: number; marketCount: number } | null>(null);
@@ -352,7 +343,7 @@ export default function ProductDetailPage() {
     scoring: useRef<HTMLDivElement>(null),
     conformite: useRef<HTMLDivElement>(null),
     donnees: useRef<HTMLDivElement>(null),
-    enrichissement: useRef<HTMLDivElement>(null),
+    enrichissement: useRef<HTMLDetailsElement>(null),
     diffusion: useRef<HTMLDivElement>(null),
     historique: useRef<HTMLDivElement>(null),
   };
@@ -602,9 +593,9 @@ export default function ProductDetailPage() {
     }
   };
 
-  const fetchItem = useCallback(async (): Promise<ProductScoreData | null> => {
+  const fetchItem = useCallback(async (background = false): Promise<ProductScoreData | null> => {
     try {
-      setLoading(true);
+      if (!background) setLoading(true);
       setError(null);
       const [itemResponse, scoreResponse] = await Promise.all([
         apiClient.get<FeedItem>(`/ingestion/items/${params.id}`),
@@ -674,9 +665,10 @@ export default function ProductDetailPage() {
     } catch (err: unknown) {
       console.error('Error fetching item:', err);
       Sentry.captureException(err, { tags: { area: 'product.load', itemId: String(params.id) } });
+      if (background) throw err;
       setError(getErrorMessage(err, 'Erreur lors du chargement du produit'));
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
     return null;
   }, [params.id, refreshSignedLifestyleUrls, scheduleSupplementalDataLoad]);
@@ -689,11 +681,6 @@ export default function ProductDetailPage() {
   const openImageViewer = (index: number) => {
     setCurrentImageIndex(index);
     setImageViewerOpen(true);
-  };
-
-  // Fonction pour fermer la visionneuse
-  const closeImageViewer = () => {
-    setImageViewerOpen(false);
   };
 
   // Liste complète des images (principale + supplémentaires + lifestyle) pour la visionneuse
@@ -734,18 +721,36 @@ export default function ProductDetailPage() {
     }
   };
 
-  const scrollToField = (fieldName: string) => {
-    const fieldRef = fieldRefs[fieldName as keyof typeof fieldRefs];
-    if (fieldRef?.current) {
-      setHighlightedField(fieldName);
-      fieldRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      setTimeout(() => setHighlightedField(null), 2000);
+  const revealSection = (element: HTMLElement | null, block: ScrollLogicalPosition = 'start') => {
+    if (!element) return;
+    // A field may live inside a collapsed group. Open it before scrolling.
+    let parent: HTMLElement | null = element.parentElement;
+    while (parent) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+      parent = parent.parentElement;
     }
+    element.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block });
+  };
+
+  const scrollToField = (fieldName: string) => {
+    const field = fieldName === 'link' ? 'url' : fieldName;
+    setActiveTab('donnees');
+    setIsEditing(true);
+    setHighlightedField(field);
+    setFieldSources(prev => ({ ...prev, [field === 'image' ? 'imageUrl' : field]: 'custom' }));
+    requestAnimationFrame(() => {
+      const target = fieldRefs[field as keyof typeof fieldRefs]?.current;
+      revealSection(target, 'center');
+      target?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select')?.focus({ preventScroll: true });
+    });
+    setTimeout(() => setHighlightedField(null), 2000);
   };
 
   const scrollToSection = (sectionId: keyof typeof sectionRefs) => {
-    const ref = sectionRefs[sectionId];
-    if (ref?.current) ref.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (sectionId === 'historique') setActiveTab('historique');
+    else if (sectionId === 'diffusion') setActiveTab('diffusion');
+    else setActiveTab('donnees');
+    requestAnimationFrame(() => revealSection(sectionRefs[sectionId]?.current));
   };
 
   /** Ouvre l'optimisation IA unifiée ou scroll vers Enrichissement pour les champs techniques. */
@@ -761,19 +766,23 @@ export default function ProductDetailPage() {
   };
 
   const handleSave = async () => {
-    if (!item) return;
+    if (!item || saving) return;
+    let persisted = false;
     try {
       setSaving(true);
       setError(null);
       await apiClient.put(`/ingestion/items/${item.id}`, editedItem);
-      await fetchItem();
+      persisted = true;
+      await fetchItem(true);
       setIsEditing(false);
       setToast({ type: 'success', message: t('common.modificationsSaved') });
       setTimeout(() => setToast(null), 4000);
     } catch (err: unknown) {
       console.error('Error saving item:', err);
       Sentry.captureException(err, { tags: { area: 'product.save', itemId: String(item?.id) } });
-      const message = getErrorMessage(err, t('common.errorRecording'));
+      const message = persisted
+        ? 'Les modifications ont été enregistrées, mais la fiche n’a pas pu être actualisée. Rechargez la page pour vérifier les valeurs.'
+        : getErrorMessage(err, t('common.errorRecording'));
       setError(message);
       setToast({ type: 'error', message });
       setTimeout(() => setToast(null), 5000);
@@ -785,6 +794,7 @@ export default function ProductDetailPage() {
   const handleCancel = () => {
     if (item) {
       setEditedItem(item);
+      setFieldSources({});
     }
     setIsEditing(false);
   };
@@ -822,9 +832,6 @@ export default function ProductDetailPage() {
   };
 
   const globalScore = productScore?.qualityScore ?? 0;
-  const hasRequiredFields = hasRequiredProductFields(item as unknown as Record<string, unknown>);
-  const scoreColor = globalScore >= 80 ? 'text-green-600' : globalScore >= 60 ? 'text-amber-600' : 'text-red-600';
-  const scoreBg = globalScore >= 80 ? 'bg-green-50 border-green-500' : globalScore >= 60 ? 'bg-amber-50 border-amber-500' : 'bg-red-50 border-red-500';
   const dimensions = productScore?.dimensions ?? {};
 
   const requiredChecklistEntries = requiredProductFields(item as unknown as Record<string, unknown>)
@@ -834,52 +841,13 @@ export default function ProductDetailPage() {
     { brand: 'Marque', gtin: 'GTIN', mpn: 'MPN', google_product_category: 'Catégorie Google' }
   ).filter(entry => !requiredChecklistEntries.some(required => required.field === entry.field))
     .map((entry) => ({ ...entry, required: false }));
-  const checklistEntries = [...requiredChecklistEntries, ...recommendedChecklistEntries];
   const missingRequiredCount = requiredChecklistEntries.filter((entry) => !entry.ok).length;
-  const missingRecommendedCount = recommendedChecklistEntries.filter((entry) => !entry.ok).length;
   const recommendationMessages = (productScore?.qualityDetails?.recommendations ?? productScore?.qualityDetails?.issues ?? []).slice(0, 6);
-  const sourceCustomFields = parseProductCustomFields(item.customfields);
-  const currentDescription = stripHtml(String(
-    editedItem.descriptionText
-    || item.descriptionText
-    || item.descriptionHtml
-    || sourceCustomFields.description
-    || ''
-  ));
-  const optimizedContentInfo = item ? getPreferredOptimizedPlatformContent(item.customfields, 'gmc') : null;
-  const effectiveDescription = stripHtml(optimizedContentInfo?.description ?? currentDescription);
-  const descriptionPreview = effectiveDescription.length > 240 ? `${effectiveDescription.slice(0, 240)}…` : effectiveDescription;
+  const optimizedContentInfo = getPreferredOptimizedPlatformContent(item.customfields, 'gmc');
   const optimizedHighlights = optimizedContentInfo?.highlights ?? [];
-  const lifestyle = (item as { _lifestyleImageUrls?: Record<string, string | null> })._lifestyleImageUrls;
-  const lifestyleUrls = lifestyle ? [...new Set(Object.values(lifestyle).filter((u): u is string => !!u && typeof u === 'string'))] : [];
-  const galleryImages = [...(item.additionalImages || []), ...lifestyleUrls];
-  const nextMilestone = globalScore < 70 ? 70 : globalScore < 80 ? 80 : 90;
-  const scoreGap = Math.max(nextMilestone - globalScore, 0);
   const mappedFieldCount = Object.keys(item.feed?.mappingJson || item.feed?.mappingjson || {}).length;
   const enrichmentOpportunityCount = enrichmentAnalysis?.enrichedFieldsCount ?? 0;
   const enrichmentAlertsCount = enrichmentAnalysis?.alertsCount ?? 0;
-  const technicalEnrichmentFields = ['brand', 'gtin', 'mpn', 'google_product_category', 'product_type', 'availability']
-    .filter((field) => {
-      if (!enrichmentAnalysis?.enrichments || !(field in enrichmentAnalysis.enrichments)) return false;
-      const currentValue =
-        field === 'google_product_category'
-          ? (editedItem as Record<string, unknown>).google_product_category ?? editedItem.googleProductCategory ?? (item as Record<string, unknown>).google_product_category ?? item.googleProductCategory
-          : (editedItem as Record<string, unknown>)[field] ?? (item as Record<string, unknown>)[field];
-      return !hasFieldValue(currentValue);
-    });
-  const technicalEnrichmentLabels = technicalEnrichmentFields
-    .map((field) => ({
-      brand: 'marque',
-      gtin: 'GTIN',
-      mpn: 'MPN',
-      google_product_category: 'catégorie Google',
-      product_type: 'type produit',
-      availability: 'disponibilité',
-    }[field] || field))
-    .slice(0, 3);
-  const hasOptimizedMerchantCopy = Boolean(optimizedContentInfo?.title || optimizedContentInfo?.description);
-  const needsMerchantCopy = !effectiveDescription || effectiveDescription.length < 240 || (!hasOptimizedMerchantCopy && (dimensions.seo ?? globalScore) < 70);
-  const needsAiHighlights = optimizedHighlights.length === 0;
   const optimizedPlatformsRaw =
     item.customfields && typeof item.customfields === 'object' && (item.customfields as Record<string, unknown>).optimized && typeof (item.customfields as Record<string, unknown>).optimized === 'object'
       ? ((item.customfields as Record<string, unknown>).optimized as Record<string, unknown>)
@@ -1119,62 +1087,6 @@ export default function ProductDetailPage() {
         summary,
       };
     });
-  const scoreFastTrackActions = [
-    needsMerchantCopy
-      ? {
-          key: 'merchant-copy',
-          title: effectiveDescription ? 'Optimiser le titre et la description' : 'Générer le texte marchand',
-          detail: effectiveDescription
-            ? 'Le contenu existe mais peut mieux soutenir le SEO, la compréhension produit et la conversion.'
-            : 'Le produit manque encore de contexte éditorial. L’IA peut produire une base exploitable tout de suite.',
-          impact: 'Fort impact',
-          channel: 'IA texte',
-          actionLabel: 'Tout optimiser avec l’IA',
-          onClick: () => { setAiDestinationId(null); setAutoGenerateAiOnOpen(true); setShowAiOptimizationModal(true); },
-        }
-      : null,
-    technicalEnrichmentFields.length > 0
-      ? {
-          key: 'technical-enrichment',
-          title: `Compléter ${technicalEnrichmentFields.length} champ${technicalEnrichmentFields.length > 1 ? 's' : ''} technique${technicalEnrichmentFields.length > 1 ? 's' : ''}`,
-          detail: `FeedPlug peut compléter automatiquement ${technicalEnrichmentLabels.join(', ')}${technicalEnrichmentFields.length > technicalEnrichmentLabels.length ? '…' : ''}.`,
-          impact: technicalEnrichmentFields.length >= 2 ? 'Impact direct' : 'Gain rapide',
-          channel: 'IA enrichissement',
-          actionLabel: 'Compléter via IA',
-          onClick: () => { void handleEnrich(technicalEnrichmentFields); },
-        }
-      : enrichmentOpportunityCount > 0
-        ? {
-            key: 'open-enrichment',
-            title: 'Revoir les suggestions d’enrichissement',
-            detail: 'Des champs peuvent encore être complétés automatiquement avant diffusion.',
-            impact: 'Gain rapide',
-            channel: 'IA enrichissement',
-            actionLabel: 'Voir les suggestions',
-            onClick: () => scrollToSection('enrichissement'),
-          }
-        : null,
-    needsAiHighlights
-      ? {
-          key: 'highlights',
-          title: 'Créer des highlights IA',
-          detail: 'Ajoute des arguments de vente réutilisables sur les canaux de diffusion et dans la fiche.',
-          impact: 'Gain additionnel',
-          channel: 'IA diffusion',
-          actionLabel: 'Générer les highlights',
-          onClick: () => { setAiDestinationId(null); setAutoGenerateAiOnOpen(false); setShowAiOptimizationModal(true); },
-        }
-      : null,
-  ].filter((entry): entry is {
-    key: string;
-    title: string;
-    detail: string;
-    impact: string;
-    channel: string;
-    actionLabel: string;
-    onClick: () => void;
-  } => !!entry);
-  const primaryFastTrackAction = scoreFastTrackActions[0] ?? null;
 
   return (
     <PageLayout>
@@ -1214,6 +1126,7 @@ export default function ProductDetailPage() {
         <div className="flex flex-wrap items-stretch justify-end gap-2">
           {isEditing ? (
             <>
+              <span className="self-center text-xs text-muted-foreground">{JSON.stringify(editedItem) !== JSON.stringify(item) ? 'Modifications non enregistrées' : 'Mode édition'}</span>
               <Button onClick={handleCancel} variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal text-left">
                 <X className="w-4 h-4 mr-2" />
                 Annuler
@@ -1225,24 +1138,10 @@ export default function ProductDetailPage() {
             </>
           ) : (
             <>
-              <div className="relative z-20">
-                <Button onClick={() => setOptimizerMenuOpen((o) => !o)} variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal text-left">
-                  <Sparkles className="w-4 h-4 mr-2" />
-                  Optimiser <ChevronDown className="w-3.5 h-3.5 ml-1" />
-                </Button>
-                {optimizerMenuOpen && (
-                  <>
-                    <div className="absolute right-0 top-full mt-1 min-w-[220px] rounded-md border border-border bg-background py-1 shadow-lg z-20">
-                      <button type="button" className="w-full px-3 py-2 text-left text-sm leading-5 hover:bg-muted" onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(true); setShowAiOptimizationModal(true); setOptimizerMenuOpen(false); }}>Tout optimiser avec l&apos;IA</button>
-                      <button type="button" className="w-full px-3 py-2 text-left text-sm leading-5 hover:bg-muted" onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(false); setShowAiOptimizationModal(true); setOptimizerMenuOpen(false); }}>Ouvrir l&apos;atelier IA</button>
-                      <button type="button" className="w-full px-3 py-2 text-left text-sm leading-5 hover:bg-muted" onClick={() => { scrollToSection('enrichissement'); setOptimizerMenuOpen(false); }}>Aller à l&apos;enrichissement</button>
-                      <button type="button" className="w-full px-3 py-2 text-left text-sm leading-5 hover:bg-muted" onClick={() => { void handleEnrich(); setOptimizerMenuOpen(false); }}>Compléter les champs techniques</button>
-                    </div>
-                    <div className="fixed inset-0 z-10" onClick={() => setOptimizerMenuOpen(false)} aria-hidden />
-                  </>
-                )}
-              </div>
-              <Button onClick={() => setIsEditing(true)} size="sm" className="h-auto min-h-9 whitespace-normal text-left">
+              <Button onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(false); setShowAiOptimizationModal(true); }} variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal text-left">
+                <Sparkles className="mr-2 h-4 w-4" /> Optimiser avec l’IA
+              </Button>
+              <Button onClick={() => { setIsEditing(true); scrollToSection('donnees'); }} size="sm" className="h-auto min-h-9 whitespace-normal text-left">
                 <Edit2 className="w-4 h-4 mr-2" />
                 Modifier
               </Button>
@@ -1257,335 +1156,49 @@ export default function ProductDetailPage() {
         </Alert>
       )}
 
-      <Card className="mb-6 overflow-hidden border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
-        <CardContent className="p-0">
-          <div className="grid gap-0 xl:grid-cols-[320px_1fr_320px]">
-            <div className="border-b border-border bg-[var(--paper)] p-5 xl:border-b-0 xl:border-r">
-              <div className="overflow-hidden rounded-xl border border-border bg-background">
-                {item.imageUrl ? (
-                  <img
-                    src={item.imageUrl}
-                    alt={item.title || 'Produit'}
-                    className="aspect-square w-full object-cover"
-                    onClick={() => openImageViewer(0)}
-                  />
-                ) : (
-                  <div className="flex aspect-square items-center justify-center bg-muted">
-                    <Package className="h-12 w-12 text-muted-foreground" />
-                  </div>
-                )}
-              </div>
-              <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
-                <Button type="button" className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-center leading-5" onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(true); setShowAiOptimizationModal(true); }}>
-                  <Sparkles className="mr-2 h-4 w-4" />
-                  Tout optimiser avec l&apos;IA
-                </Button>
-                {item.imageUrl && (
-                  <Button type="button" variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-center leading-5" onClick={() => openImageViewer(0)}>
-                    <ZoomIn className="mr-2 h-4 w-4" />
-                    Voir l&apos;image
-                  </Button>
-                )}
-              </div>
-              {galleryImages.length > 0 && (
-                <div className="mt-4">
-                  <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Galerie produit</span>
-                    <span>{galleryImages.length} visuel{galleryImages.length > 1 ? 's' : ''}</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 2xl:grid-cols-4">
-                    {galleryImages.slice(0, 4).map((img, idx) => (
-                      <button
-                        key={`${img}-${idx}`}
-                        type="button"
-                        className="overflow-hidden rounded-lg border border-border"
-                        onClick={() => {
-                          const viewerIndex = allImagesForViewer.indexOf(img);
-                          setCurrentImageIndex(viewerIndex >= 0 ? viewerIndex : idx + 1);
-                          setImageViewerOpen(true);
-                        }}
-                      >
-                        <img src={img} alt={`${item.title || 'Produit'} ${idx + 2}`} className="aspect-square w-full object-cover" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-5 p-6">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                  <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">Fiche produit</p>
-                  <h1 className="text-2xl font-bold leading-tight text-foreground">{item.title || 'Sans titre'}</h1>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {(editedItem.availability ?? item.availability) && (
-                    <Badge className={cn(
-                      'border-0',
-                      (editedItem.availability ?? item.availability) === 'in stock'
-                        ? 'bg-green-100 text-green-800'
-                        : (editedItem.availability ?? item.availability) === 'out of stock'
-                          ? 'bg-red-100 text-red-800'
-                          : 'bg-muted text-muted-foreground'
-                    )}>
-                      {(editedItem.availability ?? item.availability) === 'in stock'
-                        ? 'En stock'
-                        : (editedItem.availability ?? item.availability) === 'out of stock'
-                          ? 'Rupture'
-                          : String(editedItem.availability ?? item.availability)}
-                    </Badge>
-                  )}
-                  <Badge variant="outline" className="bg-background">
-                    {hasRequiredFields ? 'Champs requis complets' : 'À finaliser'}
-                  </Badge>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {item.brand && <Badge variant="outline" className="bg-background">Marque : {item.brand}</Badge>}
-                {item.sku && <Badge variant="outline" className="bg-background">SKU : {item.sku}</Badge>}
-                {(editedItem.price ?? item.price) != null && (
-                  <Badge variant="outline" className="bg-background">
-                    Prix : {`${Number(editedItem.price ?? item.price).toFixed(2)} ${editedItem.currency ?? item.currency ?? 'EUR'}`}
-                  </Badge>
-                )}
-                <Badge variant="outline" className="bg-background">
-                  Stock : {(editedItem.inventory ?? item.inventory) != null ? String(editedItem.inventory ?? item.inventory) : 'Non renseigné'}
-                </Badge>
-                <Badge variant="outline" className="bg-background">
-                  Visuels : {1 + galleryImages.length}
-                </Badge>
-              </div>
-
-              {descriptionPreview && (
-                <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4">
-                  <div className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Résumé marchand</div>
-                  <p className="text-sm leading-6 text-foreground">{descriptionPreview}</p>
-                </div>
-              )}
-
-              {optimizedHighlights.length > 0 && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
-                  <div className="mb-3 flex items-center justify-between gap-3">
-                    <div>
-                      <div className="text-xs uppercase tracking-wide text-emerald-700">Highlights IA</div>
-                      <p className="text-sm text-emerald-900">
-                        Arguments actuellement retenus pour la diffusion
-                        {optimizedContentInfo ? ` (${optimizedContentInfo.platform.toUpperCase()})` : ''}.
-                      </p>
-                    </div>
-                    <Button type="button" variant="outline" size="sm" onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(false); setShowAiOptimizationModal(true); }}>
-                      Modifier
-                    </Button>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {optimizedHighlights.slice(0, 6).map((highlight) => (
-                      <div key={highlight} className="rounded-lg bg-white/80 px-3 py-2 text-sm text-foreground">
-                        {highlight}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="border-t border-border bg-[var(--paper)] p-6 xl:border-l xl:border-t-0">
-              <div className="rounded-2xl border border-border/80 bg-background p-5 shadow-[0_8px_22px_rgba(15,23,42,0.03)]">
-                <div className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">Cockpit produit</div>
-                <div className={cn('mt-2 text-4xl font-bold', scoreColor)}>{globalScore}</div>
-                <div className="text-sm text-muted-foreground">score produit / 100</div>
-                <div className={cn('mt-3 inline-flex rounded-full px-3 py-1 text-sm font-medium', scoreBg)}>
-                  {hasRequiredFields ? 'Champs requis complets' : 'Corrections prioritaires requises'}
-                </div>
-
-                <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                  <div className="rounded-xl border border-border bg-[var(--paper)] px-3 py-3">
-                    <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Blocages requis</div>
-                    <div className="mt-1 text-lg font-semibold text-foreground">{missingRequiredCount}</div>
-                  </div>
-                  <div className="rounded-xl border border-border bg-[var(--paper)] px-3 py-3">
-                    <div className="text-[11px] uppercase tracking-wide text-muted-foreground">À enrichir</div>
-                    <div className="mt-1 text-lg font-semibold text-foreground">{missingRecommendedCount}</div>
-                  </div>
-                </div>
-
-                <div className="mt-5 rounded-xl border border-border bg-[var(--paper)] p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-xs uppercase tracking-wide text-muted-foreground">Prochaine action recommandée</div>
-                      <p className="mt-1 text-sm text-foreground">
-                        {scoreGap > 0
-                          ? `Pour viser ${nextMilestone}/100, commence par les actions qui font le plus progresser cette fiche.`
-                          : 'Le score est déjà solide. L’IA peut encore affiner la fiche et la diffusion.'}
-                      </p>
-                    </div>
-                    <div className="rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground">
-                      {scoreGap > 0 ? `Cap +${scoreGap} pts` : 'Optimisation fine'}
-                    </div>
-                  </div>
-
-                  <div className="mt-4 space-y-3">
-                    {primaryFastTrackAction ? (
-                      <div className="rounded-xl border border-border bg-background px-3 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-full bg-slate-950 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white">
-                            {primaryFastTrackAction.channel}
-                          </span>
-                          <span className="rounded-full border border-border px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
-                            {primaryFastTrackAction.impact}
-                          </span>
-                        </div>
-                        <div className="mt-3 text-sm font-semibold text-foreground">{primaryFastTrackAction.title}</div>
-                        <div className="mt-1 text-sm text-muted-foreground">{primaryFastTrackAction.detail}</div>
-                        <Button
-                          type="button"
-                          size="sm"
-                          className="mt-3 h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-left leading-5"
-                          onClick={primaryFastTrackAction.onClick}
-                          disabled={enriching && primaryFastTrackAction.key === 'technical-enrichment'}
-                        >
-                          <Sparkles className="mr-2 h-4 w-4" />
-                          {primaryFastTrackAction.actionLabel}
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="rounded-xl border border-green-200 bg-green-50 px-3 py-3 text-sm text-green-900">
-                        Les leviers IA principaux sont déjà exploités. Concentre-toi surtout sur les ajustements fins et la diffusion.
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-4 grid gap-2">
-                    <Button variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-left leading-5" onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(true); setShowAiOptimizationModal(true); }}>
-                      <Sparkles className="mr-2 h-4 w-4" />
-                      Tout optimiser avec l&apos;IA
-                    </Button>
-                    <Button variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-left leading-5" onClick={() => { setIsEditing(true); scrollToSection('donnees'); }}>
-                      <Edit2 className="mr-2 h-4 w-4" />
-                      Modifier manuellement les champs
-                    </Button>
-                    <Button variant="outline" className="h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-left leading-5" onClick={() => scrollToSection('enrichissement')}>
-                      Completer les champs techniques
-                    </Button>
-                  </div>
-                  {!productScore && !loading && (
-                    <Button
-                      variant="outline"
-                      className="mt-2 h-auto min-h-11 w-full whitespace-normal px-3 py-2 text-left leading-5"
-                      onClick={async () => {
-                        try {
-                          const response = await apiClient.get<ProductScoreData>(`/ingestion/items/${params.id}/score`);
-                          if (response?.data) setProductScore(normalizeProductScore(response.data));
-                        } catch (err) {
-                          Sentry.captureException(err, { tags: { area: 'product.score', itemId: String(params.id) } });
-                          setToast({ type: 'error', message: t('catalogue.errorScore') });
-                          setTimeout(() => setToast(null), 5000);
-                        }
-                      }}
-                    >
-                      Recalculer le score
-                    </Button>
-                  )}
-                </div>
-
-                <div className="mt-6">
-                  <div className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">Accès rapide</div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {[
-                      { id: 'conformite' as const, label: 'Blocages et diffusion' },
-                      { id: 'donnees' as const, label: 'Données' },
-                      { id: 'enrichissement' as const, label: 'Enrichissement' },
-                      { id: 'historique' as const, label: 'Historique' },
-                    ].map(({ id, label }) => (
-                      <Button key={id} type="button" variant="outline" size="sm" className="h-auto min-h-10 justify-start whitespace-normal px-3 py-2 text-left leading-5" onClick={() => scrollToSection(id)}>
-                        {label}
-                      </Button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
+      <section className="flex items-start gap-4 border-b border-border py-6 sm:gap-6" aria-label="Produit">
+        <button type="button" aria-label="Ouvrir la galerie produit" disabled={!allImagesForViewer.length} onClick={() => openImageViewer(0)} className="h-24 w-24 shrink-0 overflow-hidden rounded-xl border border-border bg-white transition-opacity hover:opacity-80 sm:h-28 sm:w-28">
+          {item.imageUrl ? <img src={item.imageUrl} alt={item.title || 'Produit'} className="h-full w-full object-contain" /> : <Package className="mx-auto h-8 w-8 text-muted-foreground" />}
+        </button>
+        <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-semibold leading-snug text-foreground sm:text-2xl">{item.title || 'Sans titre'}</h1>
+          <p className="mt-2 break-words text-sm text-muted-foreground">{[item.brand, item.sku].filter(Boolean).join(' · ')}</p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+            <span className="font-semibold">{item.price != null ? `${Number(item.price).toFixed(2)} ${item.currency || 'EUR'}` : 'Prix non renseigné'}</span>
+            <span className="text-muted-foreground">{item.availability === 'in stock' || item.availability === 'in_stock' ? 'En stock' : item.availability === 'out of stock' || item.availability === 'out_of_stock' ? 'Rupture de stock' : item.availability || 'Disponibilité non renseignée'}</span>
+            {allImagesForViewer.length > 0 && <button type="button" className="text-muted-foreground underline underline-offset-4 hover:text-foreground" onClick={() => openImageViewer(0)}>{allImagesForViewer.length} visuel{allImagesForViewer.length > 1 ? 's' : ''}</button>}
           </div>
-        </CardContent>
-      </Card>
+        </div>
+      </section>
 
-      <div ref={sectionRefs.conformite} className="mb-6">
-        <Card className="border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
-          <CardHeader>
-            <CardTitle className="text-lg">Blocages et diffusion</CardTitle>
-            <CardDescription>Une seule zone pour voir ce qui bloque, où le produit peut partir, et quoi corriger ensuite.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            <div className="grid gap-3 md:grid-cols-4">
-              <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4">
-                <div className="text-xs uppercase tracking-wide text-muted-foreground">Score</div>
-                <div className="mt-1 text-2xl font-semibold text-foreground">{globalScore}/100</div>
-              </div>
-              <div className="rounded-xl border border-red-200 bg-red-50/70 p-4">
-                <div className="text-xs uppercase tracking-wide text-red-700">Requis manquants</div>
-                <div className="mt-1 text-2xl font-semibold text-red-900">{missingRequiredCount}</div>
-              </div>
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-                <div className="text-xs uppercase tracking-wide text-amber-700">À enrichir</div>
-                <div className="mt-1 text-2xl font-semibold text-amber-900">{missingRecommendedCount}</div>
-              </div>
-              <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4">
-                <div className="text-xs uppercase tracking-wide text-muted-foreground">Statut</div>
-                <div className="mt-1 text-base font-semibold text-foreground">{hasRequiredFields ? 'Champs requis complets' : 'À finaliser'}</div>
-              </div>
-            </div>
+      <section ref={sectionRefs.conformite} aria-label="Préparation du produit" className="border-b border-border py-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <span className="font-medium">{missingRequiredCount ? 'À compléter avant diffusion' : 'Champs requis complets'}</span>
+          {requiredChecklistEntries.filter(entry => !entry.ok).map(entry => (
+            <button key={entry.field} type="button" onClick={() => scrollToField(entry.field)} className="rounded-md bg-red-50 px-3 py-1.5 text-sm text-red-700 transition-colors hover:bg-red-100">Compléter : {entry.label} →</button>
+          ))}
+          {!missingRequiredCount && <span className="text-muted-foreground">L’acceptation par les canaux se vérifie dans Diffusion.</span>}
+        </div>
+        {(recommendedChecklistEntries.some(entry => !entry.ok) || recommendationMessages.length > 0) && <details className="mt-3 text-sm">
+          <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Améliorations conseillées</summary>
+          <div className="mt-2 space-y-2">
+            {recommendedChecklistEntries.filter(entry => !entry.ok).map(entry => <button key={entry.field} type="button" className="block text-sm underline underline-offset-4" onClick={() => scrollToField(entry.field)}>Compléter : {entry.label}</button>)}
+            {recommendationMessages.map((rec, index) => <div key={index} className="flex items-start justify-between gap-3"><span>{rec.message}</span>{rec.field && <button type="button" className="shrink-0 underline underline-offset-4" onClick={() => scrollToField(rec.field!)}>Voir le champ</button>}</div>)}
+          </div>
+        </details>}
+      </section>
 
-            <div className="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.9fr)]">
-              <div className="space-y-4">
-                <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4 shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
-                  <div className="mb-3 text-sm font-semibold text-foreground">Checklist produit</div>
-                  {checklistEntries.length > 0 ? (
-                    <div className="space-y-2">
-                      {checklistEntries.map(({ field, label, ok, required }) => (
-                        <button
-                          key={field}
-                          type="button"
-                          onClick={() => !ok && scrollToField(field === 'description' ? 'description' : field === 'image' ? 'image' : field)}
-                          className={cn(
-                            'flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-3 text-left transition-colors',
-                            ok ? 'border-green-200 bg-green-50/60' : required ? 'border-red-200 bg-red-50/70 hover:bg-red-100/70' : 'border-amber-200 bg-amber-50/70 hover:bg-amber-100/70'
-                          )}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className={ok ? 'text-green-700' : required ? 'text-red-700' : 'text-amber-700'}>{ok ? '✓' : '•'}</span>
-                            <span className="text-sm font-medium text-foreground break-words">{label}</span>
-                            {required && <Badge variant="outline" className="text-[10px]">Requis</Badge>}
-                          </span>
-                          <span className="text-xs text-muted-foreground">{ok ? 'OK' : 'Voir le champ'}</span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">Calculez le score pour afficher la checklist.</p>
-                  )}
-                </div>
+      <div role="tablist" aria-label="Sections de la fiche produit" className="mb-5 flex gap-1 overflow-x-auto border-b border-border">
+        {([{ id: 'donnees', label: 'Données produit' }, { id: 'diffusion', label: 'Diffusion' }, { id: 'historique', label: 'Historique' }] as const).map((tab, index, tabs) => (
+          <button key={tab.id} id={`product-tab-${tab.id}`} role="tab" aria-selected={activeTab === tab.id} aria-controls={`product-panel-${tab.id}`} tabIndex={activeTab === tab.id ? 0 : -1} onClick={() => setActiveTab(tab.id)} onKeyDown={event => {
+            const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
+            if (next !== null) { event.preventDefault(); setActiveTab(tabs[next].id); document.getElementById(`product-tab-${tabs[next].id}`)?.focus(); }
+          }} className={cn('shrink-0 border-b-2 px-4 py-3 text-sm font-medium transition-colors motion-reduce:transition-none', activeTab === tab.id ? 'border-primary text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>{tab.label}</button>
+        ))}
+      </div>
 
-                {recommendationMessages.length > 0 && (
-                  <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4 shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
-                    <div className="mb-3 text-sm font-semibold text-foreground">Alertes et conseils</div>
-                    <div className="space-y-2">
-                      {recommendationMessages.map((rec: RecommendationItem, idx: number) => (
-                        <div key={idx} className="flex items-start justify-between gap-3 rounded-lg border border-border/70 bg-[var(--paper)] px-3 py-2 text-sm">
-                          <span className="text-foreground">{rec.message || ''}</span>
-                          {typeof rec.field === 'string' && rec.field.length > 0 && (
-                            <Button variant="ghost" size="sm" className="h-auto min-h-9 whitespace-normal px-2 py-1 text-left" onClick={() => scrollToField(String(rec.field))}>
-                              Voir
-                            </Button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-4">
+      <div id="product-panel-diffusion" role="tabpanel" aria-labelledby="product-tab-diffusion" hidden={activeTab !== 'diffusion'}>
+        <p className="mb-4 text-sm text-muted-foreground">La sélection autorise l’export. L’acceptation des produits par Google se consulte dans les résultats du flux.</p>
                 <div ref={sectionRefs.diffusion} className="rounded-xl border border-border/80 bg-[var(--paper)] p-4 shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
                   <div className="mb-3 flex items-center justify-between gap-3">
                     <div className="text-sm font-semibold text-foreground">Canaux de sortie</div>
@@ -1800,6 +1413,261 @@ export default function ProductDetailPage() {
                     )}
                   </div>
                 </div>
+      </div>
+
+      {/* ——— 4. Bloc Données produit (flux complet éditable) ——— */}
+      <div id="product-panel-donnees" role="tabpanel" aria-labelledby="product-tab-donnees" hidden={activeTab !== 'donnees'}>
+      <div ref={sectionRefs.donnees}>
+      <div>
+
+      <div className="mb-5">
+        {/* Informations produit */}
+        <Card className="border-border/80 shadow-none">
+          <CardContent className="p-4 sm:p-6">
+            <CardTitle className="text-lg font-medium mb-5">
+              Informations produit
+            </CardTitle>
+          
+          <div className="grid gap-5 sm:grid-cols-2">
+            <ProductFieldWithSource simpleEditing
+              className="sm:col-span-2"
+              label={t('fields.title')}
+              fluxValue={item.title}
+              value={editedItem.title}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, title: toEditableTextValue(v) }))}
+              source={getFieldSource('title')}
+              onSourceChange={(s) => handleFieldSourceChange('title', s)}
+              isEditing={isEditing}
+              fieldRef={fieldRefs.title}
+              highlighted={highlightedField === 'title'}
+              onOptimize={() => handleOptimizeField('title')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('fields.sku')}
+              fluxValue={item.sku}
+              value={editedItem.sku}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, sku: toEditableTextValue(v) }))}
+              source={getFieldSource('sku')}
+              onSourceChange={(s) => handleFieldSourceChange('sku', s)}
+              isEditing={isEditing}
+              placeholder={t('common.notSet')}
+              fieldRef={fieldRefs.sku}
+              highlighted={highlightedField === 'sku'}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('fields.brand')}
+              fluxValue={item.brand}
+              value={editedItem.brand}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, brand: toEditableTextValue(v) }))}
+              source={getFieldSource('brand')}
+              onSourceChange={(s) => handleFieldSourceChange('brand', s)}
+              isEditing={isEditing}
+              placeholder={t('common.notSet')}
+              fieldRef={fieldRefs.brand}
+              highlighted={highlightedField === 'brand'}
+              onOptimize={() => handleOptimizeField('brand')}
+            />
+            <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+              <ProductFieldWithSource simpleEditing
+                label={t('catalogue.price')}
+                fluxValue={item.price != null ? item.price : null}
+                value={editedItem.price}
+                onChange={(v) => setEditedItem((prev) => ({ ...prev, price: v != null ? Number(v) : null }))}
+                source={getFieldSource('price')}
+                onSourceChange={(s) => handleFieldSourceChange('price', s)}
+                isEditing={isEditing}
+                type="number"
+                placeholder={t('catalogue.placeholderPrice')}
+                fieldRef={fieldRefs.price}
+                highlighted={highlightedField === 'price'}
+              />
+              <ProductFieldWithSource simpleEditing
+                label={t('fields.currency')}
+                fluxValue={item.currency}
+                value={editedItem.currency}
+                onChange={(v) => setEditedItem((prev) => ({ ...prev, currency: toEditableTextValue(v) }))}
+                source={getFieldSource('currency')}
+                onSourceChange={(s) => handleFieldSourceChange('currency', s)}
+                isEditing={isEditing}
+                placeholder={t('catalogue.placeholderCurrency')}
+              />
+            </div>
+            <ProductFieldWithSource simpleEditing
+              label={t('fields.inventory')}
+              fluxValue={item.inventory}
+              value={editedItem.inventory}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, inventory: v != null ? Number(v) : null }))}
+              source={getFieldSource('inventory')}
+              onSourceChange={(s) => handleFieldSourceChange('inventory', s)}
+              isEditing={isEditing}
+              type="number"
+              placeholder={t('catalogue.placeholderStock')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('fields.url')}
+              fluxValue={item.url}
+              value={editedItem.url}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, url: toEditableTextValue(v) }))}
+              source={getFieldSource('url')}
+              onSourceChange={(s) => handleFieldSourceChange('url', s)}
+              isEditing={isEditing}
+              placeholder={t('catalogue.placeholderUrl')}
+              fieldRef={fieldRefs.url}
+              highlighted={highlightedField === 'url'}
+            />
+            <ProductFieldWithSource simpleEditing
+              label="Image principale"
+              fluxValue={item.imageUrl}
+              value={editedItem.imageUrl}
+              onChange={value => setEditedItem(prev => ({ ...prev, imageUrl: toEditableTextValue(value) }))}
+              source={getFieldSource('imageUrl')}
+              onSourceChange={source => handleFieldSourceChange('imageUrl', source)}
+              isEditing={isEditing}
+              fieldRef={fieldRefs.image}
+              highlighted={highlightedField === 'image'}
+            />
+            <ProductFieldWithSource simpleEditing
+              className="sm:col-span-2"
+              label={t('catalogue.description')}
+              fluxValue={item.descriptionText}
+              value={editedItem.descriptionText}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, descriptionText: toEditableTextValue(v) }))}
+              source={getFieldSource('descriptionText')}
+              onSourceChange={(s) => handleFieldSourceChange('descriptionText', s)}
+              isEditing={isEditing}
+              type="textarea"
+              placeholder={t('catalogue.placeholderDescription')}
+              fieldRef={fieldRefs.description}
+              highlighted={highlightedField === 'description'}
+              onOptimize={() => handleOptimizeField('description')}
+            />
+            <details className="sm:col-span-2 group pt-2 border-t border-border">
+              <summary className="cursor-pointer list-none flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground py-2">
+                <ChevronRight className="w-4 h-4 transition-transform group-open:rotate-90" />
+                Attributs avancés (GTIN, MPN, condition, catégorie…)
+              </summary>
+              <div className="grid gap-4 pt-2 pl-6">
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.labelGtin')}
+              fluxValue={item.gtin}
+              value={editedItem.gtin}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, gtin: toEditableTextValue(v) }))}
+              source={getFieldSource('gtin')}
+              onSourceChange={(s) => handleFieldSourceChange('gtin', s)}
+              isEditing={isEditing}
+              placeholder={t('common.notSet')}
+              fieldRef={fieldRefs.gtin}
+              highlighted={highlightedField === 'gtin'}
+              onOptimize={() => handleOptimizeField('gtin')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.labelMpn')}
+              fluxValue={item.mpn}
+              value={editedItem.mpn}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, mpn: toEditableTextValue(v) }))}
+              source={getFieldSource('mpn')}
+              onSourceChange={(s) => handleFieldSourceChange('mpn', s)}
+              isEditing={isEditing}
+              placeholder={t('common.notSet')}
+              fieldRef={fieldRefs.mpn}
+              highlighted={highlightedField === 'mpn'}
+              onOptimize={() => handleOptimizeField('mpn')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.labelCondition')}
+              fluxValue={item.condition}
+              value={editedItem.condition}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, condition: toEditableTextValue(v) }))}
+              source={getFieldSource('condition')}
+              onSourceChange={(s) => handleFieldSourceChange('condition', s)}
+              isEditing={isEditing}
+              fieldRef={fieldRefs.condition}
+              highlighted={highlightedField === 'condition'}
+              selectOptions={[
+                { value: 'new', label: 'Neuf' },
+                { value: 'refurbished', label: 'Reconditionné' },
+                { value: 'used', label: 'Occasion' },
+              ]}
+              placeholder={t('common.notSet')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.labelCategory')}
+              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).google_product_category ?? item.googleProductCategory)}
+              value={getDisplayFieldValue((editedItem as Record<string, unknown>).google_product_category ?? editedItem.googleProductCategory)}
+              onChange={(v) => {
+                const nextValue = toEditableTextValue(v);
+                setEditedItem((prev) => ({ ...prev, google_product_category: nextValue, googleProductCategory: nextValue }));
+              }}
+              source={getFieldSource('google_product_category')}
+              onSourceChange={(s) => handleFieldSourceChange('google_product_category', s)}
+              isEditing={isEditing}
+              placeholder={t('catalogue.placeholderCategory')}
+              fieldRef={fieldRefs.google_product_category}
+              highlighted={highlightedField === 'google_product_category'}
+              onOptimize={() => handleOptimizeField('google_product_category')}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.productType')}
+              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).product_type ?? item.productType)}
+              value={getDisplayFieldValue((editedItem as Record<string, unknown>).product_type ?? editedItem.productType)}
+              onChange={(v) => {
+                const nextValue = toEditableTextValue(v);
+                setEditedItem((prev) => ({ ...prev, product_type: nextValue, productType: nextValue }));
+              }}
+              source={getFieldSource('product_type')}
+              onSourceChange={(s) => handleFieldSourceChange('product_type', s)}
+              isEditing={isEditing}
+              placeholder={t('catalogue.placeholderProductType')}
+              fieldRef={fieldRefs.product_type}
+              highlighted={highlightedField === 'product_type'}
+            />
+            <ProductFieldWithSource simpleEditing
+              label={t('catalogue.availability')}
+              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).availability ?? item.availability)}
+              value={getDisplayFieldValue((editedItem as Record<string, unknown>).availability ?? editedItem.availability)}
+              onChange={(v) => setEditedItem((prev) => ({ ...prev, availability: toEditableTextValue(v) }))}
+              source={getFieldSource('availability')}
+              onSourceChange={(s) => handleFieldSourceChange('availability', s)}
+              isEditing={isEditing}
+              fieldRef={fieldRefs.availability}
+              highlighted={highlightedField === 'availability'}
+              selectOptions={[
+                { value: 'in stock', label: 'En stock' },
+                { value: 'out of stock', label: 'Rupture de stock' },
+                { value: 'preorder', label: 'Précommande' },
+                { value: 'backorder', label: 'Sur commande' },
+              ]}
+              placeholder={t('common.select')}
+            />
+
+            {/* Attributs produits */}
+            {(item.color || item.size || item.material || item.pattern || item.gender || item.ageGroup) && (
+              <div className="pt-4 border-t border-border">
+                <h3 className="text-sm font-semibold mb-3 text-foreground">Attributs produit</h3>
+                <div className="grid gap-3">
+                  {item.color && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Couleur</label><p className="m-0 text-sm text-foreground">{item.color}</p></div>)}
+                  {item.size && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Taille</label><p className="m-0 text-sm text-foreground">{item.size}</p></div>)}
+                  {item.material && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Matériau</label><p className="m-0 text-sm text-foreground">{item.material}</p></div>)}
+                  {item.pattern && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Motif</label><p className="m-0 text-sm text-foreground">{item.pattern}</p></div>)}
+                  {item.gender && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Genre</label><p className="m-0 text-sm text-foreground">{item.gender === 'male' ? 'Homme' : item.gender === 'female' ? 'Femme' : item.gender === 'unisex' ? 'Unisexe' : item.gender}</p></div>)}
+                  {item.ageGroup && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Groupe d&apos;âge</label><p className="m-0 text-sm text-foreground">{item.ageGroup === 'newborn' ? 'Nouveau-né' : item.ageGroup === 'infant' ? 'Bébé' : item.ageGroup === 'toddler' ? 'Tout-petit' : item.ageGroup === 'kids' ? 'Enfant' : item.ageGroup === 'adult' ? 'Adulte' : item.ageGroup}</p></div>)}
+                </div>
+              </div>
+            )}
+
+            {/* ID de groupe (variantes) */}
+            {item.itemGroupId && (
+              <div>
+                <label className="block text-sm font-medium text-muted-foreground mb-1.5">ID de groupe (variantes)</label>
+                <p className="m-0 text-sm text-foreground">{item.itemGroupId}</p>
+              </div>
+            )}
+              </div>
+            </details>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
                 <details className="rounded-xl border border-border/80 bg-[var(--paper)] shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
                   <summary className="cursor-pointer list-none px-4 py-3 text-sm font-semibold text-foreground flex items-center justify-between">
@@ -1858,342 +1726,6 @@ export default function ProductDetailPage() {
                     </div>
                   </div>
                 </details>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* ——— 4. Bloc Données produit (flux complet éditable) ——— */}
-      <div ref={sectionRefs.donnees}>
-      <Card className="mb-6 border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
-        <CardHeader>
-          <CardTitle className="text-lg">Données produit</CardTitle>
-          <CardDescription>
-            Les champs essentiels sont visibles en premier. Le reste du mapping peut être consulté si besoin, sans alourdir la lecture.
-          </CardDescription>
-        </CardHeader>
-      </Card>
-      <div>
-      <div className="mb-6 grid gap-3 md:grid-cols-2">
-        <div className="rounded-xl border border-border/80 bg-[var(--paper)] p-4 shadow-[0_8px_24px_rgba(15,23,42,0.03)]">
-          <div className="text-xs uppercase tracking-wide text-muted-foreground">Champs mappés</div>
-          <div className="mt-1 text-2xl font-semibold text-foreground">{mappedFieldCount}</div>
-          <p className="mt-1 text-sm text-muted-foreground">Attributs déjà reçus depuis le flux marchand.</p>
-        </div>
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
-          <div className="text-xs uppercase tracking-wide text-amber-700">Opportunités IA</div>
-          <div className="mt-1 text-2xl font-semibold text-amber-900">{enrichmentOpportunityCount}</div>
-          <p className="mt-1 text-sm text-amber-800">Champs que FeedPlug peut compléter automatiquement.</p>
-        </div>
-      </div>
-      <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-[400px_1fr]">
-        {/* Image */}
-        <Card 
-          ref={fieldRefs.image} 
-          className={cn(
-            'border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)] transition-all',
-            highlightedField === 'image' && 'border-amber-300 bg-amber-50/70 shadow-[0_0_0_1px_rgba(251,191,36,0.18)]'
-          )}
-        >
-          <CardContent className="p-4">
-            {item.imageUrl ? (
-              <div className="space-y-3">
-                <img
-                  src={item.imageUrl}
-                  alt={item.title}
-                  className="h-auto w-full cursor-pointer rounded-sm"
-                  onClick={() => openImageViewer(0)}
-                />
-                <Button
-                  onClick={() => openImageViewer(0)}
-                  size="sm"
-                  variant="outline"
-                  className="h-auto min-h-10 w-full whitespace-normal px-3 py-2 text-center leading-5 sm:w-auto"
-                >
-                  <ZoomIn className="w-3.5 h-3.5 mr-1" />
-                  Agrandir
-                </Button>
-              </div>
-            ) : (
-              <div className="flex aspect-square w-full items-center justify-center rounded-sm bg-[var(--paper)] text-muted-foreground">
-                <Package className="w-12 h-12" />
-              </div>
-            )}
-
-            {/* Images produit : supplémentaires + mises en situation (une seule galerie) */}
-            {(() => {
-              const lifestyle = (item as { _lifestyleImageUrls?: Record<string, string | null> })._lifestyleImageUrls;
-              const lifestyleUrls = lifestyle ? [...new Set(Object.values(lifestyle).filter((u): u is string => !!u && typeof u === 'string'))] : [];
-              const additional = item.additionalImages || [];
-              const allProductImages = [...additional, ...lifestyleUrls];
-              if (allProductImages.length === 0) return null;
-              return (
-                <div className="mt-4">
-                  <h3 className="text-sm font-semibold mb-3 text-foreground">
-                    Images produit ({allProductImages.length})
-                    {lifestyleUrls.length > 0 && (
-                      <span className="ml-2 text-xs font-normal text-muted-foreground">
-                        (dont {lifestyleUrls.length} mise{lifestyleUrls.length > 1 ? 's' : ''} en situation)
-                      </span>
-                    )}
-                  </h3>
-                  <div className="grid grid-cols-5 gap-2">
-                    {allProductImages.map((img, idx) => (
-                      <img
-                        key={idx}
-                        src={img}
-                        alt={idx < additional.length ? `${item.title} - Image ${idx + 2}` : `${item.title} - Mise en situation`}
-                        className="w-full aspect-square object-cover rounded-sm cursor-pointer border"
-                        onClick={() => {
-                          const viewerIndex = allImagesForViewer.indexOf(img);
-                          setCurrentImageIndex(viewerIndex >= 0 ? viewerIndex : idx + 1);
-                          setImageViewerOpen(true);
-                        }}
-                      />
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
-          </CardContent>
-        </Card>
-
-        {/* Informations produit */}
-        <Card className="border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
-          <CardContent className="p-6">
-            <CardTitle className="text-lg font-medium mb-5">
-              Informations produit
-            </CardTitle>
-          
-          <div className="grid gap-4">
-            <ProductFieldWithSource
-              label={t('fields.title')}
-              fluxValue={item.title}
-              value={editedItem.title}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, title: toEditableTextValue(v) }))}
-              source={getFieldSource('title')}
-              onSourceChange={(s) => handleFieldSourceChange('title', s)}
-              isEditing={isEditing}
-              fieldRef={fieldRefs.title}
-              highlighted={highlightedField === 'title'}
-              onOptimize={() => handleOptimizeField('title')}
-            />
-            <ProductFieldWithSource
-              label={t('fields.sku')}
-              fluxValue={item.sku}
-              value={editedItem.sku}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, sku: toEditableTextValue(v) }))}
-              source={getFieldSource('sku')}
-              onSourceChange={(s) => handleFieldSourceChange('sku', s)}
-              isEditing={isEditing}
-              placeholder={t('common.notSet')}
-              fieldRef={fieldRefs.sku}
-              highlighted={highlightedField === 'sku'}
-            />
-            <ProductFieldWithSource
-              label={t('fields.brand')}
-              fluxValue={item.brand}
-              value={editedItem.brand}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, brand: toEditableTextValue(v) }))}
-              source={getFieldSource('brand')}
-              onSourceChange={(s) => handleFieldSourceChange('brand', s)}
-              isEditing={isEditing}
-              placeholder={t('common.notSet')}
-              fieldRef={fieldRefs.brand}
-              highlighted={highlightedField === 'brand'}
-              onOptimize={() => handleOptimizeField('brand')}
-            />
-            <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
-              <ProductFieldWithSource
-                label={t('catalogue.price')}
-                fluxValue={item.price != null ? item.price : null}
-                value={editedItem.price}
-                onChange={(v) => setEditedItem((prev) => ({ ...prev, price: v != null ? Number(v) : null }))}
-                source={getFieldSource('price')}
-                onSourceChange={(s) => handleFieldSourceChange('price', s)}
-                isEditing={isEditing}
-                type="number"
-                placeholder={t('catalogue.placeholderPrice')}
-                fieldRef={fieldRefs.price}
-                highlighted={highlightedField === 'price'}
-              />
-              <ProductFieldWithSource
-                label={t('fields.currency')}
-                fluxValue={item.currency}
-                value={editedItem.currency}
-                onChange={(v) => setEditedItem((prev) => ({ ...prev, currency: toEditableTextValue(v) }))}
-                source={getFieldSource('currency')}
-                onSourceChange={(s) => handleFieldSourceChange('currency', s)}
-                isEditing={isEditing}
-                placeholder={t('catalogue.placeholderCurrency')}
-              />
-            </div>
-            <ProductFieldWithSource
-              label={t('fields.inventory')}
-              fluxValue={item.inventory}
-              value={editedItem.inventory}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, inventory: v != null ? Number(v) : null }))}
-              source={getFieldSource('inventory')}
-              onSourceChange={(s) => handleFieldSourceChange('inventory', s)}
-              isEditing={isEditing}
-              type="number"
-              placeholder={t('catalogue.placeholderStock')}
-            />
-            <ProductFieldWithSource
-              label={t('fields.url')}
-              fluxValue={item.url}
-              value={editedItem.url}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, url: toEditableTextValue(v) }))}
-              source={getFieldSource('url')}
-              onSourceChange={(s) => handleFieldSourceChange('url', s)}
-              isEditing={isEditing}
-              placeholder={t('catalogue.placeholderUrl')}
-              fieldRef={fieldRefs.url}
-              highlighted={highlightedField === 'url'}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.description')}
-              fluxValue={item.descriptionText}
-              value={editedItem.descriptionText}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, descriptionText: toEditableTextValue(v) }))}
-              source={getFieldSource('descriptionText')}
-              onSourceChange={(s) => handleFieldSourceChange('descriptionText', s)}
-              isEditing={isEditing}
-              type="textarea"
-              placeholder={t('catalogue.placeholderDescription')}
-              fieldRef={fieldRefs.description}
-              highlighted={highlightedField === 'description'}
-              onOptimize={() => handleOptimizeField('description')}
-            />
-            <details className="group pt-2 border-t border-border">
-              <summary className="cursor-pointer list-none flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground py-2">
-                <ChevronRight className="w-4 h-4 transition-transform group-open:rotate-90" />
-                Attributs avancés (GTIN, MPN, condition, catégorie…)
-              </summary>
-              <div className="grid gap-4 pt-2 pl-6">
-            <ProductFieldWithSource
-              label={t('catalogue.labelGtin')}
-              fluxValue={item.gtin}
-              value={editedItem.gtin}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, gtin: toEditableTextValue(v) }))}
-              source={getFieldSource('gtin')}
-              onSourceChange={(s) => handleFieldSourceChange('gtin', s)}
-              isEditing={isEditing}
-              placeholder={t('common.notSet')}
-              fieldRef={fieldRefs.gtin}
-              highlighted={highlightedField === 'gtin'}
-              onOptimize={() => handleOptimizeField('gtin')}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.labelMpn')}
-              fluxValue={item.mpn}
-              value={editedItem.mpn}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, mpn: toEditableTextValue(v) }))}
-              source={getFieldSource('mpn')}
-              onSourceChange={(s) => handleFieldSourceChange('mpn', s)}
-              isEditing={isEditing}
-              placeholder={t('common.notSet')}
-              fieldRef={fieldRefs.mpn}
-              highlighted={highlightedField === 'mpn'}
-              onOptimize={() => handleOptimizeField('mpn')}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.labelCondition')}
-              fluxValue={item.condition}
-              value={editedItem.condition}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, condition: toEditableTextValue(v) }))}
-              source={getFieldSource('condition')}
-              onSourceChange={(s) => handleFieldSourceChange('condition', s)}
-              isEditing={isEditing}
-              fieldRef={fieldRefs.condition}
-              highlighted={highlightedField === 'condition'}
-              selectOptions={[
-                { value: 'new', label: 'Neuf' },
-                { value: 'refurbished', label: 'Reconditionné' },
-                { value: 'used', label: 'Occasion' },
-              ]}
-              placeholder={t('common.notSet')}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.labelCategory')}
-              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).google_product_category ?? item.googleProductCategory)}
-              value={getDisplayFieldValue((editedItem as Record<string, unknown>).google_product_category ?? editedItem.googleProductCategory)}
-              onChange={(v) => {
-                const nextValue = toEditableTextValue(v);
-                setEditedItem((prev) => ({ ...prev, google_product_category: nextValue, googleProductCategory: nextValue }));
-              }}
-              source={getFieldSource('google_product_category')}
-              onSourceChange={(s) => handleFieldSourceChange('google_product_category', s)}
-              isEditing={isEditing}
-              placeholder={t('catalogue.placeholderCategory')}
-              fieldRef={fieldRefs.google_product_category}
-              highlighted={highlightedField === 'google_product_category'}
-              onOptimize={() => handleOptimizeField('google_product_category')}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.productType')}
-              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).product_type ?? item.productType)}
-              value={getDisplayFieldValue((editedItem as Record<string, unknown>).product_type ?? editedItem.productType)}
-              onChange={(v) => {
-                const nextValue = toEditableTextValue(v);
-                setEditedItem((prev) => ({ ...prev, product_type: nextValue, productType: nextValue }));
-              }}
-              source={getFieldSource('product_type')}
-              onSourceChange={(s) => handleFieldSourceChange('product_type', s)}
-              isEditing={isEditing}
-              placeholder={t('catalogue.placeholderProductType')}
-              fieldRef={fieldRefs.product_type}
-              highlighted={highlightedField === 'product_type'}
-            />
-            <ProductFieldWithSource
-              label={t('catalogue.availability')}
-              fluxValue={getDisplayFieldValue((item as Record<string, unknown>).availability ?? item.availability)}
-              value={getDisplayFieldValue((editedItem as Record<string, unknown>).availability ?? editedItem.availability)}
-              onChange={(v) => setEditedItem((prev) => ({ ...prev, availability: toEditableTextValue(v) }))}
-              source={getFieldSource('availability')}
-              onSourceChange={(s) => handleFieldSourceChange('availability', s)}
-              isEditing={isEditing}
-              fieldRef={fieldRefs.availability}
-              highlighted={highlightedField === 'availability'}
-              selectOptions={[
-                { value: 'in stock', label: 'En stock' },
-                { value: 'out of stock', label: 'Rupture de stock' },
-                { value: 'preorder', label: 'Précommande' },
-                { value: 'backorder', label: 'Sur commande' },
-              ]}
-              placeholder={t('common.select')}
-            />
-
-            {/* Attributs produits */}
-            {(item.color || item.size || item.material || item.pattern || item.gender || item.ageGroup) && (
-              <div className="pt-4 border-t border-border">
-                <h3 className="text-sm font-semibold mb-3 text-foreground">Attributs produit</h3>
-                <div className="grid gap-3">
-                  {item.color && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Couleur</label><p className="m-0 text-sm text-foreground">{item.color}</p></div>)}
-                  {item.size && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Taille</label><p className="m-0 text-sm text-foreground">{item.size}</p></div>)}
-                  {item.material && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Matériau</label><p className="m-0 text-sm text-foreground">{item.material}</p></div>)}
-                  {item.pattern && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Motif</label><p className="m-0 text-sm text-foreground">{item.pattern}</p></div>)}
-                  {item.gender && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Genre</label><p className="m-0 text-sm text-foreground">{item.gender === 'male' ? 'Homme' : item.gender === 'female' ? 'Femme' : item.gender === 'unisex' ? 'Unisexe' : item.gender}</p></div>)}
-                  {item.ageGroup && (<div><label className="block text-sm font-medium text-muted-foreground mb-1.5">Groupe d&apos;âge</label><p className="m-0 text-sm text-foreground">{item.ageGroup === 'newborn' ? 'Nouveau-né' : item.ageGroup === 'infant' ? 'Bébé' : item.ageGroup === 'toddler' ? 'Tout-petit' : item.ageGroup === 'kids' ? 'Enfant' : item.ageGroup === 'adult' ? 'Adulte' : item.ageGroup}</p></div>)}
-                </div>
-              </div>
-            )}
-
-            {/* ID de groupe (variantes) */}
-            {item.itemGroupId && (
-              <div>
-                <label className="block text-sm font-medium text-muted-foreground mb-1.5">ID de groupe (variantes)</label>
-                <p className="m-0 text-sm text-foreground">{item.itemGroupId}</p>
-              </div>
-            )}
-              </div>
-            </details>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
       {/* Tous les champs du mapping + champs supplémentaires */}
       {item && item.feed && (item.feed.mappingJson || item.feed.mappingjson) && Object.keys(item.feed.mappingJson || item.feed.mappingjson || {}).length > 0 && (
         <details className="mb-6 rounded-xl border border-border/80 bg-[var(--paper)] shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
@@ -2215,7 +1747,8 @@ export default function ProductDetailPage() {
       </div>
 
       {/* ——— 5. Bloc Enrichissement IA FeedPlug ——— */}
-      <div ref={sectionRefs.enrichissement}>
+      <details ref={sectionRefs.enrichissement} className="mb-5 rounded-xl border border-border">
+        <summary className="cursor-pointer px-5 py-4 text-sm font-medium">Suggestions d’enrichissement · {enrichmentOpportunityCount} champ(s)</summary>
         <Card className="mb-6 border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -2227,6 +1760,7 @@ export default function ProductDetailPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
+            {optimizedHighlights.length > 0 && <div className="mb-4"><h3 className="mb-2 text-sm font-medium">Arguments de vente retenus</h3><ul className="list-inside list-disc text-sm">{optimizedHighlights.map(text => <li key={text}>{text}</li>)}</ul></div>}
             {enrichmentAnalysis ? (
               <>
                 <div className="mb-4 grid gap-3 md:grid-cols-3">
@@ -2328,10 +1862,12 @@ export default function ProductDetailPage() {
             )}
           </CardContent>
         </Card>
+      </details>
       </div>
 
+
       {/* ——— 7. Historique des modifications ——— */}
-      <div ref={sectionRefs.historique}>
+      <div id="product-panel-historique" role="tabpanel" aria-labelledby="product-tab-historique" hidden={activeTab !== 'historique'} ref={sectionRefs.historique}>
         <Card className="mb-6 border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
@@ -2386,59 +1922,22 @@ export default function ProductDetailPage() {
         </Card>
       </div>
 
-      {/* Visionneuse d'images */}
-      {imageViewerOpen && item && (() => {
-        const allImages = allImagesForViewer;
-        const currentImage = allImages[currentImageIndex] || '';
-        
-        return (
-          <div className="fixed inset-0 bg-black/90 z-[9999] flex items-center justify-center p-5">
-            <div className="relative max-w-[90vw] max-h-[90vh] flex flex-col items-center">
-              <Button
-                variant="secondary"
-                size="icon"
-                onClick={closeImageViewer}
-                className="absolute -top-12 right-0 bg-white/10 border border-white/20 text-white hover:bg-white/20 z-[10000]"
-              >
-                <X className="w-5 h-5" />
-              </Button>
-              
-              {allImages.length > 1 && (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    onClick={() => navigateImage('prev')}
-                    className="absolute -left-14 top-1/2 -translate-y-1/2 bg-white/10 border border-white/20 text-white hover:bg-white/20"
-                  >
-                    <ChevronLeft className="w-8 h-8" />
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    onClick={() => navigateImage('next')}
-                    className="absolute -right-14 top-1/2 -translate-y-1/2 bg-white/10 border border-white/20 text-white hover:bg-white/20"
-                  >
-                    <ChevronRight className="w-8 h-8" />
-                  </Button>
-                </>
-              )}
-          
-              <img
-                src={currentImage || ''}
-                alt={item?.title || 'Image produit'}
-                className="max-w-full max-h-[80vh] object-contain rounded"
-              />
-          
-              {allImages.length > 1 && (
-                <div className="mt-4 text-white text-sm">
-                  Image {currentImageIndex + 1} / {allImages.length}
-                </div>
-              )}
-            </div>
-          </div>
-    );
-  })()}
+      <Dialog open={imageViewerOpen} onOpenChange={setImageViewerOpen}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] max-w-3xl overflow-y-auto" onKeyDown={event => {
+          if (allImagesForViewer.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            event.preventDefault(); navigateImage(event.key === 'ArrowLeft' ? 'prev' : 'next');
+          }
+        }}>
+          <DialogTitle>Galerie produit</DialogTitle>
+          <DialogDescription className="pr-4 break-words">{item.title}</DialogDescription>
+          {allImagesForViewer[currentImageIndex] && <img src={allImagesForViewer[currentImageIndex]} alt={`${item.title} — visuel ${currentImageIndex + 1}`} className="mx-auto max-h-[55dvh] max-w-full object-contain" />}
+          {allImagesForViewer.length > 1 && <div className="flex items-center justify-center gap-4">
+            <Button variant="outline" size="icon" aria-label="Image précédente" onClick={() => navigateImage('prev')}><ChevronLeft className="h-5 w-5" /></Button>
+            <span role="status" className="text-sm text-muted-foreground">Image {currentImageIndex + 1} / {allImagesForViewer.length}</span>
+            <Button variant="outline" size="icon" aria-label="Image suivante" onClick={() => navigateImage('next')}><ChevronRight className="h-5 w-5" /></Button>
+          </div>}
+        </DialogContent>
+      </Dialog>
 
   {item && (
     <ProductAiOptimizationModal
