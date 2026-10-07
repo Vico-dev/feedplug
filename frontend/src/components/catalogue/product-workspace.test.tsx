@@ -81,7 +81,7 @@ async function editInput(label: string, value: string) {
 it('saves multiple edits after switching tabs and clears the corrected required task', async () => {
   const initialGet = mocks.get.getMockImplementation()!;
   let saved: Record<string, unknown> | null = null;
-  mocks.put.mockImplementation(async (_url, body) => { saved = structuredClone(body); return { data: saved }; });
+  mocks.put.mockImplementation(async (_url, body) => { saved = { ...(await initialGet('/ingestion/items/product')).data, ...structuredClone(body) }; return { data: saved }; });
   mocks.get.mockImplementation(async (url: string) => url.endsWith('/product') && saved ? { data: structuredClone(saved) } : initialGet(url));
   await render();
   await act(async () => button('Compléter : Marque →').click());
@@ -120,4 +120,16 @@ it('does not announce refreshed data if save succeeds but subsequent reading fai
   expect(container.textContent).toContain('Les modifications ont été enregistrées, mais la fiche');
   expect(container.textContent).not.toContain('common.modificationsSaved');
   expect(container.querySelector<HTMLInputElement>('input[aria-label="fields.brand"]')?.value).toBe('Valeur enregistrée');
+});
+
+it('adds a custom field without a feed mapping and persists it with existing attributes', async () => {
+  await render();
+  await act(async () => button('Modifier').click());
+  const select = container.querySelector<HTMLSelectElement>('select[aria-label="Champ à ajouter"]')!;
+  await act(async () => { select.value = 'custom'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  await editInput('Nom du champ personnalisé', 'collection');
+  await act(async () => button('Ajouter le champ').click());
+  await editInput('collection', 'Automne');
+  await act(async () => button('Enregistrer').click());
+  expect(mocks.put).toHaveBeenCalledWith('/ingestion/items/product', { customfields: { product_type: 'Beauté', collection: 'Automne' } });
 });

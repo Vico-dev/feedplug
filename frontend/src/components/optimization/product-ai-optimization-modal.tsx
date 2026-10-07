@@ -322,7 +322,6 @@ export function ProductAiOptimizationModal({
       scopeBootstrapPendingRef.current = false;
       return;
     }
-    setSelectedDestinationId(initialDestinationId || "global");
     setError(null);
     setTitle(currentPlatformContent.title ?? product.title ?? "");
     setDescription(currentPlatformContent.description ?? stripHtml(product.description));
@@ -342,6 +341,7 @@ export function ProductAiOptimizationModal({
 
   useEffect(() => {
     if (!selectedDestination) return;
+    setActiveTab("texte");
     if (platform !== selectedDestination.platformKey) {
       setPlatform(selectedDestination.platformKey);
     }
@@ -353,8 +353,10 @@ export function ProductAiOptimizationModal({
     }
   }, [availablePresets, lifestylePreset, recommendedPreset]);
 
+  const busy = saving || titleLoading || descriptionLoading || highlightsLoading || imageLoading;
+
   const handleRequestClose = () => {
-    if (saving) return;
+    if (busy) return;
     if (hasUnappliedChanges) {
       setConfirmCloseOpen(true);
       return;
@@ -472,6 +474,7 @@ export function ProductAiOptimizationModal({
   };
 
   const generateImage = async () => {
+    if (selectedDestination) return;
     const sourceImageUrl = product.imageUrl;
     if (!sourceImageUrl && !uploadedBase64) {
       setError("Aucune image produit disponible pour générer la mise en situation.");
@@ -559,6 +562,7 @@ export function ProductAiOptimizationModal({
   };
 
   const handleApply = async () => {
+    if (busy) return;
     setSaving(true);
     setError(null);
     try {
@@ -575,9 +579,13 @@ export function ProductAiOptimizationModal({
       });
 
       const persistedImageUrl = normalizeStoredAssetUrl(imageUrl);
-      const nextCustomfields = { ...customfields };
+      // The optimized PATCH changes customfields: read its result before merging an image.
+      const latest = imageChanged && !selectedDestination
+        ? await apiClient.get<AiProduct>(`/ingestion/items/${product.id}`)
+        : null;
+      const nextCustomfields = { ...parseProductCustomFields(latest?.data.customfields ?? customfields) };
 
-      if (imageChanged && persistedImageUrl) {
+      if (imageChanged && !selectedDestination && persistedImageUrl) {
         const lifestyleUrls = getLifestyleUrls(nextCustomfields);
         const target = getLifestyleChannel(platform);
         nextCustomfields._lifestyleImageUrls = {
@@ -592,7 +600,7 @@ export function ProductAiOptimizationModal({
         payload.title = title.trim() || product.title || "";
         payload.descriptionText = description.trim();
       }
-      if (imageChanged) {
+      if (imageChanged && !selectedDestination) {
         payload.customfields = nextCustomfields;
         if (persistedImageUrl) {
           payload.imageUrl = persistedImageUrl;
@@ -650,6 +658,8 @@ export function ProductAiOptimizationModal({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
+                  aria-label="Destination de l’optimisation"
+                  disabled={busy || hasUnappliedChanges}
                   value={selectedDestinationId}
                   onChange={(event) => setSelectedDestinationId(event.target.value)}
                   className="h-10 max-w-[320px] rounded-md border border-input bg-background px-3 text-sm"
@@ -660,16 +670,17 @@ export function ProductAiOptimizationModal({
                   ))}
                 </select>
                 <select
+                  aria-label="Canal de l’optimisation"
                   value={platform}
                   onChange={(event) => setPlatform(event.target.value as OptimizedPlatformKey)}
-                  disabled={Boolean(selectedDestination)}
+                  disabled={Boolean(selectedDestination) || busy || hasUnappliedChanges}
                   className="h-10 rounded-md border border-input bg-background px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {PLATFORMS.map((entry) => (
                     <option key={entry.value} value={entry.value}>{entry.label}</option>
                   ))}
                 </select>
-                <Button type="button" variant="outline" onClick={() => void generateAllRef.current()} disabled={!canUseAddonIA || titleLoading || descriptionLoading || highlightsLoading || imageLoading}>
+                <Button type="button" variant="outline" onClick={() => void generateAllRef.current()} disabled={!canUseAddonIA || busy}>
                   {(titleLoading || descriptionLoading || highlightsLoading || imageLoading) ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
                   Tout générer
                 </Button>
@@ -700,7 +711,7 @@ export function ProductAiOptimizationModal({
             {hasUnappliedChanges && !error && (
               <Alert className="mt-4 border-amber-200 bg-amber-50 text-amber-950">
                 <AlertDescription>
-                  Une version IA est en attente d&apos;application. Clique sur <strong>Appliquer</strong> pour l&apos;enregistrer sur la fiche produit.
+                  Modifications non enregistrées. Appliquez-les ou fermez cet atelier avant de changer de destination.
                 </AlertDescription>
               </Alert>
             )}
@@ -709,7 +720,7 @@ export function ProductAiOptimizationModal({
               {selectedDestination
                 ? hasScopedDestinationContent
                   ? " dispose déjà d'une version dédiée. Les changements resteront limités à cette destination."
-                  : " n'a pas encore de version dédiée. FeedPlug part de la meilleure version existante pour vous laisser l'adapter sans toucher à la fiche source."
+                  : " n'a pas encore de version dédiée. Les textes seront enregistrés uniquement pour cette destination. Les images se modifient depuis la version globale."
                 : " reste la base commune partagée entre vos différents marchés."}
             </p>
           </div>
@@ -734,6 +745,8 @@ export function ProductAiOptimizationModal({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === "image"}
+                disabled={Boolean(selectedDestination)}
+                title={selectedDestination ? "Les images se modifient depuis la version globale FeedPlug." : undefined}
                 onClick={() => setActiveTab("image")}
                 className={`-mb-px flex items-center gap-2 border-b-2 py-3 text-sm font-medium transition-colors ${
                   activeTab === "image"
@@ -761,7 +774,7 @@ export function ProductAiOptimizationModal({
                           : `Version appliquée à la fiche et mémorisée pour ${PLATFORMS.find((entry) => entry.value === platform)?.label}.`}
                       </p>
                     </div>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void generateTitle()} disabled={!canUseAddonIA || titleLoading}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void generateTitle()} disabled={!canUseAddonIA || busy}>
                       {titleLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
                       Générer
                     </Button>
@@ -786,7 +799,7 @@ export function ProductAiOptimizationModal({
                             : "Texte long optimisé pour la fiche produit et la plateforme cible."}
                       </p>
                     </div>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void generateDescription()} disabled={!canUseAddonIA || descriptionLoading}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void generateDescription()} disabled={!canUseAddonIA || busy}>
                       {descriptionLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
                       Générer
                     </Button>
@@ -812,7 +825,7 @@ export function ProductAiOptimizationModal({
                             : "Un point par ligne. Ils sont stockés dans la couche optimisée par plateforme."}
                       </p>
                     </div>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void generateHighlights()} disabled={!canUseAddonIA || highlightsLoading}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void generateHighlights()} disabled={!canUseAddonIA || busy}>
                       {highlightsLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
                       Générer
                     </Button>
@@ -849,7 +862,7 @@ export function ProductAiOptimizationModal({
                   <p className="text-xs text-muted-foreground">
                     Mise en situation générée et réutilisable sur la fiche. Pour l&apos;instant, le visuel reste partagé entre les destinations.
                   </p>
-                  <Button type="button" size="sm" onClick={() => void generateImage()} disabled={!canUseAddonIA || imageLoading} className="shrink-0">
+                  <Button type="button" size="sm" onClick={() => void generateImage()} disabled={!canUseAddonIA || busy} className="shrink-0">
                     {imageLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ImagePlus className="mr-2 h-4 w-4" />}
                     Générer
                   </Button>
@@ -1034,10 +1047,10 @@ export function ProductAiOptimizationModal({
                 : "La sauvegarde met à jour la fiche produit et conserve la version optimisée par plateforme."}
             </p>
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" onClick={handleRequestClose} disabled={saving}>
+              <Button type="button" variant="outline" onClick={handleRequestClose} disabled={busy}>
                 Annuler
               </Button>
-              <Button type="button" onClick={() => void handleApply()} disabled={saving}>
+              <Button type="button" onClick={() => void handleApply()} disabled={busy}>
                 {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
                 Appliquer
               </Button>

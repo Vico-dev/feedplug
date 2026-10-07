@@ -21,3 +21,15 @@ La lecture de https://app.feedplug.com a été refusée par le contrôle automat
 - Galerie : fenêtre accessible, focus géré, commandes nommées et accessibles sur mobile, navigation au clavier.
 
 L’aperçu et ses sauvegardes utilisent exclusivement des données locales simulées ; ils ne prouvent pas le bon fonctionnement d’un enregistrement sur l’API de production.
+
+## Complément du 7 octobre — atelier IA et champs supplémentaires
+
+- La sélection d'une destination dans l'atelier IA n'est plus ramenée à la destination initiale. Les sélecteurs sont bloqués pendant la génération/enregistrement et tant qu'un brouillon est présent.
+- Une génération seule ne déclenche pas l'application des textes. Les tests de la modale utilisent des réponses IA simulées ; aucun appel payant réel validé ici.
+- Après la sauvegarde des textes optimisés, la sauvegarde d'une image relit les attributs courants pour préserver les optimisations. Les images partagées restent modifiables uniquement depuis la version globale.
+- Ajout d'attributs standard et de champs personnalisés depuis la fiche, même sans mapping initial. Les noms internes sont exclus. Un champ personnalisé doit être associé au mapping d'export pour être diffusé.
+- Sauvegarde des seuls champs standard modifiés ; fusion des attributs modifiés avec les attributs relus avant sauvegarde pour réduire les écrasements de données plus récentes. Ce mécanisme n'est pas un verrou transactionnel contre des écritures exactement simultanées.
+- Les modifications du mapping sont dirigées vers les colonnes standard ou customfields attendus par l'API.
+- Validation : 134 tests frontend ; 14 tests serveur ciblant product-detail, enrichment-suggestions, enriched-description, rules-output ; TypeScript et lint ciblé.
+- Vérification navigateur locale : ajout de Couleur = Doré, sauvegarde puis rechargement, attribut conservé et fiche intacte. Le mock d'API a été adapté aux mises à jour partielles. L'ancien onglet était resté sur une erreur de connexion ; un nouvel onglet a permis de terminer ce contrôle. Capture : /private/tmp/feedplug-fields-validated.png.
+- Déploiement non effectué : authentification Google Cloud expirée. La validation sur une fiche réelle et avec les fournisseurs IA reste à effectuer.

@@ -1,6 +1,8 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { productEditPayload } from "@/lib/product-edit-fields";
+import { ProductAdditionalFields } from "@/components/catalogue/product-additional-fields";
 import { productPrice, googleSelected, requiredProductFields } from "@/lib/product-state";
 import { safeCatalogueReturn } from "@/lib/catalogue-context";
 import { useTranslations } from 'next-intl';
@@ -560,6 +562,7 @@ export default function ProductDetailPage() {
   };
 
   const handleEnrich = async (fields?: string[]) => {
+    if (enriching || isEditing) return;
     try {
       setEnriching(true);
       const response = await apiClient.post<{
@@ -755,6 +758,10 @@ export default function ProductDetailPage() {
 
   /** Ouvre l'optimisation IA unifiée ou scroll vers Enrichissement pour les champs techniques. */
   const handleOptimizeField = (fieldKey: 'title' | 'description' | 'brand' | 'gtin' | 'mpn' | 'google_product_category') => {
+    if (isEditing) {
+      setToast({ type: 'error', message: 'Enregistrez ou annulez vos modifications avant de lancer une optimisation.' });
+      return;
+    }
     if (fieldKey === 'title' || fieldKey === 'description') {
       setAiDestinationId(null);
       setAutoGenerateAiOnOpen(false);
@@ -771,7 +778,12 @@ export default function ProductDetailPage() {
     try {
       setSaving(true);
       setError(null);
-      await apiClient.put(`/ingestion/items/${item.id}`, editedItem);
+      let payload = productEditPayload(item, editedItem);
+      if (payload.customfields) {
+        const latest = await apiClient.get<FeedItem>(`/ingestion/items/${item.id}`);
+        payload = productEditPayload(item, editedItem, latest.data.customfields);
+      }
+      await apiClient.put(`/ingestion/items/${item.id}`, payload);
       persisted = true;
       await fetchItem(true);
       setIsEditing(false);
@@ -1374,6 +1386,10 @@ export default function ProductDetailPage() {
                                             onClick={() => {
                                               setAiDestinationId(destination.destinationId);
                                               setAutoGenerateAiOnOpen(false);
+                                              if (isEditing) {
+                                                setToast({ type: 'error', message: 'Enregistrez ou annulez vos modifications avant de lancer une optimisation.' });
+                                                return;
+                                              }
                                               setShowAiOptimizationModal(true);
                                             }}
                                           >
@@ -1726,6 +1742,8 @@ export default function ProductDetailPage() {
                     </div>
                   </div>
                 </details>
+      <ProductAdditionalFields item={item} draft={editedItem} isEditing={isEditing}
+        onChange={(next) => setEditedItem(next as Partial<FeedItem>)} />
       {/* Tous les champs du mapping + champs supplémentaires */}
       {item && item.feed && (item.feed.mappingJson || item.feed.mappingjson) && Object.keys(item.feed.mappingJson || item.feed.mappingjson || {}).length > 0 && (
         <details className="mb-6 rounded-xl border border-border/80 bg-[var(--paper)] shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
@@ -1805,7 +1823,7 @@ export default function ProductDetailPage() {
                               >
                                 {isPreviewOpen ? 'Masquer' : 'Prévisualiser'}
                               </Button>
-                              <Button size="sm" className="h-auto min-h-9 whitespace-normal px-3 py-2 text-left" onClick={() => handleEnrich([field])} disabled={enriching}>
+                              <Button size="sm" className="h-auto min-h-9 whitespace-normal px-3 py-2 text-left" onClick={() => handleEnrich([field])} disabled={enriching || isEditing}>
                                 {enriching ? '…' : 'Appliquer'}
                               </Button>
                             </div>
@@ -1830,7 +1848,7 @@ export default function ProductDetailPage() {
                         </div>
                       );
                     })}
-                    <Button onClick={() => void handleEnrich()} disabled={enriching} className="mt-2 h-auto min-h-10 whitespace-normal px-3 py-2 text-left leading-5">
+                    <Button onClick={() => void handleEnrich()} disabled={enriching || isEditing} className="mt-2 h-auto min-h-10 whitespace-normal px-3 py-2 text-left leading-5">
                       {enriching ? 'Enrichissement…' : 'Appliquer tout'}
                     </Button>
                   </div>
@@ -1964,7 +1982,7 @@ export default function ProductDetailPage() {
         setAiDestinationId(null);
         setAutoGenerateAiOnOpen(false);
         const previousScore = productScore?.qualityScore ?? null;
-        const nextScore = await fetchItem();
+        const nextScore = await fetchItem(true);
         const nextValue = nextScore?.qualityScore ?? null;
         if (previousScore !== null && nextValue !== null) {
           const delta = nextValue - previousScore;

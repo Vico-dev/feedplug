@@ -6,6 +6,7 @@ import { Card, CardContent, CardTitle, CardDescription } from "@/components/ui/c
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { getFieldLabel, getAvailableFields } from "@/lib/catalogue-field-labels";
+import { canEditProductField, editableProductKey, setProductField } from "@/lib/product-edit-fields";
 import { cn } from "@/lib/utils";
 
 type FieldSource = "flux" | "custom";
@@ -114,7 +115,7 @@ export function ProductMappingGrid({
           </div>
 
           <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-[18px] w-full box-border">
-            {Object.entries(mapping).map(([fieldKey, sourceColumn]) => {
+            {Object.entries(mapping).filter(([key]) => canEditProductField(key)).map(([fieldKey, sourceColumn]) => {
               let fieldValue: unknown = null;
               if (
                 typeof customFields === "object" &&
@@ -126,10 +127,10 @@ export function ProductMappingGrid({
                   fieldKey
                 );
               }
-              if (!fieldValue) {
+              if (fieldValue == null || fieldValue === "") {
                 fieldValue = findValue(item as Record<string, unknown>, fieldKey);
               }
-              if (!fieldValue && sourceColumn && sourceColumn !== fieldKey) {
+              if ((fieldValue == null || fieldValue === "") && sourceColumn && sourceColumn !== fieldKey) {
                 fieldValue = findValue(
                   item as Record<string, unknown>,
                   sourceColumn
@@ -140,7 +141,7 @@ export function ProductMappingGrid({
               const fluxVal = fieldValue != null && fieldValue !== "" ? String(fieldValue) : null;
               const source: FieldSource =
                 fieldSources[fieldKey] ??
-                (editedItem[fieldKey] !== undefined && editedItem[fieldKey] !== fieldValue ? "custom" : "flux");
+                (editedItem[editableProductKey(fieldKey)] !== undefined && editedItem[editableProductKey(fieldKey)] !== fieldValue ? "custom" : "flux");
 
               return (
                 <Card
@@ -165,7 +166,7 @@ export function ProductMappingGrid({
                           type="button"
                           onClick={() => {
                             setFieldSources((prev) => ({ ...prev, [fieldKey]: "flux" }));
-                            onEditedItemChange({ ...editedItem, [fieldKey]: fluxVal ?? "" });
+                            onEditedItemChange(setProductField(editedItem, fieldKey, fluxVal ?? ""));
                           }}
                           className={cn(
                             "px-2 py-1 rounded text-xs border",
@@ -196,12 +197,9 @@ export function ProductMappingGrid({
                       ) : (
                         <Input
                           type="text"
-                          value={String(editedItem[fieldKey] ?? "")}
+                          value={String(editedItem[editableProductKey(fieldKey)] ?? editedItem[fieldKey] ?? "")}
                           onChange={(e) =>
-                            onEditedItemChange({
-                              ...editedItem,
-                              [fieldKey]: e.target.value,
-                            })
+                            onEditedItemChange(setProductField(editedItem, fieldKey, e.target.value))
                           }
                           placeholder={`Colonne source: ${sourceColumn}`}
                           className="break-words"
