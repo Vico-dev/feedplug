@@ -1534,6 +1534,9 @@ if (SHOPIFY_APPS.connector) {
 }
 
 // Limite 10 MB pour permettre image base64 sur generate-lifestyle-image (évite PayloadTooLargeError)
+const { createSupportTracking } = require('./domains/support/tracking');
+const supportTracking = createSupportTracking({ getPrisma: () => prisma, getPrismaReady: () => prismaReady });
+app.use('/api/v1', supportTracking.middleware);
 app.use(express.json({ limit: '10mb' }));
 app.use(cookieParser());
 
@@ -5557,6 +5560,7 @@ registerMarketingRoutes(app, {
 // Routes d'authentification
 const { registerAuthRoutes } = require('./routes/auth');
 registerAuthRoutes(app, {
+  trackLogin: supportTracking.login,
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   authenticateToken,
@@ -6533,6 +6537,8 @@ registerAccountSettingsRoutes(app, {
 });
 
 // ====== ADMIN (4 routes /api/v1/admin/* staff extraites dans routes/admin.js, pattern routes/ingestion.js) ======
+const { registerSupportRoutes } = require('./routes/support');
+registerSupportRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess, supportTracking });
 const { registerAdminRoutes } = require('./routes/admin');
 registerAdminRoutes(app, {
   getPrisma: () => prisma,

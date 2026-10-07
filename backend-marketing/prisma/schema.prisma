@@ -329,6 +329,9 @@ model Account {
   platformAccounts   PlatformAccount[]
   destinations       Destination[]
   platformConnections PlatformConnection[]
+  supportEvents      SupportEvent[]
+  activity           AccountActivity?
+  supportIncidentStates SupportIncidentState[]
   exportLogs         ExportLog[]
   exportChannels     ExportChannel[]
   rules              Rule[]
@@ -799,4 +802,34 @@ model ABTestAssignment {
   @@index([testId])
   @@index([itemId])
   @@map("ab_test_assignment")
+}
+
+model SupportEvent {
+  id         String @id
+  accountId  String @map("accountid")
+  account    Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  userId     String? @map("userid")
+  kind       String
+  summary    String
+  route      String?
+  httpStatus Int? @map("httpstatus")
+  requestId  String? @map("requestid")
+  createdAt  DateTime @default(now()) @map("createdat")
+  @@index([accountId, createdAt(sort: Desc)], map: "support_event_account_date")
+}
+
+model AccountActivity {
+  accountId    String @id @map("accountid")
+  account      Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  lastActiveAt DateTime @default(now()) @map("lastactiveat")
+}
+
+model SupportIncidentState {
+  accountId String @map("accountid")
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  eventKey String @map("eventkey")
+  status String
+  updatedBy String @map("updatedby")
+  updatedAt DateTime @default(now()) @map("updatedat")
+  @@id([accountId, eventKey])
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { AccountSupportPanel } from "@/components/admin/account-support-panel";
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { apiClient } from "@/lib/api";
@@ -75,6 +76,7 @@ function getAdminErrorMessage(error: unknown, fallback: string): string {
 export default function AdminAccountsPage() {
   const router = useRouter();
   const { user, isLoading: authLoading } = useAuth();
+  const [supportAccount, setSupportAccount] = useState<Account | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -512,6 +514,7 @@ export default function AdminAccountsPage() {
                             }}
                           >
                             {account.id}
+                            <button type="button" onClick={() => setSupportAccount(account)} className="mt-2 block font-sans text-sm text-blue-600 underline underline-offset-4">Activité et incidents</button>
                           </div>
                         </div>
                       </td>
@@ -879,6 +882,7 @@ export default function AdminAccountsPage() {
           </div>
         </div>
       )}
+      <AccountSupportPanel account={supportAccount} onClose={() => setSupportAccount(null)} />
     </PageLayout>
   );
 }

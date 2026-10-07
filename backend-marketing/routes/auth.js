@@ -29,6 +29,7 @@ function normalizeStoredPasswordHash(value) {
 }
 
 function registerAuthRoutes(app, {
+  trackLogin = async () => {},
   getPrisma,
   getPrismaReady,
   authenticateToken,
@@ -89,6 +90,7 @@ function registerAuthRoutes(app, {
       await markMarketingLeadConverted(user.email).catch((conversionError) => {
         console.warn('Lead marketing non converti après connexion:', conversionError.message);
       });
+      await trackLogin(user, 'par mot de passe');
       const { accessToken, refreshToken } = issueAuthTokens(user);
 
       res.json({
@@ -209,6 +211,7 @@ function registerAuthRoutes(app, {
         console.warn('Lead marketing non converti après inscription:', conversionError.message);
         return null;
       });
+      await trackLogin(authUser, 'après inscription');
       const { accessToken, refreshToken } = issueAuthTokens(authUser);
 
       // Envoyer email de bienvenue (async, ne bloque pas la réponse)
@@ -448,6 +451,7 @@ function registerAuthRoutes(app, {
         sendWelcomeEmail(email, givenName, convertedLead?.locale || 'fr').catch(e => console.warn('Email bienvenue non envoyé:', e.message));
       }
 
+      await trackLogin(user, 'Google');
       const { accessToken, refreshToken } = issueAuthTokens(user);
 
       res.json({
@@ -613,6 +617,7 @@ function registerAuthRoutes(app, {
         return res.status(404).json({ message: 'Utilisateur non trouvé' });
       }
 
+      await trackLogin(user, 'après invitation');
       const { accessToken, refreshToken } = issueAuthTokens(user);
       res.json({
         message: 'Compte activé avec succès',
