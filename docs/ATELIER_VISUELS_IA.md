@@ -26,7 +26,7 @@ Les lots et scènes sont persistés par compte. Le navigateur pilote les appels 
 - Tests métier : validation, traitement des images et assemblage réel via Sharp.
 - Intégration PostgreSQL jetable : isolation des comptes, concurrence, idempotence, application avec révision, quota atomique et remboursement. Générateur et stockage simulés.
 - Aperçu navigateur avec API et visuels de démonstration ; contrôle mobile sans débordement horizontal.
-- Appel réel Vertex/GCS non vérifié : authentification Google Cloud expirée lors de la session. Aucun déploiement effectué.
+- Le 8 octobre, un appel réel Vertex (gemini-2.5-flash-image, région global) a généré un décor avec le compte de déploiement. Cela valide la disponibilité du modèle dans le projet, pas encore le parcours authentifié complet avec l’identité Cloud Run et le stockage.
 
 ## Activation
 
