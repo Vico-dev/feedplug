@@ -767,6 +767,11 @@ export default function OptimiserPage() {
         ) : undefined}
       />
 
+      <div className="mb-5 flex items-center justify-between gap-4 border-b pb-5">
+        <div><h2 className="text-base font-semibold">Visuels IA</h2><p className="text-sm text-muted-foreground">Une scène ou un fond de campagne pour plusieurs produits.</p></div>
+        <Button variant="outline" asChild><Link href={`${getLocalePrefixFromPathname(pathname)}/optimiser/visuels`}><ImageIcon size={16} /> Ouvrir l’atelier</Link></Button>
+      </div>
+
       {/* Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 24, borderBottom: '1px solid var(--app-border)', paddingBottom: 0 }}>
         {[

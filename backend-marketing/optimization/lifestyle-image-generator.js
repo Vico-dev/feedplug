@@ -3,7 +3,7 @@
  *
  * Supports :
  * - vertex + Gemini : Vertex AI Gemini 2.5 Flash Image (image + texte → image)
- * - vertex + Imagen : Vertex AI Imagen 3 edit (remplacement de fond, EDIT_MODE_BGSWAP)
+ * - Les anciens choix Imagen sont migrés vers Gemini Image (modèles retirés).
  * - fal : Fal.ai Bria Product Shot (clé FAL_KEY)
  *
  * Variable d'environnement : LIFESTYLE_IMAGE_PROVIDER=vertex|fal (défaut: vertex)
@@ -15,6 +15,16 @@ const { safeFetch } = require('../lib/safe-url');
 
 /** Ids des modèles Imagen (edit = remplacement de fond). Génération texte→image = autre API. */
 const IMAGEN_EDIT_MODEL = 'imagen-3.0-capability-001';
+const DEFAULT_IMAGE_MODEL = 'gemini-2.5-flash-image';
+const LEGACY_IMAGE_MODELS = new Set([
+  IMAGEN_EDIT_MODEL, 'imagen-3.0-capability-002', 'imagen-4.0-capability',
+  'gemini-2.5-flash-preview-05-20',
+]);
+
+function resolveImageModel(model) {
+  const requested = String(model || DEFAULT_IMAGE_MODEL).trim().toLowerCase();
+  return LEGACY_IMAGE_MODELS.has(requested) || !requested ? DEFAULT_IMAGE_MODEL : requested;
+}
 
 const storage = new Storage();
 const bucketName = process.env.GOOGLE_CLOUD_STORAGE_BUCKET || 'feedplug-uploads';
@@ -279,10 +289,10 @@ Realism rules:
 async function generateLifestyleImageVertex(productImageUrl, sceneDescription, imageData, fetchOptions = {}, vertexOptions = {}) {
   const { Modality } = require('@google/genai');
   const client = getVertexClient();
-  const { base64, mimeType } = await resolveProductImage(productImageUrl, imageData, fetchOptions);
+  const { base64, mimeType } = vertexOptions.backgroundOnly ? {} : await resolveProductImage(productImageUrl, imageData, fetchOptions);
 
   const productBlock = buildProductContextBlock(vertexOptions.productContext, vertexOptions.productDescription);
-  const prompt = `You are a product photography assistant. I am providing an image of a product on a plain background. Generate a single new image that shows this exact same product placed in the following scene.
+  const prompt = vertexOptions.backgroundOnly ? `Create an empty photographic background for an ecommerce campaign. No product, no text, no logo. Scene: ${sceneDescription}` : `You are a product photography assistant. I am providing an image of a product on a plain background. Generate a single new image that shows this exact same product placed in the following scene.
 ${productBlock}
 Critical: Keep the product identical in every way: same shape, colors, and all details. Preserve any text, labels, logos, or branding on the product exactly as they appear in the source image—do not blur, distort, redraw, or alter any text or graphics on the product. Only the background and context around the product should change.
 ${buildRealismRules(sceneDescription)}
@@ -290,7 +300,7 @@ ${buildRealismRules(sceneDescription)}
 Output one image only, photorealistic, high quality.`;
 
   let response;
-  const modelId = vertexOptions.model || process.env.LIFESTYLE_VERTEX_MODEL || 'gemini-2.5-flash-image';
+  const modelId = resolveImageModel(vertexOptions.model || process.env.LIFESTYLE_VERTEX_MODEL);
   try {
     response = await client.models.generateContent({
       model: modelId,
@@ -298,12 +308,17 @@ Output one image only, photorealistic, high quality.`;
         {
           role: 'user',
           parts: [
-            { inlineData: { mimeType, data: base64 } },
+            ...(base64 ? [{ inlineData: { mimeType, data: base64 } }] : []),
+            ...(vertexOptions.backgroundImage ? [
+              { text: 'This second image is the scene reference. Preserve its atmosphere and composition; place the product from the first image naturally in this scene.' },
+              { inlineData: { mimeType: 'image/png', data: vertexOptions.backgroundImage } },
+            ] : []),
             { text: prompt },
           ],
         },
       ],
       config: {
+        httpOptions: { timeout: 120000 },
         responseModalities: [Modality.TEXT, Modality.IMAGE],
         candidateCount: 1,
       },
@@ -312,7 +327,7 @@ Output one image only, photorealistic, high quality.`;
     const msg = vertexErr?.message || String(vertexErr);
     console.error('Vertex AI generateContent error:', msg, vertexErr?.status, vertexErr?.code);
     if (msg.includes('404') || msg.includes('NOT_FOUND')) {
-      throw new Error('Modèle Gemini image non disponible dans cette région. Vérifiez Vertex AI et la région (europe-west1).');
+      throw new Error('Le service de génération d’images est indisponible pour le moment. Contactez le support si le problème persiste.');
     }
     if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) {
       throw new Error('Accès Vertex AI refusé. Vérifiez les permissions du compte de service Cloud Run.');
@@ -349,94 +364,12 @@ Output one image only, photorealistic, high quality.`;
   return { url, contentType: outMime };
 }
 
-// ---------- Vertex Imagen (edit : remplacement de fond) ----------
-/**
- * Appel à l'API Vertex AI Predict pour Imagen 3 edit (EDIT_MODE_BGSWAP).
- * Préserve le premier plan (produit) et remplace l'arrière-plan selon le prompt.
- */
-async function getVertexAccessToken() {
-  const { GoogleAuth } = require('google-auth-library');
-  const auth = new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
-  const client = await auth.getClient();
-  const tokenResponse = await client.getAccessToken();
-  if (!tokenResponse.token) throw new Error('Impossible d\'obtenir un token Vertex AI');
-  return tokenResponse.token;
-}
-
+// Compatibilité avec les anciens appelants : Imagen edit a été retiré par Google.
 async function generateLifestyleImageImagen(productImageUrl, sceneDescription, imageData, fetchOptions = {}, imagenOptions = {}) {
-  const { base64, mimeType } = await resolveProductImage(productImageUrl, imageData, fetchOptions);
-  const projectId = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT || 'feedplug-prod';
-  const location = process.env.GOOGLE_CLOUD_LOCATION_IMAGE || process.env.GOOGLE_CLOUD_LOCATION || 'us-central1';
-  const modelId = imagenOptions.model || IMAGEN_EDIT_MODEL;
-  const url = `https://${location}-aiplatform.googleapis.com/v1/projects/${projectId}/locations/${location}/publishers/google/models/${modelId}:predict`;
-  const productBlock = buildProductContextBlock(imagenOptions.productContext, imagenOptions.productDescription);
-
-  // BGSWAP : deux références (base + masque). MASK_MODE_BACKGROUND = masque auto (arrière-plan à remplacer).
-  const body = {
-    instances: [
-      {
-        prompt: `Replace the background around this product while keeping the product unchanged.
-${productBlock}
-${buildRealismRules(sceneDescription)}
-Photorealistic, high quality.`,
-        referenceImages: [
-          {
-            referenceType: 'REFERENCE_TYPE_RAW',
-            referenceId: 1,
-            referenceImage: { bytesBase64Encoded: base64 },
-          },
-          {
-            referenceType: 'REFERENCE_TYPE_MASK',
-            referenceId: 2,
-            referenceImage: { bytesBase64Encoded: base64 },
-            maskImageConfig: {
-              maskMode: 'MASK_MODE_BACKGROUND',
-              dilation: 0,
-            },
-          },
-        ],
-      },
-    ],
-    parameters: {
-      editMode: 'EDIT_MODE_BGSWAP',
-      sampleCount: 1,
-      addWatermark: false,
-    },
-  };
-
-  const token = await getVertexAccessToken();
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(body),
+  return generateLifestyleImageVertex(productImageUrl, sceneDescription, imageData, fetchOptions, {
+    ...imagenOptions,
+    model: DEFAULT_IMAGE_MODEL,
   });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    let errMsg = `Imagen API: ${res.status} ${res.statusText}`;
-    try {
-      const errJson = JSON.parse(errText);
-      if (errJson.error?.message) errMsg = errJson.error.message;
-    } catch (_) {}
-    if (res.status === 404) errMsg = 'Modèle Imagen non disponible dans cette région. Essayez us-central1.';
-    if (res.status === 403) errMsg = 'Accès Vertex AI refusé. Vérifiez les permissions (Vertex AI User).';
-    if (res.status === 429) errMsg = 'Quota Imagen dépassé. Réessayez plus tard.';
-    throw new Error(errMsg);
-  }
-
-  const data = await res.json();
-  const predictions = data.predictions;
-  if (!predictions?.length || !predictions[0].bytesBase64Encoded) {
-    throw new Error('Imagen n\'a pas retourné d\'image.');
-  }
-  const outB64 = predictions[0].bytesBase64Encoded;
-  const outMime = predictions[0].mimeType || 'image/png';
-  const imageBuffer = Buffer.from(outB64, 'base64');
-  const uploadedUrl = await uploadGeneratedImageToGCS(imageBuffer, outMime);
-  return { url: uploadedUrl, contentType: outMime };
 }
 
 // ---------- Dispatcher ----------
@@ -464,12 +397,11 @@ async function generateLifestyleImage(productImageUrl, sceneDescription, options
   const vertexOptions = {};
   if (options.productContext) vertexOptions.productContext = options.productContext;
   if (options.productDescription) vertexOptions.productDescription = options.productDescription;
-  if (options.model) vertexOptions.model = options.model;
+  if (options.backgroundImage) vertexOptions.backgroundImage = options.backgroundImage;
+  vertexOptions.model = resolveImageModel(options.model || process.env.LIFESTYLE_VERTEX_MODEL);
   const defaultProvider = (process.env.LIFESTYLE_IMAGE_PROVIDER || 'vertex').toLowerCase();
   const provider = (options.provider && String(options.provider).toLowerCase()) || defaultProvider;
-  const modelId = (options.model || process.env.LIFESTYLE_VERTEX_MODEL || 'gemini-2.5-flash-image').toLowerCase();
-  // Imagen 3 edit (capability) ou tout id "imagen-*-capability*" → flux Imagen (remplacement de fond)
-  const useImagen = modelId === IMAGEN_EDIT_MODEL || (modelId.startsWith('imagen-') && modelId.includes('capability'));
+  const modelId = vertexOptions.model;
 
   // A4 — Cache de génération d'images. On résout l'image source en base64
   // d'abord (pour pouvoir la hasher), on tente un hit cache, et on ne régénère
@@ -485,7 +417,7 @@ async function generateLifestyleImage(productImageUrl, sceneDescription, options
       const imageSourceHash = hashImageSource(imageData.base64);
       cacheKey = buildImageCacheKey({
         imageSourceHash,
-        sceneDescription,
+        sceneDescription: JSON.stringify({ accountId: options.accountId || null, sceneDescription, background: options.backgroundImage ? hashImageSource(options.backgroundImage) : null, context: options.productContext || null, description: options.productDescription || null }),
         model: modelId,
         mannequin: options.mannequin || 'none',
         ratio: options.ratio || 'default',
@@ -508,11 +440,7 @@ async function generateLifestyleImage(productImageUrl, sceneDescription, options
 
   let result;
   if (provider === 'vertex') {
-    if (useImagen) {
-      result = await generateLifestyleImageImagen(productImageUrl, sceneDescription, imageData, fetchOptions, vertexOptions);
-    } else {
-      result = await generateLifestyleImageVertex(productImageUrl, sceneDescription, imageData, fetchOptions, vertexOptions);
-    }
+    result = await generateLifestyleImageVertex(productImageUrl, sceneDescription, imageData, fetchOptions, vertexOptions);
   } else if (imageData?.base64) {
     // Fal (désactivé si on utilise uniquement la suite Google)
     const buffer = Buffer.from(imageData.base64, 'base64');
@@ -531,6 +459,7 @@ async function generateLifestyleImage(productImageUrl, sceneDescription, options
 
 module.exports = {
   generateLifestyleImage,
+  uploadGeneratedImageToGCS,
   generateLifestyleImageFal,
   generateLifestyleImageVertex,
   generateLifestyleImageImagen,
@@ -542,4 +471,6 @@ module.exports = {
   IMAGE_CACHE_TTL_DAYS,
   PRESET_SCENES,
   IMAGEN_EDIT_MODEL,
+  DEFAULT_IMAGE_MODEL,
+  resolveImageModel,
 };

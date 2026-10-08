@@ -2964,6 +2964,9 @@ export function CatalogueWorkbench() {
                   <Wand2 className="mr-2 h-4 w-4" />
                   Optimiser
                 </Button>
+                <Button variant="outline" disabled={selectedItemIds.length > 50} title="50 produits maximum par lot" onClick={() => navigateTo(`${localePrefix}/optimiser/visuels?products=${encodeURIComponent(selectedItemIds.join(','))}`)}>
+                  Créer des visuels
+                </Button>
                 <Button variant="outline" onClick={() => void applyGoogleSelection(true)} disabled={bulkActionLoading !== null}>
                   {bulkActionLoading === "google_on" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                   Activer la diffusion

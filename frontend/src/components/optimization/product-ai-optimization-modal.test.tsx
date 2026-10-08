@@ -49,3 +49,12 @@ it('preserves the freshly saved optimized text when saving a generated image', a
   expect(mocks.get).toHaveBeenCalledWith('/ingestion/items/p');
   expect(mocks.put).toHaveBeenCalledWith('/ingestion/items/p', expect.objectContaining({ customfields: expect.objectContaining({ optimized: { gmc: { title: 'Nouveau titre' } }, collection: 'été' }), imageUrl: 'https://example.test/generated.jpg' }));
 });
+it('offers the supported image model by default instead of retired Imagen models', async () => {
+  await render();
+  await act(async () => button('Image').click());
+  await act(async () => button('Options avancées').click());
+  const model = [...document.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'gemini-2.5-flash-image'))!;
+  expect(model).toBeDefined();
+  expect(model.value).toBe('gemini-2.5-flash-image');
+  expect([...model.options].some(o => o.value.startsWith('imagen-') || o.value.includes('preview'))).toBe(false);
+});

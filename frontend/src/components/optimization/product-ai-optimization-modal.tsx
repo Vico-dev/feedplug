@@ -87,10 +87,7 @@ const LIFESTYLE_PRESETS: Array<{
 ];
 
 const LIFESTYLE_MODELS = [
-  { id: "imagen-3.0-capability-001", label: "Imagen 3 (plus réaliste)" },
-  { id: "imagen-4.0-capability", label: "Imagen 4 (expérimental)" },
   { id: "gemini-2.5-flash-image", label: "Nano Banana" },
-  { id: "gemini-2.5-flash-preview-05-20", label: "Nano Banana preview" },
 ] as const;
 
 const MANNEQUIN_OPTIONS: Array<{ value: MannequinProfile; label: string }> = [
@@ -217,7 +214,7 @@ export function ProductAiOptimizationModal({
   const [saving, setSaving] = useState(false);
   const [renderMode, setRenderMode] = useState<ImageRenderMode>("auto");
   const [lifestylePreset, setLifestylePreset] = useState("neutral");
-  const [lifestyleModel, setLifestyleModel] = useState<string>("imagen-3.0-capability-001");
+  const [lifestyleModel, setLifestyleModel] = useState<string>("gemini-2.5-flash-image");
   const [mannequinProfile, setMannequinProfile] = useState<MannequinProfile>("none");
   const [customSceneInput, setCustomSceneInput] = useState("");
   const [uploadedBase64, setUploadedBase64] = useState<string | null>(null);

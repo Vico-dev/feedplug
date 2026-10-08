@@ -6464,6 +6464,9 @@ registerPlatformsRoutes(app, {
   verifyFeedAccess,
 });
 
+const { registerVisualWorkshopRoutes } = require('./routes/visual-workshop');
+registerVisualWorkshopRoutes(app, { getPrisma: () => prisma, authenticateToken, canUseFeature, storage, bucketName });
+
 const { registerEnrichmentRoutes } = require('./routes/enrichment');
 registerEnrichmentRoutes(app, {
   getPrisma: () => prisma,

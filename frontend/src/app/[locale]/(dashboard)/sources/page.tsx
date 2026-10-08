@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient } from '@/lib/api';
 import { runAndTrackIngestion, isIngestionPending } from '@/lib/ingestion-run';
 import FeedPublicUrl from '@/components/sources/feed-public-url';
@@ -359,6 +359,7 @@ export default function SourcesPage() {
   const [sourceName, setSourceName] = useState('');
   const [csvUrl, setCsvUrl] = useState('');
   const [csvFile, setCsvFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadMode, setUploadMode] = useState<'url' | 'file'>('file');
   const [analyzingCsv, setAnalyzingCsv] = useState(false);
   const [csvAnalysis, setCsvAnalysis] = useState<AnalyzeCsvResponse | null>(null);
@@ -767,6 +768,7 @@ export default function SourcesPage() {
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // Permet de sélectionner à nouveau le même fichier après suppression.
     if (file) {
       setCsvFile(file);
       if (!sourceName) {
@@ -1886,7 +1888,11 @@ export default function SourcesPage() {
               {/* Toggle URL vs File */}
               <div style={{ marginBottom: '16px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
-                  onClick={() => setUploadMode('file')}
+                  type="button"
+                  onClick={() => {
+                    setUploadMode('file');
+                    fileInputRef.current?.click();
+                  }}
                   style={{
                     padding: '8px 16px',
                     backgroundColor: uploadMode === 'file' ? '#0a0a0a' : 'white',
@@ -1917,6 +1923,16 @@ export default function SourcesPage() {
                 </button>
               </div>
 
+              {/* Toujours monté : le sélecteur reste disponible depuis le mode URL. */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.xml,.tsv,.txt"
+                aria-label="Choisir un fichier à importer"
+                onChange={handleFileSelect}
+                style={{ display: 'none' }}
+              />
+
               {/* Zone de drag & drop ou URL */}
               {uploadMode === 'file' ? (
                 <div
@@ -1931,7 +1947,7 @@ export default function SourcesPage() {
                     marginBottom: '24px',
                     cursor: 'pointer'
                   }}
-                  onClick={() => document.getElementById('file-input')?.click()}
+                  onClick={() => fileInputRef.current?.click()}
                 >
                   {csvFile ? (
                     <>
@@ -1955,13 +1971,6 @@ export default function SourcesPage() {
                       <p style={{ fontSize: '12px', color: 'var(--ink-4)', marginTop: '8px' }}>Formats supportés: CSV, XML, TSV, TXT</p>
                     </>
                   )}
-                  <input
-                    id="file-input"
-                    type="file"
-                    accept=".csv,.xml,.tsv,.txt"
-                    onChange={handleFileSelect}
-                    style={{ display: 'none' }}
-                  />
                 </div>
               ) : (
                 <div style={{ marginBottom: '24px' }}>

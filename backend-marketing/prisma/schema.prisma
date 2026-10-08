@@ -329,6 +329,8 @@ model Account {
   platformAccounts   PlatformAccount[]
   destinations       Destination[]
   platformConnections PlatformConnection[]
+  visualScenes       VisualScene[]
+  visualBatches      VisualBatch[]
   supportEvents      SupportEvent[]
   activity           AccountActivity?
   supportIncidentStates SupportIncidentState[]
@@ -832,4 +834,46 @@ model SupportIncidentState {
   updatedBy String @map("updatedby")
   updatedAt DateTime @default(now()) @map("updatedat")
   @@id([accountId, eventKey])
+}
+
+
+model VisualScene {
+  id String @id
+  accountId String @map("accountid")
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  name String
+  config Json
+  createdAt DateTime @default(now()) @map("createdat") @db.Timestamptz
+  @@index([accountId, createdAt(sort: Desc)], map: "visual_scenes_account")
+  @@map("visual_scenes")
+}
+
+model VisualBatch {
+  id String @id
+  accountId String @map("accountid")
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  requestKey String @map("requestkey")
+  scene Json
+  createdAt DateTime @default(now()) @map("createdat") @db.Timestamptz
+  results VisualResult[]
+  @@unique([accountId, requestKey])
+  @@map("visual_batches")
+}
+
+model VisualResult {
+  id String @id
+  batchId String @map("batchid")
+  batch VisualBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  itemId String @map("itemid")
+  title String?
+  sourceUrl String @map("sourceurl")
+  status String @default("pending")
+  resultUrl String? @map("resulturl")
+  error String?
+  appliedAs String? @map("appliedas")
+  startedAt DateTime? @map("startedat") @db.Timestamptz
+  createdAt DateTime @default(now()) @map("createdat") @db.Timestamptz
+  @@unique([batchId,itemId])
+  @@index([batchId,createdAt], map: "visual_results_batch")
+  @@map("visual_results")
 }

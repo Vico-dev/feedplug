@@ -55,14 +55,14 @@ En résumé : **oui, c’est plus simple côté intégration de tout faire avec 
 
 ---
 
-## Modèles disponibles et évolution
+## Modèles disponibles — correctif du 8 octobre 2026
 
-- **Nano Banana** = **Gemini 2.5 Flash Image** (`gemini-2.5-flash-image`) : flux image + texte → image via `generateContent` (Vertex global). **Proposé par défaut dans le sélecteur** sous le nom « Nano Banana (Gemini 2.5 Flash Image) — Recommandé » pour un accès direct aux super perfs.
-- **Nano Banana Preview** (`gemini-2.5-flash-preview-05-20`) : variante preview, même usage.
-- **Imagen 3** (`imagen-3.0-capability-001`) : flux **remplacement de fond** (EDIT_MODE_BGSWAP) via l’API Predict Imagen. Préserve le produit et remplace l’arrière-plan selon la scène. Région recommandée : **us-central1** (variable `GOOGLE_CLOUD_LOCATION_IMAGE`).
-- **Imagen 4 (remplacement de fond)** (`imagen-4.0-capability`) : pour l’instant routé vers le même moteur qu’Imagen 3 (capability edit). Un vrai modèle Imagen 4 edit sera branché quand disponible.
-- **Gemini 2.0 Flash** : ne génère pas d’images avec notre API, non listé.
-- **Enrichir le sélecteur** : ajouter une entrée dans `LIFESTYLE_GCP_MODELS` dans `frontend/src/components/catalog/product-drawer.tsx`. Le backend route selon l’id : Gemini → `generateContent`, id contenant `imagen-` et `capability` → Imagen edit (predict BGSWAP).
+- **Nano Banana / Gemini 2.5 Flash Image** (`gemini-2.5-flash-image`) est le modèle proposé et sélectionné par défaut.
+- Google indique le retrait des modèles Imagen 3 et recommande Gemini Image : https://docs.cloud.google.com/vertex-ai/generative-ai/docs/models/imagen/3-0-generate.
+- Les anciennes sélections Imagen capability et l'ancien choix preview sont convertis vers Gemini avant l'appel et le calcul de la clé de cache. Aucun appel à l'ancien endpoint Predict n'est effectué.
+- L'image source et les consignes de préservation du produit sont conservées. Cela ne garantit pas une fidélité pixel par pixel : le rendu généré reste à vérifier avant application.
+- Le message 404 ne conseille plus au client de modifier une région technique.
+- Tests locaux : migration des choix, appel SDK simulé avec image source, stockage simulé, modèle par défaut dans la modale. Génération réelle non validée pour ce correctif (authentification Google Cloud expirée).
 
 ---
 
@@ -70,7 +70,7 @@ En résumé : **oui, c’est plus simple côté intégration de tout faire avec 
 
 - **Provider** : `LIFESTYLE_IMAGE_PROVIDER=vertex` (défaut).
 - **Vertex Gemini** : modèle `gemini-2.5-flash-image`, endpoint **global** (`GOOGLE_CLOUD_LOCATION_IMAGE=global`). Image produit + prompt → image générée, upload GCS `lifestyle/*.png`.
-- **Vertex Imagen** : modèle `imagen-3.0-capability-001`, endpoint **régional** (ex. `us-central1`). Requête Predict avec `EDIT_MODE_BGSWAP`, masque arrière-plan auto (`MASK_MODE_BACKGROUND`). Même upload GCS.
+- **Compatibilité Imagen** : les anciennes requêtes passent par Gemini Image, sans utilisation de l’endpoint retiré.
 - **Droits** : le compte de service Cloud Run doit avoir le rôle **Vertex AI User** (`roles/aiplatform.user`) sur le projet. À faire dans GCP : IAM et administration → feedplug-prod → trouver le compte de service Cloud Run (ex. `...@feedplug-prod.iam.gserviceaccount.com`) → Ajouter un autre rôle → **Vertex AI User**. Activer l’**API Vertex AI** pour le projet si ce n’est pas déjà fait.
 - **Si timeout / erreur** : consulter les logs Cloud Run (onglet Logs) pour le message exact (ex. 403 = permissions, 404 = modèle ou région).
 
