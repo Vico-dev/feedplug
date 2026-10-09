@@ -1,3 +1,4 @@
+const { presentationPrompt } = require('../optimization/image-presentation');
 /**
  * Routes d'enrichissement IA : optimisation titres/descriptions/images,
  * highlights, images lifestyle (GCS), proxy image, batch, scores qualité,
@@ -423,6 +424,7 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
       scenePreset,
       customScene,
       mannequinProfile,
+      presentation,
       feedItemId,
       productPageUrl,
       productTitle,
@@ -450,17 +452,13 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
     const baseSceneDescription = sceneDescription || (scenePreset && PRESET_SCENES[scenePreset]) || PRESET_SCENES.living_room;
     const customSceneText = typeof customScene === 'string' ? customScene.trim() : '';
     const mannequinValue = typeof mannequinProfile === 'string' ? mannequinProfile.trim().toLowerCase() : 'none';
-    const mannequinPrompt = mannequinValue === 'woman'
-      ? 'Include a realistic adult female mannequin or model when relevant to present the product naturally. Keep the product as the hero and avoid extra accessories.'
-      : mannequinValue === 'man'
-        ? 'Include a realistic adult male mannequin or model when relevant to present the product naturally. Keep the product as the hero and avoid extra accessories.'
-        : mannequinValue === 'child'
-          ? 'Include a realistic child mannequin or child model when relevant to present the product naturally. Keep the product as the hero and avoid extra accessories.'
-          : '';
+    let presentationText;
+    try { presentationText=presentationPrompt(presentation || (mannequinValue !== 'none' || scenePreset === 'on_model_studio' ? 'worn' : 'auto'),mannequinValue); }
+    catch(error) { return res.status(400).json({message:error.message}); }
     const description = [
       baseSceneDescription,
       customSceneText ? `Specific business context to follow: ${customSceneText}.` : '',
-      mannequinPrompt,
+      presentationText,
     ]
       .filter(Boolean)
       .join(' ');

@@ -105,6 +105,10 @@ async function setCachedImage(prisma, cacheKey, url, mimeType, accountId = null)
 
 /** Scènes prédéfinies (prompts en anglais) */
 const PRESET_SCENES = {
+  city: 'a real quiet city street, natural daylight and restrained urban background',
+  nature: 'a natural countryside setting with soft daylight and believable scale',
+  equestrian: 'a clean equestrian stable or arena, realistic daylight and no additional products',
+  custom: 'Use the user supplied setting; if unspecified use a simple neutral studio background',
   living_room: 'a real modern living room with daylight from a window, believable scale, subtle styling, editorial ecommerce photography',
   outdoor: 'a real outdoor terrace or garden in soft daylight, believable perspective, natural shadows, premium ecommerce photography',
   kitchen: 'a real home kitchen countertop with daylight, product placed where it would naturally be used, subtle props only if relevant',
@@ -280,7 +284,8 @@ Realism rules:
 - Show one single physical product hero shot, not multiple copies.
 - Do not add packaging, boxes, manuals, accessories or extra products unless they are clearly part of the original item.
 - Keep the product proportions, materials, colors and finishes realistic.
-- Place the product on a believable surface with natural contact shadows.
+- Follow the requested presentation: worn, mannequin, hanger or flat lay. Only place the product on a surface when appropriate for that presentation.
+- Soft textiles must obey gravity: natural fabric drape and folds, never rigid, inflated or standing unsupported. Do not drape clothing on a chair unless explicitly requested.
 - Match perspective, scale and lighting consistently with the environment.
 - Avoid CGI look, surreal styling, floating objects, melted details or exaggerated blur.
 - Keep the final result suitable for a premium ecommerce PDP image.`;

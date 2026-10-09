@@ -53,16 +53,18 @@ const PLATFORMS: Array<{ value: OptimizedPlatformKey; label: string }> = [
 ];
 
 type ProductVisualProfile = "textile" | "home" | "beauty" | "food" | "technical" | "generic";
-type ImageRenderMode = "auto" | "packshot" | "studio" | "worn" | "flatlay" | "lifestyle" | "technical";
+type ImageRenderMode = "auto" | "packshot" | "studio" | "worn" | "mannequin" | "hanger" | "flatlay" | "lifestyle" | "technical";
 type MannequinProfile = "none" | "woman" | "man" | "child";
 
 const IMAGE_RENDER_MODES: Array<{ value: ImageRenderMode; label: string; hint: string }> = [
   { value: "auto", label: "Auto", hint: "FeedPlug recommande le rendu le plus adapté au produit." },
   { value: "packshot", label: "Packshot", hint: "Fond propre, très catalogue, sans décor." },
   { value: "studio", label: "Studio", hint: "Rendu premium sur fond neutre et lumière maîtrisée." },
-  { value: "worn", label: "Porté", hint: "Produit montré sur mannequin ou en situation de port." },
-  { value: "flatlay", label: "Flat lay", hint: "Vue à plat, utile pour textile et accessoires." },
-  { value: "lifestyle", label: "Lifestyle", hint: "Contexte d’usage réaliste, plus marketing." },
+  { value: "worn", label: "Porté par une personne", hint: "Le vêtement est porté, avec une coupe et un tombé naturels." },
+  { value: "mannequin", label: "Mannequin de vitrine", hint: "Le vêtement habille un mannequin, sans personne réelle." },
+  { value: "hanger", label: "Sur cintre", hint: "Vêtement suspendu, manches et tissu tombant naturellement." },
+  { value: "flatlay", label: "À plat", hint: "Vue à plat, utile pour textile et accessoires." },
+  { value: "lifestyle", label: "En situation", hint: "Contexte d’usage réaliste, plus marketing." },
   { value: "technical", label: "Technique", hint: "Vue propre et lisible pour produits utilitaires." },
 ];
 
@@ -81,6 +83,10 @@ const LIFESTYLE_PRESETS: Array<{
   { value: "kitchen", label: "Cuisine", mode: "lifestyle", profiles: ["home", "food"] },
   { value: "bathroom", label: "Salle de bain", mode: "lifestyle", profiles: ["beauty", "home"] },
   { value: "outdoor", label: "Extérieur", mode: "lifestyle", profiles: ["generic", "textile"] },
+  { value: "city", label: "Rue / ville", mode: "lifestyle", profiles: ["generic", "textile"] },
+  { value: "nature", label: "Nature / campagne", mode: "lifestyle", profiles: ["generic", "textile"] },
+  { value: "equestrian", label: "Univers équestre", mode: "lifestyle", profiles: ["generic", "textile"] },
+  { value: "custom", label: "Décor libre", mode: "lifestyle", profiles: ["generic"] },
   { value: "desk", label: "Bureau", mode: "lifestyle", profiles: ["technical", "generic"] },
   { value: "technical_clean", label: "Vue technique propre", mode: "technical", profiles: ["technical"] },
   { value: "in_hand_macro", label: "Macro en main", mode: "technical", profiles: ["beauty", "generic"] },
@@ -91,10 +97,10 @@ const LIFESTYLE_MODELS = [
 ] as const;
 
 const MANNEQUIN_OPTIONS: Array<{ value: MannequinProfile; label: string }> = [
-  { value: "none", label: "Sans mannequin" },
-  { value: "woman", label: "Mannequin femme" },
-  { value: "man", label: "Mannequin homme" },
-  { value: "child", label: "Mannequin enfant" },
+  { value: "none", label: "Adulte, sans préférence" },
+  { value: "woman", label: "Femme adulte" },
+  { value: "man", label: "Homme adulte" },
+  { value: "child", label: "Enfant" },
 ];
 
 function getLifestyleChannel(platform: OptimizedPlatformKey): LifestyleChannel {
@@ -262,16 +268,7 @@ export function ProductAiOptimizationModal({
     [product, currentPlatformContent.description]
   );
   const recommendedRenderMode = useMemo(() => getRecommendedRenderMode(productProfile), [productProfile]);
-  const availablePresets = useMemo(() => {
-    const effectiveMode = renderMode === "auto" ? recommendedRenderMode : renderMode;
-    return LIFESTYLE_PRESETS.filter((preset) => {
-      const modeMatch =
-        effectiveMode === "packshot"
-          ? preset.mode === "packshot" || preset.mode === "studio"
-          : preset.mode === effectiveMode;
-      return modeMatch && preset.profiles.includes(productProfile);
-    });
-  }, [productProfile, renderMode, recommendedRenderMode]);
+  const availablePresets = useMemo(() => LIFESTYLE_PRESETS.filter(preset => !['on_model_studio','flat_lay_editorial','folded_stack','in_hand_macro'].includes(preset.value)), []);
   const recommendedPreset = useMemo(
     () => availablePresets[0]?.value ?? "neutral",
     [availablePresets]
@@ -484,6 +481,7 @@ export function ProductAiOptimizationModal({
     try {
       const body: Record<string, string> = {
         scenePreset: lifestylePreset,
+        presentation: renderMode === "auto" ? recommendedRenderMode : renderMode,
         provider: "vertex",
         model: lifestyleModel,
         feedItemId: product.id,
@@ -877,8 +875,9 @@ export function ProductAiOptimizationModal({
 
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-muted-foreground">Mode de rendu</label>
+                    <label className="text-xs font-medium text-muted-foreground">Présentation du produit</label>
                     <select
+                      aria-label="Présentation du produit"
                       value={renderMode}
                       onChange={(event) => setRenderMode(event.target.value as ImageRenderMode)}
                       className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -889,8 +888,9 @@ export function ProductAiOptimizationModal({
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs font-medium text-muted-foreground">Décor / preset</label>
+                    <label className="text-xs font-medium text-muted-foreground">Décor</label>
                     <select
+                      aria-label="Décor"
                       value={lifestylePreset}
                       onChange={(event) => setLifestylePreset(event.target.value)}
                       className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -907,10 +907,44 @@ export function ProductAiOptimizationModal({
                     IMAGE_RENDER_MODES.find((mode) => mode.value === recommendedRenderMode)?.hint}
                 </p>
 
+{(renderMode === "worn" || (renderMode === "auto" && recommendedRenderMode === "worn")) && <>                       <div className="space-y-1">
+                        <label className="text-xs font-medium text-muted-foreground">Personne qui porte le vêtement</label>
+                        <select
+                          aria-label="Personne qui porte le vêtement"
+                          value={mannequinProfile}
+                          onChange={(event) => setMannequinProfile(event.target.value as MannequinProfile)}
+                          className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                        >
+                          {MANNEQUIN_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>{option.label}</option>
+                          ))}
+                        </select>
+                        <p className="text-xs text-muted-foreground">
+                          Ce choix s’applique au rendu « Porté par une personne ».
+                        </p>
+                      </div> </>}
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-muted-foreground">Vos précisions (facultatif)</label>
+                        <textarea
+                          aria-label="Vos précisions"
+                          maxLength={2000}
+                          value={customSceneInput}
+                          onChange={(event) => setCustomSceneInput(event.target.value)}
+                          rows={3}
+                          placeholder="Ex. personne debout de face, bras détendus, cadrage buste, lumière naturelle, en extérieur près d’une écurie."
+                          className="w-full rounded-md border border-input px-3 py-2 text-sm leading-6"
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Précisez la pose, le cadrage, la lumière ou un lieu. La présentation choisie reste prioritaire.
+                        </p>
+                      </div>
+
+
                 <div className="rounded-xl border border-border bg-muted/30 p-3">
                   {imageUrl ? (
                     <div className="space-y-3">
-                      <img src={imageUrl} alt="Aperçu optimisation image" className="h-[320px] w-full rounded-xl border border-border bg-white object-cover" />
+                      <img src={imageUrl} alt="Aperçu optimisation image" className="h-[320px] w-full rounded-xl border border-border bg-white object-contain" />
                       <div className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-xs text-muted-foreground">
                         <span className="truncate">Visuel prêt à appliquer sur la fiche produit.</span>
                         <Button type="button" variant="outline" size="sm" onClick={() => void copyImageUrl()}>
@@ -942,36 +976,6 @@ export function ProductAiOptimizationModal({
                   </button>
                   {showAdvancedImage && (
                     <div className="space-y-4 border-t border-border px-4 py-4">
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium text-muted-foreground">Mannequin</label>
-                        <select
-                          value={mannequinProfile}
-                          onChange={(event) => setMannequinProfile(event.target.value as MannequinProfile)}
-                          className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                        >
-                          {MANNEQUIN_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>{option.label}</option>
-                          ))}
-                        </select>
-                        <p className="text-xs text-muted-foreground">
-                          Ajoute un mannequin quand tu veux montrer le porté, la coupe ou l&apos;échelle du produit.
-                        </p>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="text-xs font-medium text-muted-foreground">Lieu ou scène spécifique</label>
-                        <textarea
-                          value={customSceneInput}
-                          onChange={(event) => setCustomSceneInput(event.target.value)}
-                          rows={3}
-                          placeholder="Ex: dans un manège équestre couvert, au bord d'un green de golf, dans une rue élégante, dans une sellerie premium, sur un terrain de concours..."
-                          className="w-full rounded-md border border-input px-3 py-2 text-sm leading-6"
-                        />
-                        <p className="text-xs text-muted-foreground">
-                          Champ libre pour ajouter ton contexte métier. Il affine le preset au lieu de te limiter à une liste fermée.
-                        </p>
-                      </div>
-
                       <div className="space-y-1">
                         <label className="text-xs font-medium text-muted-foreground">Modèle de génération</label>
                         <select

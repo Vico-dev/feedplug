@@ -58,3 +58,17 @@ it('offers the supported image model by default instead of retired Imagen models
   expect(model.value).toBe('gemini-2.5-flash-image');
   expect([...model.options].some(o => o.value.startsWith('imagen-') || o.value.includes('preview'))).toBe(false);
 });
+it('combines an outdoor decor with a worn presentation and visible free instructions', async () => {
+ await render(); await act(async () => button('Image').click());
+ const presentation=document.querySelector<HTMLSelectElement>('[aria-label="Présentation du produit"]')!;
+ const decor=document.querySelector<HTMLSelectElement>('[aria-label="Décor"]')!;
+ await act(async () => {presentation.value='worn';presentation.dispatchEvent(new Event('change',{bubbles:true}));decor.value='outdoor';decor.dispatchEvent(new Event('change',{bubbles:true}));});
+ const notes=document.querySelector<HTMLTextAreaElement>('[aria-label="Vos précisions"]')!;
+ expect(notes).not.toBeNull();expect(button('Options avancées').getAttribute('aria-expanded')).toBe('false');
+ await act(async () => {Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(notes,'Debout de face, bras détendus');notes.dispatchEvent(new Event('input',{bubbles:true}));});
+ const generate=[...document.querySelectorAll('button')].find(b=>/Générer/.test(b.textContent||'')&&b.textContent?.trim()!=='Tout générer')!;
+ await act(async()=>generate.click());
+ const request=mocks.fetch.mock.calls.find(c=>c[0].includes('generate-lifestyle-image'))!;
+ expect(JSON.parse(request[1].body)).toMatchObject({presentation:'worn',scenePreset:'outdoor',customScene:'Debout de face, bras détendus'});
+ expect(mocks.put).not.toHaveBeenCalled();
+});
