@@ -56,10 +56,35 @@ test('visual workshop: tenant isolation, quota reservations, generation, conflic
  r=await call('GET','/products',{},'a',{},{});assert.equal(r.code,200);assert.equal(r.body.items.length,2);assert.deepEqual(r.body.feeds,[{id:'fa',name:'Boutique A'}]);assert.deepEqual(r.body.categories,['Soins']);
  r=await call('GET','/products',{},'a',{},{search:'REF-CREME',feed:'fa',category:'Soins'});assert.equal(r.code,200);assert.deepEqual(r.body.items.map(p=>p.id),['p1']);
  r=await call('GET','/products',{},'a',{},{feed:'fb'});assert.equal(r.code,200);assert.equal(r.body.items.length,0);assert.equal(r.body.categories.length,0);
+ // Validate application -> persisted gallery -> actual GMC CSV builder.
+ const second=batch.body.results.find(r=>r.itemid==='p2');
+ r=await call('POST','/results/:id/apply',{target:'primary'},'a',{id:second.id});assert.equal(r.code,200);
+ const saved=(await db.$queryRawUnsafe(`SELECT * FROM "FeedItem" WHERE id='p2'`))[0];
+ assert.match(saved.imageurl,/\/public\//);
+ assert.equal(saved.customfields._visualOriginalImage,'https://source.test/2.png');
+ assert.ok(saved.customfields.additional_image_link.includes('https://source.test/2.png'));
+ const {buildFeedExport}=require('../../domains/exports/build-export');
+ const exported=await buildFeedExport({
+  prisma:{$queryRawUnsafe:async(sql)=>sql.includes('FROM "Rule"')?[]:[{...saved,imageUrl:saved.imageurl,price:10,currency:'EUR',url:'https://example.test/product'}],aBTest:{findMany:async()=>[]},aBTestAssignment:{findMany:async()=>[]}},
+  feed:{id:'fa',accountId:'a'},platform:'gmc',format:'csv',deps:{AMAZON_CHANNEL_CONFIG:{},escapeCsvCell:v=>JSON.stringify(String(v??'')),filterItemsForDestinationActivation:async items=>items,getOptimizedContentForPlatform:i=>({title:i.title,description:'Description',highlights:[]}),normalizeAvailabilityForGMC:()=> 'in_stock',normalizeConditionForGMC:()=> 'new'},
+ });
+ const csv=require('csv-parse/sync').parse(exported.body,{columns:true});
+ assert.equal(csv[0].image_link,saved.imageurl);
+ assert.ok(csv[0].additional_image_link.includes('https://source.test/2.png'));
  const period=(await W.quota(db,'a')).period;
  await db.$executeRawUnsafe(`UPDATE ai_usage SET count=99 WHERE accountid='a' AND kind='image'`);
  const reservations=await Promise.allSettled([W.reserve(db,'a'),W.reserve(db,'a'),W.reserve(db,'a')]);
  assert.equal(reservations.filter(x=>x.status==='fulfilled').length,1);assert.equal((await W.quota(db,'a')).used,100);
  await W.refund(db,'a',period);assert.equal((await W.quota(db,'a')).used,99);
+ // Both unitary and batch generation must compete for the same final credit.
+ await db.$executeRawUnsafe(`UPDATE "Account" SET plan='STARTER' WHERE id='a'`);
+ const {reserveAiQuota,releaseAiQuota}=require('../../lib/ai-caps');
+ const mixed=await Promise.allSettled([reserveAiQuota(db,'a','image'),W.reserve(db,'a'),reserveAiQuota(db,'a','image')]);
+ assert.equal(mixed.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal((await W.quota(db,'a')).used,100);
+ const reservation=mixed.find(x=>x.status==='fulfilled').value;
+ if(typeof reservation==='string')await W.refund(db,'a',reservation);else await releaseAiQuota(db,'a',reservation);
+ assert.equal((await W.quota(db,'a')).used,99);
+
  }finally{await db.$disconnect();}
 });

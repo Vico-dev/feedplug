@@ -409,9 +409,9 @@ configureJobs({ dispatch: dispatchJob });
 // Soft cap IA : enregistre la consommation et alerte (Sentry) à 80 % / 100 %.
 // Fire-and-forget — ne bloque jamais la réponse IA, ne lève jamais.
 // `kind` : 'text' (défaut) ou 'image' — compteurs séparés depuis A2.
-function trackAiUsage(accountId, count = 1, kind = 'text') {
+function trackAiUsage(accountId, count = 1, kind = 'text', options = {}) {
   if (!prismaReady || !prisma || !accountId) return;
-  recordAiUsage(prisma, accountId, count, kind)
+  recordAiUsage(prisma, accountId, count, kind, options)
     .then((r) => {
       if (r && r.threshold) {
         const msg = `IA soft cap: le compte ${accountId} a atteint ${r.threshold}% du plafond mensuel de référence ${r.kind} (${r.used}/${r.softCap}, période ${r.period}).`;

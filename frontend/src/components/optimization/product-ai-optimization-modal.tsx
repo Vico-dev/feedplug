@@ -3,6 +3,8 @@
 
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from "react";
 import Link from "next/link";
+import { useLocale } from "next-intl";
+import { buildLocalizedPath, getLocalePrefixForLocale } from "@/lib/locale-navigation";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -205,6 +207,7 @@ export function ProductAiOptimizationModal({
   initialDestinationId = null,
 }: ProductAiOptimizationModalProps) {
   const { canUseAddonIA } = usePlanCapabilities();
+  const locale = useLocale();
   const [platform, setPlatform] = useState<OptimizedPlatformKey>("gmc");
   const [selectedDestinationId, setSelectedDestinationId] = useState<string>("global");
   const [title, setTitle] = useState("");
@@ -469,7 +472,7 @@ export function ProductAiOptimizationModal({
 
   const generateImage = async () => {
     if (selectedDestination) return;
-    const sourceImageUrl = product.imageUrl;
+    const sourceImageUrl = typeof customfields._visualOriginalImage === "string" && customfields._visualOriginalImage.trim() ? customfields._visualOriginalImage : product.imageUrl;
     if (!sourceImageUrl && !uploadedBase64) {
       setError("Aucune image produit disponible pour générer la mise en situation.");
       return;
@@ -581,6 +584,13 @@ export function ProductAiOptimizationModal({
       const nextCustomfields = { ...parseProductCustomFields(latest?.data.customfields ?? customfields) };
 
       if (imageChanged && !selectedDestination && persistedImageUrl) {
+        const previousImage = latest?.data.imageUrl || product.imageUrl;
+        if (previousImage && previousImage !== persistedImageUrl) {
+          const additional = nextCustomfields.additional_image_link;
+          const links = Array.isArray(additional) ? additional : typeof additional === "string" ? additional.split(",").map(value => value.trim()).filter(Boolean) : [];
+          nextCustomfields.additional_image_link = [...new Set([...links, previousImage])].join(",");
+          nextCustomfields._visualOriginalImage = nextCustomfields._visualOriginalImage || previousImage;
+        }
         const lifestyleUrls = getLifestyleUrls(nextCustomfields);
         const target = getLifestyleChannel(platform);
         nextCustomfields._lifestyleImageUrls = {
@@ -852,7 +862,7 @@ export function ProductAiOptimizationModal({
                 </section>
               </div>
             ) : (
-              <div className="space-y-4">
+              <fieldset disabled={busy} className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <p className="text-xs text-muted-foreground">
                     Mise en situation générée et réutilisable sur la fiche. Pour l&apos;instant, le visuel reste partagé entre les destinations.
@@ -1022,7 +1032,7 @@ export function ProductAiOptimizationModal({
                             ref={pasteZoneRef}
                             tabIndex={0}
                             role="button"
-                            onPaste={handleLifestylePaste}
+                            onPaste={busy ? undefined : handleLifestylePaste}
                             onClick={() => pasteZoneRef.current?.focus()}
                             className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-dashed border-border px-3 py-2 text-sm text-muted-foreground hover:border-foreground/40"
                           >
@@ -1037,7 +1047,9 @@ export function ProductAiOptimizationModal({
                     </div>
                   )}
                 </div>
-              </div>
+                <Link href={buildLocalizedPath(`/optimiser/visuels?products=${encodeURIComponent(product.id)}&step=products`, getLocalePrefixForLocale(locale))} target="_blank" rel="noopener noreferrer" className="inline-block text-sm text-blue-700 underline underline-offset-4">Créer des visuels pour plusieurs produits ↗</Link>
+                <p className="text-xs text-muted-foreground">Ouvre l’atelier dans un nouvel onglet. Vos modifications restent ici.</p>
+              </fieldset>
             )}
           </div>
 

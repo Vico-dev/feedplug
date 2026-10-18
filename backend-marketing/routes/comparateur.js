@@ -128,7 +128,12 @@ async function runProductSearch(prisma, accountId, { country, qNorm, brand, sort
 /** Produits d'un rayon (taxonomie). Même agrégat que la recherche, filtré par categoryid. */
 async function getCategoryProducts(prisma, accountId, { country, categoryId, limit, offset, minMerchants = 1 }) {
   const rows = await prisma.$queryRawUnsafe(`
-    WITH agg AS (
+    WITH candidates AS MATERIALIZED (
+      SELECT pg.id, pg.canonicaltitle, pg.brand, pg.imageurl
+      FROM "ProductGroup" pg
+      JOIN "ProductGroupCategory" pgc ON pgc.groupid = pg.id
+      WHERE pg.accountid = $1::text AND pgc.categoryid = $3::text
+    ), agg AS (
       SELECT fi.groupid,
              min(fi.price) AS lowestprice,
              count(DISTINCT COALESCE(fi.customfields->>'merchant_id', f.sourceid)) AS merchant_count,
@@ -137,7 +142,7 @@ async function getCategoryProducts(prisma, accountId, { country, categoryId, lim
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
       JOIN "Account" a     ON a.id = f.accountid
-      WHERE fi.groupid IS NOT NULL AND fi.price > 0
+      WHERE fi.groupid IN (SELECT id FROM candidates) AND fi.price > 0
         AND ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         AND COALESCE(fs.countrycode, '') = $2::text
       GROUP BY fi.groupid
@@ -146,11 +151,9 @@ async function getCategoryProducts(prisma, accountId, { country, categoryId, lim
     SELECT pg.id, pg.canonicaltitle, pg.brand, pg.imageurl,
            a.lowestprice, a.currency, a.merchant_count::int AS merchant_count,
            count(*) OVER()::int AS total
-    FROM "ProductGroup" pg
+    FROM candidates pg
     JOIN agg a ON a.groupid = pg.id
-    JOIN "ProductGroupCategory" pgc ON pgc.groupid = pg.id
-    WHERE pg.accountid = $1::text AND pgc.categoryid = $3::text
-    ORDER BY a.merchant_count DESC, a.lowestprice ASC NULLS LAST
+    ORDER BY a.merchant_count DESC, a.lowestprice ASC NULLS LAST, pg.id
     LIMIT $4::int OFFSET $6::int
   `, accountId, country, categoryId, limit, minMerchants, offset);
   const total = rows[0]?.total ?? 0;
@@ -530,6 +533,7 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
 
 module.exports = {
   registerComparateurRoutes,
+  getCategoryProducts,
   // helpers purs (testables sans réseau ni DB)
   parseCountry,
   parsePaging,

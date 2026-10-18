@@ -16,7 +16,7 @@ const { generateHighlightsWithAI } = require('../optimization/highlights-generat
 const { optimizeImage, optimizeImagesBatch } = require('../optimization/image-optimizer');
 const { generateLifestyleImage, downloadImageAsBase64, PRESET_SCENES } = require('../optimization/lifestyle-image-generator');
 const { getAiUsage, AI_SOFT_CAP_MONTHLY } = require('../lib/ai-quota');
-const { checkAiQuota, quotaMessage, getCap } = require('../lib/ai-caps');
+const { checkAiQuota, quotaMessage, getCap, reserveAiQuota, releaseAiQuota } = require('../lib/ai-caps');
 const { getAccountPlan } = require('../lib/plan-limits');
 const { categorySql, descriptionSql } = require('../lib/catalogue-readiness');
 
@@ -32,6 +32,7 @@ function registerEnrichmentRoutes(app, {
   verifyItemAccess,
   getDestinationPushContext,
   resolveItemId,
+  generateLifestyleImage: generateImage = generateLifestyleImage,
 }) {
 const entitlementOptionsFor = (req) => {
   const staffAccess = isStaffUser?.(req) === true;
@@ -505,19 +506,19 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
             resumable: false,
           });
           imageUrlToUse = null;
-          options = { imageBase64, imageMimeType: imageMimeType || 'image/jpeg' };
+          options = { ...options, imageBase64, imageMimeType: imageMimeType || 'image/jpeg' };
         } else {
           const [jpgExists] = await bucket.file(`${catalogPrefix}/product.jpg`).exists().catch(() => [false]);
           const [pngExists] = await bucket.file(`${catalogPrefix}/product.png`).exists().catch(() => [false]);
           if (jpgExists) {
             const file = bucket.file(`${catalogPrefix}/product.jpg`);
             const [buf] = await file.download();
-            options = { imageBase64: buf.toString('base64'), imageMimeType: 'image/jpeg' };
+            options = { ...options, imageBase64: buf.toString('base64'), imageMimeType: 'image/jpeg' };
             imageUrlToUse = null;
           } else if (pngExists) {
             const file = bucket.file(`${catalogPrefix}/product.png`);
             const [buf] = await file.download();
-            options = { imageBase64: buf.toString('base64'), imageMimeType: 'image/png' };
+            options = { ...options, imageBase64: buf.toString('base64'), imageMimeType: 'image/png' };
             imageUrlToUse = null;
           }
           // si ni jpg ni png : imageUrlToUse reste l’URL produit (peut donner 403 si le marchand bloque)
@@ -573,14 +574,25 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
       }
     }
 
-    // Timeout 180s : la génération Vertex (image in → image out) peut être très lente
-    const LIFESTYLE_TIMEOUT_MS = 180000;
-    const result = await Promise.race([
-      generateLifestyleImage(imageUrlToUse, description, options),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Génération trop longue (timeout). Réessayez.')), LIFESTYLE_TIMEOUT_MS)
-      ),
-    ]);
+    // Reserve atomically; keep the reservation while a timed-out provider call is still running.
+    const reservation = await reserveAiQuota(getPrisma(), accountId, 'image', entitlementOptionsFor(req));
+    const generation = Promise.resolve().then(() => generateImage(imageUrlToUse, description, options));
+    const accountedGeneration = generation.then(async result => {
+      if (result.cached) await releaseAiQuota(getPrisma(), accountId, reservation);
+      else trackAiUsage(accountId, 1, 'image', { alreadyCounted: reservation.reserved, period: reservation.period });
+      return result;
+    }, async error => {
+      await releaseAiQuota(getPrisma(), accountId, reservation);
+      throw error;
+    });
+    let timeout;
+    let result;
+    try {
+      result = await Promise.race([
+        accountedGeneration,
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Génération trop longue (timeout). Réessayez.')), 180000); }),
+      ]);
+    } finally { clearTimeout(timeout); }
     // URL signée pour que le navigateur puisse afficher l'image (bucket souvent privé). Ne jamais renvoyer l'URL brute.
     let urlToReturn = result.url;
     if (result.url && result.url.startsWith(`https://storage.googleapis.com/${bucketName}/`)) {
@@ -598,9 +610,6 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
         return res.status(500).json({ message: 'Image générée mais impossible de créer l\'URL de prévisualisation. Vérifiez la config GCS (compte de service, permissions).' });
       }
     }
-    // A4 — on ne compte la consommation IA que si l'image a réellement été
-    // générée (un hit cache renvoie result.cached === true, aucun appel payant).
-    if (!result.cached) trackAiUsage(accountId, 1, 'image');
     res.json({ url: urlToReturn, contentType: result.contentType });
   } catch (error) {
     console.error('Erreur generate-lifestyle-image:', error);

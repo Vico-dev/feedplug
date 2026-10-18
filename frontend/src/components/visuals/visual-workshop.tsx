@@ -27,7 +27,7 @@ async function fileBase64(file:File) {return new Promise<string>((resolve,reject
 
 export function VisualWorkshop() {
  const locale=useLocale();const params=useSearchParams();
- const [step,setStep]=useState( params.get('products') ? 2 : 1 );
+ const [step,setStep]=useState( params.get('products') && params.get('step')!=='products' ? 2 : 1 );
  const [showHistory,setShowHistory]=useState(false);
  const [trial,setTrial]=useState<Result|null>(null);
  const [trialScene,setTrialScene]=useState('');
@@ -61,7 +61,7 @@ export function VisualWorkshop() {
   return()=>{clearTimeout(timer);cancelled=true;};
  },[search,category,offset,feed]);
  function updateSelection(value:Set<string>|((previous:Set<string>)=>Set<string>)){setSelected(value);setTrial(null);setTrialScene('');setBatch(null);setSeriesStarted(false);}
- function edit(patch:Partial<Config>){setConfig(c=>({...c,...patch}));setSceneId('');setTrial(null);setTrialScene('');setNotice('');}
+ function edit(patch:Partial<Config>){setConfig(c=>({...c,...patch}));setSceneId('');setTrial(null);setTrialScene('');setBatch(null);setSeriesStarted(false);setNotice('');}
  async function action(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();}catch(e){if(alive.current)setError(message(e));}finally{if(alive.current)setBusy(false);}}
  async function loadBatch(id:string){const seq=++batchLoadId.current;const {data}=await apiClient.get<Batch>(`${base}/batches/${id}`);if(alive.current && seq===batchLoadId.current)setBatch(data);return data;}
  async function runBatch(id:string,max:number=50){
@@ -69,8 +69,8 @@ export function VisualWorkshop() {
   try{for(let i=0;i<max && !stop.current && alive.current;i++){
    const {data}=await apiClient.post<{done:boolean;error?:string}>(`${base}/batches/${id}/next`,{});
    await loadBatch(id);if(data.error)setError(data.error);if(data.done)break;
-  }await refresh();}catch(e){if(alive.current)setError(message(e));}
-  finally{if(alive.current){setRunning(false);setNotice('Les visuels restent en brouillon. Validez chaque résultat avant de l’appliquer.');}}
+  }}catch(e){if(alive.current)setError(message(e));}
+  finally{await refresh().catch(()=>{});if(alive.current){setRunning(false);setNotice('Les visuels restent en brouillon. Validez chaque résultat avant de l’appliquer.');}}
  }
  async function start(previewOnly:boolean){
   const ids=previewOnly ? [...selected].slice(0,1) : [...selected].filter(id=>id!==trial?.itemid);
@@ -106,7 +106,7 @@ export function VisualWorkshop() {
   {!showHistory&&step===2&&<div className="max-w-4xl space-y-6">
    <section className="space-y-5">
     <h2 className="text-lg font-semibold">Quel décor pour vos produits ?</h2><p className="text-sm text-muted-foreground">{selected.size} produit(s) sélectionné(s) · {quota.remaining} crédits disponibles</p>
-    <details><summary className="cursor-pointer text-sm text-muted-foreground">Réutiliser un décor</summary><label className="mt-3 block space-y-2 text-sm"><span>Décors précédents</span><select className={input} disabled={locked} value={sceneId} onChange={e=>{const s=scenes.find(s=>s.id===e.target.value);setSceneId(s?.id || '');setConfig(s?.config || empty);setPreview(s?.preview || null);setTrial(null);setTrialScene('');}}><option value="">Nouvelle scène</option>{scenes.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label></details>
+    <details><summary className="cursor-pointer text-sm text-muted-foreground">Réutiliser un décor</summary><label className="mt-3 block space-y-2 text-sm"><span>Décors précédents</span><select className={input} disabled={locked} value={sceneId} onChange={e=>{const s=scenes.find(s=>s.id===e.target.value);setSceneId(s?.id || '');setConfig(s?.config || empty);setPreview(s?.preview || null);setTrial(null);setTrialScene('');setBatch(null);setSeriesStarted(false);}}><option value="">Nouvelle scène</option>{scenes.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label></details>
     <fieldset disabled={locked} className="space-y-5">
      <div className="flex gap-2" role="group" aria-label="Mode de création">{(['ai','campaign'] as const).map(mode=><Button className={styles.mode} key={mode} variant={config.mode===mode?'default':'outline'} aria-pressed={config.mode===mode} onClick={()=>edit({mode})}>{mode==='ai'?'Décrire mon décor':'Importer mon fond'}</Button>)}</div>
      <p className="text-sm text-muted-foreground">{config.mode==='ai'?'Le décor s’adapte à chaque produit. Vérifiez sa fidélité avant application.':'Le fond reste intact hors de la zone produit. Les packshots doivent être détourés sur fond transparent. Sortie : 1 500 × 1 500 px.'}</p>

@@ -87,3 +87,35 @@ it('opens the Decor step after selection and retains selection across category f
  await act(async () => decor.click());
  expect(container.textContent).toContain('Quel décor pour vos produits');
 });
+
+it('invalidates a previous result when the decor changes', async () => {
+ await act(async () => button('Sélectionner cette page').click());
+ await act(async () => button('Choisir le décor').click());
+ await change(container.querySelector('select')!, 'scene');
+ api.post.mockImplementation(async (url: string) => ({ data: url.endsWith('/next') ? { done: true } : { id: 'batch' } }));
+ api.get.mockImplementation(async (url: string) => ({ data: url.endsWith('/scenes') ? { scenes: [scene], quota: { remaining: 99, cap: 100, used: 1 } } : url.endsWith('/batches') ? [] : { id: 'batch', scene: scene.config, results: [{ id: 'result', itemid: 'p1', title: 'Crème', sourceurl: '/cream.png', preview: '/result.png', status: 'generated' }] } }));
+ await act(async () => button('Créer mon essai').click());
+ await act(async () => button('Confirmer').click());
+ expect(container.querySelector<HTMLButtonElement>('[aria-label="3 Résultat"]')!.disabled).toBe(false);
+ await act(async () => button('2Décor').click());
+ await change(container.querySelector('select')!, '');
+ expect(container.querySelector<HTMLButtonElement>('[aria-label="3 Résultat"]')!.disabled).toBe(true);
+ expect(container.textContent).not.toContain('Votre essai est prêt');
+});
+it('refreshes remaining credits even when a batch request fails', async () => {
+ await act(async () => button('Sélectionner cette page').click());
+ await act(async () => button('Choisir le décor').click());
+ await change(container.querySelector('select')!, 'scene');
+ api.post.mockImplementation(async (url: string) => {
+  if(url.endsWith('/next')) throw new Error('Génération interrompue');
+  return {data:{id:'batch'}};
+ });
+ api.get.mockImplementation(async (url: string) => ({data: url.endsWith('/scenes') ? {scenes:[scene],quota:{remaining:98,cap:100,used:2}} : url.endsWith('/batches') ? [] : {id:'batch',scene:scene.config,results:[]}}));
+ api.get.mockClear();
+ await act(async () => button('Créer mon essai').click());
+ await act(async () => button('Confirmer').click());
+ expect(container.textContent).toContain('Génération interrompue');
+ expect(api.get).toHaveBeenCalledWith('/visual-workshop/scenes');
+ await act(async () => button('2Décor').click());
+ expect(container.textContent).toContain('98 crédits disponibles');
+});

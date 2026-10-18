@@ -132,3 +132,12 @@ test('getAiUsageByKind tolère un schéma pré-A2 (pas de colonne kind)', async 
   assert.equal(usage.text, 30, 'tout compte comme texte en mode legacy');
   assert.equal(usage.image, 0);
 });
+
+test('reserved images preserve threshold alerts without counting twice, in the reservation month', async () => {
+  const {prisma,calls}=createInsertStub({returningCount:800});
+  const result=await recordAiUsage(prisma,'acc_1',1,'image',{alreadyCounted:true,period:'2026-09'});
+  assert.equal(calls[0].params[3],0);
+  assert.equal(calls[0].params[1],'2026-09');
+  assert.equal(result.threshold,80);
+  assert.equal(result.used,800);
+});

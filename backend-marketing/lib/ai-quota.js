@@ -42,8 +42,9 @@ function currentPeriod(now = new Date()) {
  * @param {number} [count=1]
  * @param {'text'|'image'} [kind='text']
  */
-async function recordAiUsage(prisma, accountId, count = 1, kind = 'text') {
-  const period = currentPeriod();
+async function recordAiUsage(prisma, accountId, count = 1, kind = 'text', options = {}) {
+  // Reservations already incremented the original month; only evaluate alerts here.
+  const period = options.alreadyCounted && options.period ? options.period : currentPeriod();
   const k = normalizeKind(kind);
   if (!prisma || !accountId || !Number.isFinite(count) || count <= 0) {
     return { used: 0, softCap: AI_SOFT_CAP_MONTHLY, period, kind: k, threshold: null };
@@ -56,7 +57,7 @@ async function recordAiUsage(prisma, accountId, count = 1, kind = 'text') {
          count = ai_usage.count + EXCLUDED.count,
          updatedat = NOW()
        RETURNING count, alerted80, alerted100`,
-      accountId, period, k, Math.floor(count)
+      accountId, period, k, options.alreadyCounted ? 0 : Math.floor(count)
     );
     const row = rows?.[0];
     if (!row) return { used: 0, softCap: AI_SOFT_CAP_MONTHLY, period, kind: k, threshold: null };

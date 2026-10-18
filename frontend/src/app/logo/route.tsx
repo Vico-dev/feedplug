@@ -1,8 +1,6 @@
 import { ImageResponse } from "next/og";
 
-export const alt = "FeedPlug - Logo";
-export const size = { width: 200, height: 200 };
-export const contentType = "image/png";
+const size = { width: 200, height: 200 };
 
 /**
  * Logo FeedPlug (200×200) : FP minimal, DA #0a0a0a sur blanc. JSON-LD, partages, etc.

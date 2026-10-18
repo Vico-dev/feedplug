@@ -162,3 +162,18 @@ test('l’export échoue explicitement si les règles ne peuvent pas être prép
     (error) => error instanceof ExportError && error.status === 503,
   );
 });
+
+test('a saved generated image is exported as primary while the original remains additional', async () => {
+  const original='https://harcour.fr/28938-large_default/1-marine-navy.jpg';
+  const generated='https://app.feedplug.com/api/v1/visual-workshop/public/test-result';
+  const result=await buildFeedExport({prisma:makePrisma({rules:[],items:[{
+    id:'test-sweat',feedId:'feed-1',originId:'TEST-SWEAT',title:'Sweat test',descriptionText:'Sweat marine',
+    price:89.98,currency:'EUR',inventory:1,url:'https://example.test/sweat',imageUrl:generated,
+    customfields:{additional_image_link:original,_visualOriginalImage:original},
+  }]}),feed:{id:'feed-1',accountId:'acc-1'},platform:'gmc',format:'csv',deps:makeDeps()});
+  const {parse}=require('csv-parse/sync');
+  const rows=parse(result.body,{columns:true,bom:true});
+  assert.equal(rows[0].image_link,generated);
+  assert.equal(rows[0].additional_image_link,original);
+  assert.equal(rows[0].price,'89.98 EUR');
+});

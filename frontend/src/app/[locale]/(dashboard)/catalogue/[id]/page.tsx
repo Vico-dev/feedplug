@@ -1153,7 +1153,6 @@ export default function ProductDetailPage() {
               <Button onClick={() => { setAiDestinationId(null); setAutoGenerateAiOnOpen(false); setShowAiOptimizationModal(true); }} variant="outline" size="sm" className="h-auto min-h-9 whitespace-normal text-left">
                 <Sparkles className="mr-2 h-4 w-4" /> Optimiser avec l’IA
               </Button>
-              <Button variant="outline" size="sm" onClick={() => router.push(`${localePrefix}/optimiser/visuels?products=${encodeURIComponent(item.id)}`)}>Scènes et campagnes</Button>
               <Button onClick={() => { setIsEditing(true); scrollToSection('donnees'); }} size="sm" className="h-auto min-h-9 whitespace-normal text-left">
                 <Edit2 className="w-4 h-4 mr-2" />
                 Modifier

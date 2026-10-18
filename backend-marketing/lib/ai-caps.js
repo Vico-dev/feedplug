@@ -95,7 +95,30 @@ function quotaMessage(q) {
   return `Plafond IA ${label} mensuel atteint (${q.used}/${q.cap}). Il se réinitialise au début du mois prochain, ou passez à un plan supérieur.`;
 }
 
+// Reserve before a paid call. The conditional UPSERT serializes concurrent callers.
+async function reserveAiQuota(prisma, accountId, kind, options = {}) {
+  const k = normalizeKind(kind);
+  const period = currentPeriod();
+  if (!prisma || !accountId) throw Object.assign(new Error('Suivi des crédits IA indisponible.'), { status: 503 });
+  if (options.isStaff === true) return { period, kind: k, reserved: false };
+  const plan = await getAccountPlan(prisma, accountId, options);
+  const cap = getCap(plan, k);
+  const rows = await prisma.$queryRawUnsafe(`INSERT INTO ai_usage(accountid,period,kind,count,updatedat)
+    SELECT $1::text,$2::text,$3::text,1,NOW() WHERE $4::int > 0
+    ON CONFLICT(accountid,period,kind) DO UPDATE SET count=ai_usage.count+1,updatedat=NOW()
+    WHERE ai_usage.count < $4::int RETURNING count`, accountId, period, k, cap);
+  if (!rows.length) throw Object.assign(new Error(quotaMessage({kind:k,used:cap,cap,remaining:0,requested:1})), {status:429});
+  return { period, kind:k, reserved:true };
+}
+async function releaseAiQuota(prisma, accountId, reservation) {
+  if (!reservation?.reserved) return;
+  await prisma.$executeRawUnsafe(`UPDATE ai_usage SET count=GREATEST(0,count-1),updatedat=NOW()
+    WHERE accountid=$1::text AND period=$2::text AND kind=$3::text`, accountId, reservation.period, reservation.kind);
+}
+
 module.exports = {
+  reserveAiQuota,
+  releaseAiQuota,
   AI_CAPS,
   DEFAULT_PLAN,
   getCap,

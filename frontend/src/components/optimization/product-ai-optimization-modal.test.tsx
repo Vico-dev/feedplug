@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ patch: vi.fn(), put: vi.fn(), get: vi.fn(), fetch: vi.fn(), close: vi.fn() }));
 vi.mock('@/lib/api', () => ({ API_BASE_URL: '/api', apiClient: { patch: mocks.patch, put: mocks.put, get: mocks.get }, authFetch: mocks.fetch }));
 vi.mock('@/hooks/use-plan-capabilities', () => ({ usePlanCapabilities: () => ({ canUseAddonIA: true }) }));
-vi.mock('next/link', () => ({ default: ({ children }: { children: React.ReactNode }) => <span>{children}</span> }));
+vi.mock('next-intl', () => ({ useLocale: () => 'fr' }));
+vi.mock('next/link', () => ({ default: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props}>{children}</a> }));
 import { ProductAiOptimizationModal } from './product-ai-optimization-modal';
 let root: Root; let container: HTMLDivElement;
 const product = { id: 'p', title: 'Produit', description: 'Description', imageUrl: '/original.jpg', customfields: { optimized: { gmc: { title: 'Titre Google' } } } };
@@ -47,7 +48,7 @@ it('preserves the freshly saved optimized text when saving a generated image', a
   await act(async () => generate.click());
   await act(async () => button('Appliquer').click());
   expect(mocks.get).toHaveBeenCalledWith('/ingestion/items/p');
-  expect(mocks.put).toHaveBeenCalledWith('/ingestion/items/p', expect.objectContaining({ customfields: expect.objectContaining({ optimized: { gmc: { title: 'Nouveau titre' } }, collection: 'été' }), imageUrl: 'https://example.test/generated.jpg' }));
+  expect(mocks.put).toHaveBeenCalledWith('/ingestion/items/p', expect.objectContaining({ customfields: expect.objectContaining({ optimized: { gmc: { title: 'Nouveau titre' } }, collection: 'été', additional_image_link: '/original.jpg', _visualOriginalImage: '/original.jpg' }), imageUrl: 'https://example.test/generated.jpg' }));
 });
 it('offers the supported image model by default instead of retired Imagen models', async () => {
   await render();
@@ -71,4 +72,27 @@ it('combines an outdoor decor with a worn presentation and visible free instruct
  const request=mocks.fetch.mock.calls.find(c=>c[0].includes('generate-lifestyle-image'))!;
  expect(JSON.parse(request[1].body)).toMatchObject({presentation:'worn',scenePreset:'outdoor',customScene:'Debout de face, bras détendus'});
  expect(mocks.put).not.toHaveBeenCalled();
+});
+
+it('opens bulk creation from the image editor without discarding the current draft', async () => {
+ await render();
+ expect(document.querySelector('a[href*="optimiser/visuels"]')).toBeNull();
+ await act(async () => button('Image').click());
+ const link=document.querySelector<HTMLAnchorElement>('a[href*="optimiser/visuels"]')!;
+ expect(link.textContent).toContain('Créer des visuels pour plusieurs produits');
+ expect(link.getAttribute('href')).toContain('products=p&step=products');
+ expect(link.target).toBe('_blank');
+ expect(mocks.close).not.toHaveBeenCalled();
+});
+it('locks image settings while a generation is pending', async () => {
+ await render(); await act(async () => button('Image').click());
+ let resolve!: (value: unknown) => void;
+ mocks.fetch.mockReturnValue(new Promise(r => { resolve=r; }));
+ const generate=[...document.querySelectorAll('button')].find(b=>/Générer/.test(b.textContent||'')&&b.textContent?.trim()!=='Tout générer')!;
+ await act(async () => generate.click());
+ expect(document.querySelector('[aria-label="Présentation du produit"]')!.matches(':disabled')).toBe(true);
+ expect(document.querySelector('[aria-label="Décor"]')!.matches(':disabled')).toBe(true);
+ expect(document.querySelector('[aria-label="Vos précisions"]')!.matches(':disabled')).toBe(true);
+ await act(async () => resolve({ok:true,json:async()=>({url:'https://example.test/generated.jpg'})}));
+ expect(document.querySelector('[aria-label="Décor"]')!.matches(':disabled')).toBe(false);
 });

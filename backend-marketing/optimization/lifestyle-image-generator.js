@@ -41,6 +41,7 @@ const IMAGE_CACHE_TTL_DAYS = Number(process.env.IMAGE_CACHE_TTL_DAYS) || 90;
  */
 function buildImageCacheKey({ imageSourceHash, sceneDescription, model, mannequin, ratio }) {
   const payload = [
+    'product-photo-v2-no-overlays', // Invalidate images generated with the old caption-prone prompt.
     String(imageSourceHash || ''),
     String(sceneDescription || ''),
     String(model || ''),
@@ -272,7 +273,7 @@ async function resolveProductImage(productImageUrl, imageData, fetchOptions = {}
 function buildProductContextBlock(productContext, productDescription) {
   if (!productContext && !productDescription) return '';
   const parts = [];
-  if (productContext) parts.push(`Product identity (keep this exact on the pack): ${productContext}.`);
+  if (productContext) parts.push(`Product identification metadata, for understanding only; never render these words in the image: ${productContext}.`);
   if (productDescription) parts.push(`Context (helps you understand the product; do not alter the pack): ${productDescription}`);
   return parts.length ? `\n\n${parts.join(' ')}\n` : '';
 }
@@ -282,6 +283,7 @@ function buildRealismRules(sceneDescription) {
 
 Realism rules:
 - Show one single physical product hero shot, not multiple copies.
+- Do not add captions, titles, text overlays, banners, borders, watermarks or promotional graphics. Preserve only text and logos physically visible on the source product; never print product metadata onto the image or garment.
 - Do not add packaging, boxes, manuals, accessories or extra products unless they are clearly part of the original item.
 - Keep the product proportions, materials, colors and finishes realistic.
 - Follow the requested presentation: worn, mannequin, hanger or flat lay. Only place the product on a surface when appropriate for that presentation.
