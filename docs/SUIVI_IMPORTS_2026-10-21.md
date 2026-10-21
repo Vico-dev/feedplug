@@ -1,6 +1,8 @@
 # Suivi des imports refusés — 21 octobre 2026
 
-## Livraison préparée, non activée en production
+## Livraison activée le 21 octobre 2026
+
+Voir `DEPLOIEMENT_IMPORT_SUPPORT_2026-10-21.md` pour la recette et les révisions.
 
 Les erreurs de syntaxe CSV lors de l’upload renvoient une erreur 400 avec la ligne et une instruction de correction. Les erreurs techniques restent des erreurs 500 avec un message public neutre.
 
@@ -26,7 +28,7 @@ Le téléchargement devient inaccessible sept jours après l’enregistrement. L
 - Vérification TypeScript et syntaxe backend réussies.
 - PostgreSQL local jetable : migration, séparation des comptes, analyse ultérieure, téléchargement expiré et accès à un autre compte vérifiés.
 - Configuration Terraform valide ; avertissements de dépréciation déjà présents sur d’autres ressources.
-- Aucune migration, création de bucket ou livraison en production effectuée pour cette fonctionnalité.
+- Migration, stockage privé et livraison réalisés ensuite ; voir le compte rendu de déploiement.
 
 ## Suite UX
 
