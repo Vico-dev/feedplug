@@ -52,3 +52,17 @@ test('client incident cannot spoof another account or send an arbitrary message'
  assert.equal(f.recorded[0].accountId, 'own'); assert.equal(f.recorded[0].route, 'application');
  assert.equal(JSON.stringify(f.recorded).includes('SECRET'), false);
 });
+for (const suffix of ['import-attempts', 'import-attempts/:id/file']) {
+ for (const user of [null, { id: 'customer', isStaff: false }]) test(`${suffix} denies non-staff`, async () => {
+  const f = fixture(); const handlers = f.routes.get(`get /api/v1/admin/accounts/:accountId/${suffix}`);
+  let index = 0;
+  await handlers[0]({ user, params: { accountId: 'target', id: 'file' } }, f.res, async function next() { index++; if(handlers[index]) return handlers[index]({user}, f.res, next); });
+  assert.equal(f.res.statusCode, user ? 403 : 401); assert.equal(f.calls.length, 0);
+ });
+}
+test('import history and subsequent analysis are scoped without resolving incidents', async () => {
+ const f = fixture();
+ await f.routes.get('get /api/v1/admin/accounts/:accountId/import-attempts').at(-1)({params:{accountId:'target'}}, f.res);
+ assert.equal(f.calls[0][1], 'target'); assert.match(f.calls[0][0], /b.accountid=a.accountid/);
+ assert.match(f.calls[0][0], /LIMIT 50/); assert.equal(f.writes.length,0);
+});

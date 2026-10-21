@@ -6205,7 +6205,10 @@ const { generateLifestyleImage, downloadImageAsBase64, PRESET_SCENES } = require
 // sont des const initialisees plus haut dans run(); a ce point tous sont definis.
 // Aucune route ne chevauche les chemins /api/v1/ingestion/* -> ordre de matching preserve.
 const { registerIngestionRoutes } = require('./routes/ingestion');
+const { createImportSupport } = require('./domains/support/import-attempts');
+const importSupport = createImportSupport({ getPrisma: () => prisma, storage, bucketName: process.env.IMPORT_SUPPORT_BUCKET, warn: message => console.warn(message) });
 registerIngestionRoutes(app, {
+  importSupport,
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   AMAZON_CHANNEL_CONFIG,
@@ -6541,7 +6544,7 @@ registerAccountSettingsRoutes(app, {
 
 // ====== ADMIN (4 routes /api/v1/admin/* staff extraites dans routes/admin.js, pattern routes/ingestion.js) ======
 const { registerSupportRoutes } = require('./routes/support');
-registerSupportRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess, supportTracking });
+registerSupportRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess, supportTracking, importSupport });
 const { registerAdminRoutes } = require('./routes/admin');
 registerAdminRoutes(app, {
   getPrisma: () => prisma,

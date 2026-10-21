@@ -113,6 +113,7 @@ function registerIngestionRoutes(app, {
   syncDestinationActivationsForPlatformOverride,
   syncLegacyChannelOverrideForPlatform,
   uploadSingleCsv,
+  importSupport,
   upsertEnrichmentStatsSafe,
   verifyEnrichmentSourceAccess,
   verifyFeedAccess,
@@ -3819,6 +3820,7 @@ function registerIngestionRoutes(app, {
         });
       }
 
+      await importSupport?.record({ accountId: req.accountId, requestId: res.getHeader?.('X-Request-Id'), file: req.file });
       res.json({
         columns: columns,
         suggestedMapping: suggestedMapping,
@@ -3830,8 +3832,20 @@ function registerIngestionRoutes(app, {
         gcsPath: gcsPath
       });
     } catch (e) {
+      // Invalid CSV is actionable input, not a server outage. Never expose row contents.
+      const { CsvError } = require('csv-parse/sync');
+      if (e instanceof CsvError) {
+        await importSupport?.record({ accountId: req.accountId, requestId: res.getHeader?.('X-Request-Id'), file: req.file, error: e });
+        const line = Number.isSafeInteger(e.lines) && e.lines > 0 ? e.lines : null;
+        const quoteError = ['CSV_NON_TRIMABLE_CHAR_AFTER_CLOSING_QUOTE', 'CSV_INVALID_CLOSING_QUOTE', 'CSV_QUOTE_NOT_CLOSED'].includes(e.code);
+        return res.status(400).json({
+          code: 'INVALID_CSV',
+          line,
+          message: `Le fichier CSV contient une erreur de format${line ? ` à la ligne ${line}` : ''}. ${quoteError ? 'Vérifiez les guillemets : dans un champ entre guillemets, un guillemet doit être doublé ("").' : 'Vérifiez les séparateurs et le nombre de colonnes.'} Corrigez le fichier ou réexportez-le depuis votre outil, puis réessayez.`,
+        });
+      }
       console.error('Upload CSV error:', e);
-      res.status(500).json({ message: 'Erreur lors de l\'analyse du fichier: ' + e.message });
+      res.status(500).json({ message: 'Impossible d’analyser le fichier pour le moment. Réessayez plus tard.' });
     }
   });
 

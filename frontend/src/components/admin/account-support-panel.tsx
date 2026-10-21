@@ -4,6 +4,8 @@ import { apiClient } from '@/lib/api';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 
+import { ImportAttempts } from './import-attempts';
+
 type SupportEvent = { key: string; kind: string; summary: string; route: string | null; httpstatus: number | null; requestid: string | null; userid: string | null; createdat: string; incident: boolean; resolution: 'open' | 'resolved' };
 type SupportData = { users: Array<{ id: string; email: string; lastLoginAt: string | null }>; lastActiveAt: string | null; events: SupportEvent[]; hasMore: boolean };
 const date = (value: string | null) => value ? new Date(value).toLocaleString('fr-FR') : 'Pas encore enregistrée';
@@ -57,6 +59,7 @@ export function AccountSupportPanel({ account, onClose }: { account: { id: strin
           <p className="text-xs text-muted-foreground">Interaction avec l’application, regroupée par tranches de 5 minutes ; ce n’est pas un indicateur de présence en ligne.</p>
           {data.users.map(user => <p key={user.id}>{user.email} · dernière connexion : {date(user.lastLoginAt)}</p>)}
         </div>
+        {account && <ImportAttempts key={`${account.id}:${refresh}`} accountId={account.id} />}
         {data.events.length === 0 ? <p className="py-6 text-sm text-muted-foreground">Aucun événement pour ce filtre sur les 90 derniers jours.</p> : <ol className="divide-y divide-border">
           {data.events.map(event => <li key={event.key} className="py-4">
             <div className="flex flex-wrap items-start justify-between gap-3">

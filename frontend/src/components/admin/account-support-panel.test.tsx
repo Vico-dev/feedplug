@@ -6,7 +6,7 @@ vi.mock('@/lib/api', () => ({ apiClient: mocks }));
 import { AccountSupportPanel } from './account-support-panel';
 let root: Root; let container: HTMLDivElement;
 const account = { id: 'a', name: 'Client A' };
-const data = { users: [{ id: 'u', email: 'client@example.test', lastLoginAt: null }], lastActiveAt: null, hasMore: false,
+const data = { attempts: [], users: [{ id: 'u', email: 'client@example.test', lastLoginAt: null }], lastActiveAt: null, hasMore: false,
  events: [{ key: 'event:1', kind: 'api_error', summary: 'Erreur serveur', route: '/items/:id', httpstatus: 500, requestid: 'trace-1', userid: 'u', createdat: '2026-10-07T10:00:00Z', incident: true, resolution: 'open' }] };
 beforeEach(() => { vi.clearAllMocks(); Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); container = document.createElement('div'); document.body.append(container); root = createRoot(container); mocks.get.mockResolvedValue({ data }); mocks.patch.mockResolvedValue({ data: {} }); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });

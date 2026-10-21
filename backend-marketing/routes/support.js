@@ -18,7 +18,7 @@ const TIMELINE = `WITH events AS (
  FROM "ExportLog" e LEFT JOIN "Feed" f ON f.id = e.feedid AND f.accountid = e.accountid WHERE e.accountid = $1
 ) `;
 
-function registerSupportRoutes(app, { getPrisma, getPrismaReady, authenticateToken, requireStaffAccess, supportTracking }) {
+function registerSupportRoutes(app, { getPrisma, getPrismaReady, authenticateToken, requireStaffAccess, supportTracking, importSupport }) {
   const telemetryLimiter = rateLimit({ windowMs: 600000, max: 30, keyGenerator: req => req.accountId, standardHeaders: true, legacyHeaders: false });
   app.post('/api/v1/accounts/activity', authenticateToken, telemetryLimiter, async (req, res) => {
     const saved = await supportTracking.activity(req.accountId);
@@ -54,6 +54,30 @@ function registerSupportRoutes(app, { getPrisma, getPrismaReady, authenticateTok
     } catch {
       res.status(503).json({ message: 'Suivi indisponible. Vérifiez que la migration de suivi client a été appliquée.' });
     }
+  });
+  app.get('/api/v1/admin/accounts/:accountId/import-attempts', authenticateToken, requireStaffAccess, async (req, res) => {
+    if (!getPrismaReady()) return res.status(503).json({ message: 'Suivi indisponible' });
+    try {
+      const attempts = await getPrisma().$queryRawUnsafe(`SELECT a.id,a.filename,a.status,a.errorcode,a.errorline,a.requestid,a.createdat,a.expiresat,
+        (a.objectkey IS NOT NULL AND a.expiresat>NOW()) AS downloadable,
+        (SELECT MIN(b.createdat) FROM "ImportAttempt" b WHERE b.accountid=a.accountid AND b.filekey=a.filekey
+          AND b.status='analyzed' AND b.createdat>a.createdat) AS recoveredat
+        FROM "ImportAttempt" a WHERE a.accountid=$1 AND a.createdat>=NOW()-INTERVAL '90 days'
+        ORDER BY a.createdat DESC,a.id LIMIT 50`,req.params.accountId);
+      res.json({ attempts });
+    } catch { res.status(503).json({ message: 'Historique des fichiers indisponible.' }); }
+  });
+  app.get('/api/v1/admin/accounts/:accountId/import-attempts/:id/file', authenticateToken, requireStaffAccess, async (req, res) => {
+    try {
+      if (!getPrismaReady() || !importSupport) return res.status(503).end();
+      const buffer = await importSupport.download(req.params.accountId, req.params.id);
+      if (!buffer) return res.status(404).json({ message: 'Fichier expiré ou indisponible.' });
+      res.setHeader('Content-Type','application/octet-stream');
+      res.setHeader('Content-Disposition','attachment; filename="import-refuse.csv"');
+      res.setHeader('Cache-Control','no-store');
+      res.setHeader('X-Content-Type-Options','nosniff');
+      res.send(buffer);
+    } catch { res.status(503).json({ message: 'Fichier temporairement indisponible.' }); }
   });
   app.patch('/api/v1/admin/accounts/:accountId/incidents', authenticateToken, requireStaffAccess, async (req, res) => {
     if (!getPrismaReady()) return res.status(503).json({ message: 'Suivi indisponible' });
