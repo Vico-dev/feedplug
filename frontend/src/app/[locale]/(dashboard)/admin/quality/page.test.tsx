@@ -15,7 +15,24 @@ afterEach(async()=>{await act(async()=>root.unmount());container.remove();});
 it('compares distinct accounts and opens affected accounts',async()=>{
  m.get.mockResolvedValueOnce({data:{issues:[issue]}}).mockResolvedValueOnce({data:{accounts:[{id:'a',name:'Client test',occurrences:12}]}});
  await act(async()=>root.render(<Page/>));expect(container.textContent).toContain('2 comptes touchés');expect(container.textContent).toContain('12 occurrences');expect(container.textContent).toContain('pas une confirmation');
- await act(async()=>{[...container.querySelectorAll('button')].find(b=>b.textContent?.includes('Voir les'))!.click();});expect(container.textContent).toContain('Client test');
+ await act(async()=>{[...container.querySelectorAll('button')].find(b=>b.textContent?.includes('Voir les'))!.click();});expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Client test');
 });
 it('does not request cross-account data for a non staff user',async()=>{m.staff=false;await act(async()=>root.render(<Page/>));expect(m.get).not.toHaveBeenCalled();expect(m.replace).toHaveBeenCalledWith('/dashboard');});
 it('reports an unavailable service rather than an empty success',async()=>{m.get.mockRejectedValue(new Error('offline'));await act(async()=>root.render(<Page/>));expect(container.querySelector('[role="alert"]')?.textContent).toContain('Impossible');expect(container.textContent).not.toContain('Aucun problème enregistré');});
+
+it('opens a visible dialog immediately while accounts load',async()=>{
+ m.get.mockResolvedValueOnce({data:{issues:[issue]}}).mockReturnValueOnce(new Promise(()=>{}));
+ await act(async()=>root.render(<Page/>));
+ await act(async()=>{[...container.querySelectorAll('button')].find(b=>b.textContent?.includes('Voir les'))!.click();});
+ const dialog=document.querySelector('[role="dialog"]');
+ expect(dialog).not.toBeNull();expect(dialog?.textContent).toContain('Chargement des comptes');
+ expect(dialog?.contains(document.activeElement)).toBe(true);
+});
+it('shows a failed account request inside the dialog and supports retry',async()=>{
+ m.get.mockResolvedValueOnce({data:{issues:[issue]}}).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({data:{accounts:[{id:'b',name:'Recovered client',occurrences:1}]}});
+ await act(async()=>root.render(<Page/>));
+ await act(async()=>{[...container.querySelectorAll('button')].find(b=>b.textContent?.includes('Voir les'))!.click();});
+ expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('Impossible');
+ await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent==='Réessayer')!.click();});
+ expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Recovered client');
+});

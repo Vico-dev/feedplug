@@ -5,6 +5,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { apiClient } from '@/lib/api';
 import { PageLayout, PageHeader } from '@/components/layout';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { AccountSupportPanel } from '@/components/admin/account-support-panel';
 type Issue={key:string;area:string;title:string;nextStep:string;route:string;code:string;source:string;accounts:number;previousaccounts:number;occurrences:number;analyzedaccounts:number;firstseen:string;lastseen:string};
 type Account={id:string;name:string;occurrences:number};
@@ -33,7 +34,16 @@ export default function QualityPage(){
  {issue.source==='csv'&&<p className="text-sm text-muted-foreground">{issue.analyzedaccounts} comptes ont ensuite analysé un fichier du même nom avec succès sous 7 jours. Ce n’est pas une confirmation d’import ; les tentatives récentes ont moins de recul.</p>}
  <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Détails du regroupement</summary><p className="break-all mt-2">{issue.route} · {issue.code}</p><p>Première occurrence dans la fenêtre observée : {new Date(issue.firstseen).toLocaleString('fr-FR')} · Dernière : {new Date(issue.lastseen).toLocaleString('fr-FR')}</p></details>
  </article>)}</div>
- {selected&&<section aria-label="Comptes touchés" className="mt-6 border border-border rounded-lg p-5"><div className="flex items-center justify-between gap-3"><h2 className="font-semibold">{selected.title} · comptes touchés</h2><Button variant="ghost" onClick={()=>setSelected(null)}>Fermer</Button></div><p className="text-xs text-muted-foreground">Les 50 comptes les plus touchés. Ouvrez le suivi pour examiner les références et les nouvelles tentatives.</p>{accountsLoading&&<p role="status">Chargement…</p>}{accountError&&<p role="alert">{accountError}</p>}<ul className="divide-y divide-border">{accounts.map(a=><li key={a.id} className="flex justify-between items-center gap-3 py-3"><span>{a.name} · {a.occurrences} occurrences</span><Button size="sm" variant="outline" onClick={()=>setAccount(a)}>Ouvrir le suivi</Button></li>)}</ul></section>}
+ <Dialog open={!!selected} onOpenChange={open=>{if(!open)setSelected(null);}}>
+  <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+   <DialogTitle>{selected?.title} · comptes touchés</DialogTitle>
+   <DialogDescription>Les 50 comptes les plus touchés. Ouvrez le suivi pour examiner les références et les nouvelles tentatives.</DialogDescription>
+   {accountsLoading&&<p role="status">Chargement des comptes…</p>}
+   {accountError&&<div><p role="alert">{accountError}</p><Button className="mt-2" variant="outline" onClick={()=>setSelected(previous=>previous?{...previous}:null)}>Réessayer</Button></div>}
+   {!accountsLoading&&!accountError&&accounts.length===0&&<p>Aucun compte trouvé pour ce problème sur cette période.</p>}
+   <ul className="divide-y divide-border">{accounts.map(a=><li key={a.id} className="flex flex-wrap justify-between items-center gap-3 py-3"><span className="min-w-0 break-words">{a.name} · {a.occurrences} occurrences</span><Button size="sm" variant="outline" onClick={()=>{setAccount(a);setSelected(null);}}>Ouvrir le suivi</Button></li>)}</ul>
+  </DialogContent>
+ </Dialog>
  <p className="mt-6 text-xs text-muted-foreground">Cette vue utilise les incidents enregistrés. Elle ne mesure pas encore les abandons ni le taux de réussite complet des parcours. Une baisse des erreurs ne prouve pas à elle seule l’effet d’un correctif.</p>
  <AccountSupportPanel account={account} onClose={()=>setAccount(null)}/>
  </PageLayout>;
