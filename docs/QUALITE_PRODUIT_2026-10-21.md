@@ -1,6 +1,6 @@
 # Qualité produit — première version
 
-État : implémentée et testée localement ; non déployée.
+État : livraison du 23 octobre 2026 ; voir DEPLOIEMENT_QUALITE_PRODUIT_2026-10-23.md pour les contrôles et les révisions.
 
 ## Utilisation
 
