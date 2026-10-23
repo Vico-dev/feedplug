@@ -6543,6 +6543,8 @@ registerAccountSettingsRoutes(app, {
 });
 
 // ====== ADMIN (4 routes /api/v1/admin/* staff extraites dans routes/admin.js, pattern routes/ingestion.js) ======
+const { registerQualityRoutes } = require('./domains/support/quality');
+registerQualityRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess });
 const { registerSupportRoutes } = require('./routes/support');
 registerSupportRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess, supportTracking, importSupport });
 const { registerAdminRoutes } = require('./routes/admin');

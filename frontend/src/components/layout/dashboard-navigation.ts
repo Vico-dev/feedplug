@@ -59,6 +59,7 @@ export const dashboardNavigation: DashboardNavigationItem[] = [
   { nameKey: "notifications", href: "/notifications", icon: Bell, group: "account", description: "Alertes produit, diffusion et systeme." },
   { nameKey: "settings", href: "/parametres", icon: Settings, group: "account", description: "Preferences du compte et configuration generale." },
 
+  { nameKey: "quality", href: "/admin/quality", icon: BarChart3, adminOnly: true, group: "admin", description: "Incidents récurrents et comptes touchés." },
   { nameKey: "accounts", href: "/admin/accounts", icon: Building2, adminOnly: true, group: "admin", description: "Administration des comptes clients." },
   { nameKey: "leads", href: "/admin/leads", icon: Users, adminOnly: true, group: "admin", description: "Suivi commercial et qualification des leads." },
   { nameKey: "featureIdeas", href: "/admin/feature-ideas", icon: Lightbulb, adminOnly: true, group: "admin", description: "Backlog des idees et demandes produit." },
