@@ -23,7 +23,7 @@ const CUSTOMFIELD_FALLBACK_FIELDS = new Set([
   'age_group',
   'ageGroup',
   'shipping',
-  'tax'
+  'tax', 'sale_price', 'availability', 'additional_image_link', 'item_group_id'
 ]);
 
 function snake(str) {

@@ -43,8 +43,10 @@ export function AccountSupportPanel({ account, onClose }: { account: { id: strin
   }
   return <Dialog open={!!account} onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+      <div className="sticky -top-6 z-10 border-b border-border bg-background pb-3 pt-2 pr-7">
       <DialogTitle>Activité et incidents · {account?.name}</DialogTitle>
       <DialogDescription>Vue interne FeedPlug · événements des 90 derniers jours. Les connexions et l’activité sont enregistrées à partir de l’activation de ce suivi.</DialogDescription>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <label className="text-sm">Afficher <select aria-label="Filtrer l’activité" className="ml-2 rounded-md border border-input bg-background p-2" value={filter} onChange={e => { setPage(1); setFilter(e.target.value); }}>
           {Object.entries({ all: 'Tout', incidents: 'Incidents', login: 'Connexions', import: 'Imports', export: 'Exports', ai: 'IA' }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -60,6 +62,7 @@ export function AccountSupportPanel({ account, onClose }: { account: { id: strin
           {data.users.map(user => <p key={user.id}>{user.email} · dernière connexion : {date(user.lastLoginAt)}</p>)}
         </div>
         {account && <ImportAttempts key={`${account.id}:${refresh}`} accountId={account.id} />}
+        <h3 className="mt-4 font-medium">Journal d’activité et incidents</h3>
         {data.events.length === 0 ? <p className="py-6 text-sm text-muted-foreground">Aucun événement pour ce filtre sur les 90 derniers jours.</p> : <ol className="divide-y divide-border">
           {data.events.map(event => <li key={event.key} className="py-4">
             <div className="flex flex-wrap items-start justify-between gap-3">

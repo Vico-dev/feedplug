@@ -2,19 +2,19 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {registerEnrichmentRoutes}=require('../../routes/enrichment');
 function setup({cached=false,fail=false,reserveAllowed=true,stored=false}={}) {
- const calls={generate:[],refund:0,tracked:[],reserve:0};
+ const calls={generate:[],refund:0,tracked:[],reserve:0,drafts:[]};
  const prisma={async $queryRawUnsafe(sql){
   if(sql.includes('FROM "Account"'))return [{plan:'STARTER',billingstatus:'active'}];
   if(sql.includes('INSERT INTO ai_usage')){calls.reserve++;return reserveAllowed?[{count:1}]:[];}
   return [];
- },async $executeRawUnsafe(){calls.refund++;}};
+ },async $executeRawUnsafe(sql,...args){if(sql.includes('INSERT INTO "AiGenerationDraft"')){calls.drafts.push(args);return 1;}calls.refund++;}};
  const handlers=new Map();const file={save:async()=>{},exists:async()=>[stored],download:async()=>[Buffer.from('source')]};
  registerEnrichmentRoutes({get:(p,h)=>handlers.set(p,h),post:(p,h)=>handlers.set(p,h)}, {
   getPrisma:()=>prisma,getPrismaReady:()=>true,canUseFeature:async()=>({allowed:true}),
-  storage:{bucket:()=>({file:()=>file})},bucketName:'test',resolveItemId:async id=>id,verifyItemAccess:async()=>true,
+  storage:{bucket:()=>({file:()=>file})},bucketName:'test',resolveItemId:async (_db,id)=>id,verifyItemAccess:async()=>true,
   trackAiUsage:(...args)=>{calls.tracked.push(args);},generateLifestyleImage:async(...args)=>{calls.generate.push(args);if(fail)throw new Error('provider failed');return {url:'https://example.test/result.png',cached};},
  });
- const run=async body=>{const res={statusCode:200,status(n){this.statusCode=n;return this;},json(x){this.body=x;return this;}};await handlers.get('/api/v1/enrichment/generate-lifestyle-image')({accountId:'a',body},res);return res;};
+ const run=async body=>{const res={statusCode:200,status(n){this.statusCode=n;return this;},json(x){this.body=x;return this;}};await handlers.get('/api/v1/enrichment/generate-lifestyle-image')({accountId:'a',user:{id:'u'},body},res);return res;};
  return {calls,run};
 }
 for(const stored of [false,true]) test(`image settings survive ${stored?'stored source':'uploaded reference'}`,async()=>{
@@ -33,4 +33,10 @@ test('releases the reservation for cache hits and provider failure',async()=>{
 test('rejects a lost quota race before any paid call',async()=>{
  const {calls,run}=setup({reserveAllowed:false});const res=await run({imageBase64:'AA=='});
  assert.equal(res.statusCode,429);assert.equal(calls.generate.length,0);assert.equal(calls.refund,0);
+});
+
+test('image generation persists a separate recovery proposal before its response',async()=>{
+ const {calls,run}=setup();const result=await run({feedItemId:'p',imageBase64:'AA==',retainDraft:true,draftPlatform:'meta'});
+ assert.equal(result.statusCode,200);assert.equal(result.body.draftSaved,true);
+ assert.deepEqual(calls.drafts[0],['a','u','p','meta','','imageUrl','"https://example.test/result.png"']);
 });

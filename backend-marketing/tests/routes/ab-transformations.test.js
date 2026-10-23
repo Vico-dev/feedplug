@@ -64,3 +64,19 @@ test('ignore les transformations inconnues ou incomplètes', () => {
   ]);
   assert.equal(out, 'Base');
 });
+
+test('la liste A/B utilise la connexion initialisée après l’enregistrement des routes', async () => {
+ const {registerAbTestRoutes}=require('../../routes/ab-tests');
+ const routes={};const app={get(path,...handlers){routes[path]=handlers.at(-1);},post(){},patch(){},delete(){},put(){}};
+ let db;let query;
+ registerAbTestRoutes(app,{getPrisma:()=>db,authenticateToken(){},getAccountId:req=>req.accountId});
+ let status=200,body;
+ const res={status(code){status=code;return this;},json(value){body=value;}};
+ const req={accountId:'samuel-test',query:{}};
+ await routes['/api/v1/ab-tests'](req,res);
+ assert.equal(status,503);
+ db={aBTest:{findMany:async options=>{query=options;return [{id:'test',assignments:[{arm:'CONTROL'},{arm:'VARIANT'}],_count:{assignments:2}}];}}};
+ status=200;await routes['/api/v1/ab-tests'](req,res);
+ assert.equal(status,200);assert.equal(query.where.accountId,'samuel-test');
+ assert.equal(body[0].controlCount,1);assert.equal(body[0].variantCount,1);
+});

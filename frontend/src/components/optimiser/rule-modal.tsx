@@ -29,6 +29,10 @@ import {
 import type { ActionJson, ConditionJson, ConditionItem, Rule } from "./types";
 
 const COMMON_OPERATORS = [
+  { value: "date_before", label: "date avant" },
+  { value: "date_after", label: "date après" },
+  { value: "date_between", label: "date entre (jours inclus)" },
+  { value: "date_older_than", label: "remonte à plus de X jours" },
   { value: "equals", label: "égale" },
   { value: "not_equals", label: "différent de" },
   { value: "contains", label: "contient" },
@@ -166,6 +170,9 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 const FIELD_OPTIONS: FieldOption[] = [
+  { value: "createdat", label: "Date de création" },
+  { value: "publishedat", label: "Date de publication" },
+  { value: "updatedat", label: "Dernière modification" },
   { value: "title", label: "Titre" },
   { value: "brand", label: "Marque" },
   { value: "price", label: "Prix" },
@@ -365,6 +372,8 @@ function getValuePlaceholder(field: string, operator: string) {
 }
 
 function getActionDefaultParams(actionType: string, currentParams: ActionJson["params"]) {
+  currentParams = { ...currentParams };
+  if (actionType !== "set_value") delete currentParams.valueType;
   if (actionType === "exclude") {
     return {};
   }
@@ -1076,10 +1085,10 @@ export function RuleModal({
                           ))}
                         </Select>
 
-                        {condition.operator === "between" ? (
+                        {["between", "date_between"].includes(condition.operator) ? (
                           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                             <Input
-                              type="number"
+                              type={condition.operator === "date_between" ? "date" : "number"}
                               value={Array.isArray(condition.value) ? condition.value[0] ?? "" : ""}
                               onChange={(event) => {
                                 const range = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
@@ -1087,11 +1096,11 @@ export function RuleModal({
                                 updateCondition(index, { value: range });
                               }}
                               placeholder="Min"
-                              className="w-24"
+                              className="w-40"
                             />
                             <span style={{ fontSize: 12, color: "var(--ink-3)" }}>et</span>
                             <Input
-                              type="number"
+                              type={condition.operator === "date_between" ? "date" : "number"}
                               value={Array.isArray(condition.value) ? condition.value[1] ?? "" : ""}
                               onChange={(event) => {
                                 const range = Array.isArray(condition.value) ? [...condition.value] : ["", ""];
@@ -1099,7 +1108,7 @@ export function RuleModal({
                                 updateCondition(index, { value: range });
                               }}
                               placeholder="Max"
-                              className="w-24"
+                              className="w-40"
                             />
                           </div>
                         ) : condition.operator === "length_gt" || condition.operator === "length_lt" ? (
@@ -1113,6 +1122,8 @@ export function RuleModal({
                           />
                         ) : showValueInput(condition.operator) ? (
                           <Input
+                            type={["date_before", "date_after"].includes(condition.operator) ? "date" : condition.operator === "date_older_than" ? "number" : "text"}
+                            min={condition.operator === "date_older_than" ? 0 : undefined}
                             value={conditionValueToInputValue(condition.value, condition.operator)}
                             onChange={(event) =>
                               updateCondition(index, {
@@ -1210,20 +1221,36 @@ export function RuleModal({
                   })}
                 </div>
 
+                <Button type="button" variant="outline" onClick={() => setActionJson({ type: "set_value", params: { field: "customfields.", valueType: "text", value: "" } })}>
+                  Créer un champ personnalisé
+                </Button>
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                  {actionJson.params?.valueType && actionJson.type === "set_value" ? (
+                    <div className="space-y-2">
+                      <label className="block text-sm font-medium">Nouveau champ personnalisé</label>
+                      <Input aria-label="Nom du champ personnalisé" placeholder="ex. score_produit" value={(actionJson.params.field || "").replace(/^customfields\./, "")} onChange={event => updateActionParams({ field: `customfields.${event.target.value}` })} />
+                      <Select aria-label="Type du champ personnalisé" value={actionJson.params.valueType} onChange={event => updateActionParams({ valueType: event.target.value as "text" | "number" | "date" | "boolean", value: "" })}>
+                        <option value="text">Texte</option><option value="number">Nombre</option><option value="date">Date</option><option value="boolean">Vrai / faux</option>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">Lettres minuscules, chiffres et underscores. Le champ sera ajouté aux produits correspondants lors de l’application et disponible dans les règles suivantes.</p>
+                    </div>
+                  ) : null}
                   {actionJson.type === "set_value" ? (
                     <>
-                      <FieldPicker
+                      {!actionJson.params?.valueType && <FieldPicker
                         value={actionJson.params?.field}
                         onChange={(value) => updateActionParams({ field: value })}
                         placeholder="Champ à modifier"
                         options={availableFieldOptions}
-                      />
-                      <Input
+                      />}
+                      {actionJson.params?.valueType === "boolean" ? <Select aria-label="Valeur du champ booléen" value={String(actionJson.params.value ?? "")} onChange={event => updateActionParams({value:event.target.value})}>
+                        <option value="">Choisir une valeur</option><option value="true">Vrai</option><option value="false">Faux</option>
+                      </Select> : <Input
+                        type={actionJson.params?.valueType === "date" ? "date" : actionJson.params?.valueType === "number" ? "number" : "text"}
                         placeholder="Valeur à appliquer"
                         value={actionJson.params?.value ?? ""}
                         onChange={(event) => updateActionParams({ value: event.target.value })}
-                      />
+                      />}
                     </>
                   ) : null}
 

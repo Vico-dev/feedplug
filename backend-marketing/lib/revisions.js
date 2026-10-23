@@ -24,7 +24,7 @@ function buildItemSnapshot(item) {
   const raw = item && typeof item === 'object' ? item : {};
   const customfields = raw.customfields ?? raw.customFields ?? raw.custom_fields;
   for (const f of SNAPSHOT_FIELDS) {
-    const key = f === 'customfields' ? f : (raw[f] !== undefined ? f : (raw[snake(f)] !== undefined ? snake(f) : f));
+    const key = f === 'customfields' ? f : (raw[f] !== undefined ? f : (raw[snake(f)] !== undefined ? snake(f) : (raw[f.toLowerCase()] !== undefined ? f.toLowerCase() : f)));
     const val = key === 'customfields' ? customfields : (raw[key] ?? raw[camel(key)]);
     if (val !== undefined && val !== null) {
       snap[f] = typeof val === 'object' && val !== null ? JSON.parse(JSON.stringify(val)) : val;

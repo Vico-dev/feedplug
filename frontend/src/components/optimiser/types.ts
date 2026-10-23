@@ -21,6 +21,7 @@ export interface LookupMappingEntry {
 }
 
 export interface ActionParams {
+  valueType?: "text" | "number" | "date" | "boolean";
   field?: string;
   value?: string | number;
   sourceField?: string;

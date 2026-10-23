@@ -38,12 +38,16 @@ function applyAbTransformations(text, transformations) {
 }
 
 function registerAbTestRoutes(app, deps) {
-  const { prisma, authenticateToken, getAccountId } = deps;
+  const { authenticateToken, getAccountId } = deps;
+  // Resolve after initialization, at request time (not during route registration).
+  const getPrisma = deps.getPrisma || (() => deps.prisma);
   const accountId = (req) => getAccountId ? getAccountId(req) : req.accountId;
 
   // Liste des tests A/B du compte
   app.get('/api/v1/ab-tests', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const status = req.query.status; // optional filter
       const tests = await prisma.aBTest.findMany({
@@ -75,6 +79,8 @@ function registerAbTestRoutes(app, deps) {
   // Détail d'un test + effectifs par bras
   app.get('/api/v1/ab-tests/:id', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const test = await prisma.aBTest.findFirst({
         where: { id: req.params.id, accountId: acct },
@@ -101,6 +107,8 @@ function registerAbTestRoutes(app, deps) {
   // Body (règle): { ruleId, name?, platform, minDurationDays?, controlPercent?, variantPercent? } → items déduits de la règle (portée + condition)
   app.post('/api/v1/ab-tests', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const {
         name,
@@ -243,6 +251,8 @@ function registerAbTestRoutes(app, deps) {
   // Démarrer un test (draft → running)
   app.post('/api/v1/ab-tests/:id/start', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const test = await prisma.aBTest.findFirst({
         where: { id: req.params.id, accountId: acct }
@@ -269,6 +279,8 @@ function registerAbTestRoutes(app, deps) {
   // Arrêter un test (running → completed)
   app.post('/api/v1/ab-tests/:id/stop', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const test = await prisma.aBTest.findFirst({
         where: { id: req.params.id, accountId: acct }
@@ -293,6 +305,8 @@ function registerAbTestRoutes(app, deps) {
   // Résultats (résumé + recommandation) — placeholder si pas de métriques
   app.get('/api/v1/ab-tests/:id/results', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const test = await prisma.aBTest.findFirst({
         where: { id: req.params.id, accountId: acct },
@@ -328,6 +342,8 @@ function registerAbTestRoutes(app, deps) {
   // Mettre à jour les valeurs variant (titres, descriptions ou images IA)
   app.patch('/api/v1/ab-tests/:id/variant-values', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const acct = accountId(req);
       const test = await prisma.aBTest.findFirst({
         where: { id: req.params.id, accountId: acct }
@@ -362,6 +378,8 @@ function registerAbTestRoutes(app, deps) {
   // Prérequis pour un pool d'items (effectifs, durée min)
   app.post('/api/v1/ab-tests/preconditions', authenticateToken, async (req, res) => {
     try {
+      const prisma = getPrisma();
+      if (!prisma) return res.status(503).json({ message: 'Service temporairement indisponible. Réessayez dans quelques instants.' });
       const { itemIds, controlPercent = 50, variantPercent = 50, minDurationDays = DEFAULT_MIN_DURATION_DAYS } = req.body;
       if (!itemIds || !Array.isArray(itemIds)) {
         return res.status(400).json({ message: 'itemIds (array) requis' });

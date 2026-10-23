@@ -1,3 +1,4 @@
+const { dateValue, numericValue } = require('./date-values');
 /**
  * Schémas de validation pour conditionJson et actionJson des règles Optimiser.
  * Réf. docs/OPTIMISEUR_REGLES_CHANNABLE_STYLE.md
@@ -8,7 +9,7 @@ const CONDITION_OPERATORS = [
   'starts_with', 'ends_with', 'in', 'not_in',
   'lt', 'lte', 'gt', 'gte',
   'length_gt', 'length_lt', 'between',
-  'regex'
+  'regex', 'date_before', 'date_after', 'date_between', 'date_older_than'
 ];
 
 const ACTION_TYPES = [
@@ -54,6 +55,16 @@ function validateCondition(cond) {
     if (typeof cond.value !== 'number' || !Number.isFinite(cond.value) || cond.value < 0) {
       return { valid: false, error: `value doit être un nombre >= 0 pour ${cond.operator}` };
     }
+  }
+  if (['date_before', 'date_after'].includes(cond.operator) && !Number.isFinite(dateValue(cond.value))) {
+    return { valid: false, error: 'Date ISO valide requise (AAAA-MM-JJ)' };
+  }
+  if (cond.operator === 'date_between' && (!Array.isArray(cond.value) || cond.value.length !== 2
+    || !cond.value.every(v => Number.isFinite(dateValue(v))) || dateValue(cond.value[0]) > dateValue(cond.value[1]))) {
+    return { valid: false, error: 'Deux dates valides et ordonnées sont requises' };
+  }
+  if (cond.operator === 'date_older_than' && (!Number.isFinite(numericValue(cond.value)) || numericValue(cond.value) < 0)) {
+    return { valid: false, error: 'Nombre de jours positif ou nul requis' };
   }
   if (cond.operator === 'between') {
     const v = cond.value;
@@ -130,6 +141,16 @@ function validateConditionJson(conditionJson) {
 function validateActionParams(type, params) {
   if (!params || typeof params !== 'object') {
     return { valid: false, error: 'params requis' };
+  }
+  if (params.valueType !== undefined) {
+    if (type !== 'set_value' || !['text', 'number', 'date', 'boolean'].includes(params.valueType)
+      || !/^customfields\.[a-z][a-z0-9_]{0,63}$/.test(params.field || '')
+      || ['optimized', 'optimizedDestinations', '__proto__', 'constructor', 'prototype'].includes((params.field || '').split('.')[1])) {
+      return { valid: false, error: 'Champ personnalisé ou type invalide' };
+    }
+    if (params.valueType === 'number' && !Number.isFinite(numericValue(params.value))) return { valid: false, error: 'Valeur numérique requise' };
+    if (params.valueType === 'date' && !Number.isFinite(dateValue(params.value))) return { valid: false, error: 'Date ISO valide requise' };
+    if (params.valueType === 'boolean' && ![true, false, 'true', 'false'].includes(params.value)) return { valid: false, error: 'Vrai ou faux requis' };
   }
   switch (type) {
     case 'set_value':

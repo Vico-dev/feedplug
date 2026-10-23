@@ -6543,6 +6543,8 @@ registerAccountSettingsRoutes(app, {
 });
 
 // ====== ADMIN (4 routes /api/v1/admin/* staff extraites dans routes/admin.js, pattern routes/ingestion.js) ======
+const { registerAiDraftRoutes } = require('./domains/ai/generation-drafts');
+registerAiDraftRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, resolveItemId, storage, bucketName });
 const { registerQualityRoutes } = require('./domains/support/quality');
 registerQualityRoutes(app, { getPrisma: () => prisma, getPrismaReady: () => prismaReady, authenticateToken, requireStaffAccess });
 const { registerSupportRoutes } = require('./routes/support');
@@ -6559,7 +6561,7 @@ registerAdminRoutes(app, {
 try {
   const { registerAbTestRoutes } = require('./routes/ab-tests');
   registerAbTestRoutes(app, {
-    prisma,
+    getPrisma: () => prisma,
     authenticateToken,
     getAccountId: (req) => req.accountId
   });

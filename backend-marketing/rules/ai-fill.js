@@ -155,6 +155,14 @@ async function executeAiFillTask(prisma, task, options = {}) {
   }
 
   setFieldValue(task.item, field, result.value);
+  if (task.recordChanges) {
+    const cf = task.item.customfields || {};
+    const history = Array.isArray(cf._ruleHistory) ? cf._ruleHistory : [];
+    cf._ruleHistory = [...history, {ruleId: task.rule?.id, ruleName: task.rule?.name, field,
+      before: currentValue ?? null, after: result.value, target: null, appliedAt: new Date().toISOString()}].slice(-30);
+    task.item.customfields = cf;
+    task.item.customFields = cf;
+  }
   task.item._aiFilled = task.item._aiFilled || [];
   task.item._aiFilled.push({ field, source: result.source });
   return {

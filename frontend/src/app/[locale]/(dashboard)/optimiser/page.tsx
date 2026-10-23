@@ -462,10 +462,18 @@ export default function OptimiserPage() {
   const handleApply = async () => {
     setApplying(true);
     try {
-      const res = await apiClient.post<{ applied: number; excluded: number }>("/rules/apply", {});
-      setRulesMessage(`Exécution terminée : ${res.data.applied} modification(s), ${res.data.excluded} exclusion(s).`);
+      let cursor: string | null = null;
+      let applied = 0, excluded = 0, processed = 0;
+      do {
+        const res: { data: { applied: number; excluded: number; itemsProcessed: number; nextCursor?: string | null } } = await apiClient.post("/rules/apply", { batchMode: true, cursor });
+        applied += res.data.applied;
+        excluded += res.data.excluded;
+        processed += res.data.itemsProcessed;
+        cursor = res.data.nextCursor || null;
+        setRulesMessage(`${cursor ? "Application en cours" : "Exécution terminée"} : ${processed} produit(s) traités, ${applied} action(s) de règle, ${excluded} exclusion(s).`);
+      } while (cursor);
       fetchRules();
-    } catch (e) { alert("Erreur : " + (e instanceof Error ? e.message : "Erreur")); }
+    } catch (e) { setRulesMessage("Application interrompue : les lots déjà traités restent enregistrés. " + (e instanceof Error ? e.message : "Erreur")); }
     finally { setApplying(false); }
   };
 

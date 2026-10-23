@@ -139,69 +139,64 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
         ORDER BY priority ASC
       `, accountId);
       const activeRules = getActiveRules(rules);
-      let items;
-      if (itemIds && Array.isArray(itemIds) && itemIds.length > 0) {
-        const placeholders = itemIds.map((_, i) => `$${i + 2}`).join(', ');
-        items = await prisma.$queryRawUnsafe(`
-          SELECT i.*, f.id as feedid
-          FROM "FeedItem" i
-          JOIN "Feed" f ON i.feedid = f.id
-          WHERE i.id IN (${placeholders}) AND f.accountid = $1::text AND i.sourceactive = true
-        `, accountId, ...itemIds);
-      } else {
-        const feedFilter = Array.isArray(feedIds) && feedIds.length > 0
-          ? `AND f.id IN (${feedIds.map((_, i) => `$${i + 3}`).join(', ')})`
-          : '';
-        const params = [accountId, 2000];
-        if (Array.isArray(feedIds) && feedIds.length > 0) params.push(...feedIds);
-        items = await prisma.$queryRawUnsafe(`
-          SELECT i.*, f.id as feedid
-          FROM "FeedItem" i
-          JOIN "Feed" f ON i.feedid = f.id
-          WHERE f.accountid = $1::text AND i.sourceactive = true ${feedFilter}
-          LIMIT $2::int
-        `, ...params);
-      }
-      if (!items || items.length === 0) {
-        return res.json({ message: 'Aucun item à traiter', applied: 0, excluded: 0 });
-      }
       const targetChannelId = channelId || (Array.isArray(channelIds) && channelIds[0]) || null;
       const targetDestinationId = destinationId || (Array.isArray(destinationIds) && destinationIds[0]) || null;
-      const itemsToProcess = items.map(it => {
-        const customfields = typeof it.customfields === 'string' ? JSON.parse(it.customfields || '{}') : (it.customfields || {});
-        return { ...it, customfields };
-      });
-      const aiFillTasks = [];
-      const { applied, excluded, aiQueued } = applyRules(itemsToProcess, activeRules, null, targetChannelId, {
-        aiFillTasks,
-        destinationId: targetDestinationId,
-      });
-      const aiResult = aiFillTasks.length > 0
-        ? await executeAiFillTasks(prisma, aiFillTasks, { channelId: targetChannelId })
-        : { applied: 0, skipped: 0, failed: 0, totalCost: 0 };
-      const now = new Date().toISOString();
-      const toUpdate = itemsToProcess.filter(it => !it._excluded);
-      await batchUpdateFeedItems(prisma, toUpdate, now);
-      for (const item of toUpdate) {
-        try {
-          const cf = item.customfields || {};
-          const snap = buildItemSnapshot({ ...item, customFields: cf });
-          await createRevision(prisma, item.id, snap, 'rule');
-        } catch (revErr) {
-          console.warn('Révision rule non créée:', revErr.message);
+      const totals = { applied: 0, excluded: 0, itemsProcessed: 0, aiQueued: 0, aiApplied: 0, aiSkipped: 0, aiFailed: 0, aiCost: 0 };
+      let cursor = typeof req.body?.cursor === 'string' ? req.body.cursor : '';
+      let nextCursor = null;
+      // Keyset pagination: every active product in scope, with bounded batches.
+      for (;;) {
+        const params = [accountId, cursor];
+        const filters = [];
+        for (const [ids, column] of [[itemIds, 'i.id'], [feedIds, 'f.id']]) {
+          if (Array.isArray(ids) && ids.length) {
+            params.push(ids);
+            filters.push(`AND ${column} = ANY($${params.length}::text[])`);
+          }
         }
+        const items = await prisma.$queryRawUnsafe(`SELECT i.*, f.id as feedid
+          FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
+          WHERE f.accountid = $1::text AND i.id > $2::text AND i.sourceactive = true ${filters.join(' ')}
+          ORDER BY i.id LIMIT 500`, ...params);
+        if (!items.length) break;
+        const itemsToProcess = items.map(it => {
+          const customfields = typeof it.customfields === 'string' ? JSON.parse(it.customfields || '{}') : (it.customfields || {});
+          return { ...it, customfields };
+        });
+        const originals = new Map(itemsToProcess.map(item => [item.id, JSON.stringify(buildItemSnapshot(item))]));
+        const aiFillTasks = [];
+        const { applied, excluded, aiQueued } = applyRules(itemsToProcess, activeRules, null, targetChannelId, {
+          aiFillTasks,
+          recordChanges: true,
+          destinationId: targetDestinationId,
+        });
+        const aiResult = aiFillTasks.length > 0
+          ? await executeAiFillTasks(prisma, aiFillTasks, { channelId: targetChannelId })
+          : { applied: 0, skipped: 0, failed: 0, totalCost: 0 };
+        const now = new Date().toISOString();
+        const toUpdate = itemsToProcess.filter(it => !it._excluded && originals.get(it.id) !== JSON.stringify(buildItemSnapshot(it)));
+        await batchUpdateFeedItems(prisma, toUpdate, now);
+        for (const item of toUpdate) {
+          try {
+            const cf = item.customfields || {};
+            const snap = buildItemSnapshot({ ...item, customFields: cf });
+            await createRevision(prisma, item.id, snap, 'rule');
+          } catch (revErr) {
+            console.warn('Révision rule non créée:', revErr.message);
+          }
+        }
+        totals.applied += applied + aiResult.applied;
+        totals.excluded += excluded;
+        totals.itemsProcessed += itemsToProcess.length;
+        totals.aiQueued += aiQueued;
+        totals.aiApplied += aiResult.applied;
+        totals.aiSkipped += aiResult.skipped;
+        totals.aiFailed += aiResult.failed;
+        totals.aiCost += aiResult.totalCost;
+        cursor = items[items.length - 1].id;
+        if (req.body?.batchMode === true) { nextCursor = items.length === 500 ? cursor : null; break; }
       }
-      res.json({
-        message: 'Règles appliquées',
-        applied: applied + aiResult.applied,
-        excluded,
-        itemsProcessed: itemsToProcess.length,
-        aiQueued,
-        aiApplied: aiResult.applied,
-        aiSkipped: aiResult.skipped,
-        aiFailed: aiResult.failed,
-        aiCost: aiResult.totalCost
-      });
+      res.json({ message: totals.itemsProcessed ? 'Règles appliquées' : 'Aucun item à traiter', ...totals, nextCursor });
     } catch (e) {
       console.error('POST /rules/apply error:', e);
       res.status(500).json({ message: 'Erreur application règles', error: e.message });

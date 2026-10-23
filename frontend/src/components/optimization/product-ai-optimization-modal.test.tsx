@@ -96,3 +96,33 @@ it('locks image settings while a generation is pending', async () => {
  await act(async () => resolve({ok:true,json:async()=>({url:'https://example.test/generated.jpg'})}));
  expect(document.querySelector('[aria-label="Décor"]')!.matches(':disabled')).toBe(false);
 });
+it('warns before reload while a generation is running and blocks modal closure', async () => {
+ await render();let resolve!: (value: unknown) => void;
+ mocks.fetch.mockReturnValueOnce(new Promise(r=>{resolve=r;}));
+ const generate=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Générer')!;
+ await act(async()=>generate.click());
+ const event=new Event('beforeunload',{cancelable:true});window.dispatchEvent(event);expect(event.defaultPrevented).toBe(true);
+ await act(async()=>button('Annuler').click());expect(mocks.close).not.toHaveBeenCalled();
+ await act(async()=>resolve({ok:true,json:async()=>({optimizedTitle:'New title',draftSaved:false})}));
+ expect(document.body.textContent).toContain('copie de récupération');
+});
+it('restores saved proposals without automatically applying them',async()=>{
+ mocks.get.mockResolvedValue({data:{drafts:[{field:'title',value:'Titre récupéré',updatedat:'2026-10-23T09:00:00Z'}]}});
+ await render();await act(async()=>button('Reprendre ces propositions').click());
+ expect([...document.querySelectorAll('textarea')].some(t=>t.value==='Titre récupéré')).toBe(true);
+ expect(mocks.put).not.toHaveBeenCalled();expect(mocks.patch).not.toHaveBeenCalled();
+});
+it('confirms a successful image URL copy and handles clipboard failure',async()=>{
+ const writeText=vi.fn().mockResolvedValue(undefined);Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText}});
+ await render();await act(async()=>button('Image').click());
+ const generate=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Générer l’image') || [...document.querySelectorAll('button')].find(b=>/Générer/.test(b.textContent||'')&&b.textContent?.trim()!=='Tout générer')!;
+ await act(async()=>generate.click());await act(async()=>button('Copier l’URL').click());expect(writeText).toHaveBeenCalled();expect(document.body.textContent).toContain('URL copiée');
+ writeText.mockRejectedValue(new Error('denied'));await act(async()=>button('URL copiée').click());expect(document.body.textContent).toContain('Copie impossible');
+});
+
+it('does not erase an unapplied result when the parent refreshes product data',async()=>{
+ await render();const generate=[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Générer')!;
+ await act(async()=>generate.click());
+ await act(async()=>root.render(<ProductAiOptimizationModal product={{...product,customfields:{...product.customfields,refreshed:true}}} isOpen onClose={mocks.close} destinations={[{id:'fr',label:'France',platformKey:'gmc'},{id:'meta',label:'Meta France',platformKey:'meta'}]}/>));
+ expect([...document.querySelectorAll('textarea')].some(t=>t.value==='Nouveau titre')).toBe(true);
+});

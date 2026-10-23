@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { ProductRuleHistory } from "@/components/catalogue/product-rule-history";
 import { productEditPayload } from "@/lib/product-edit-fields";
 import { ProductAdditionalFields } from "@/components/catalogue/product-additional-fields";
 import { productPrice, googleSelected, requiredProductFields } from "@/lib/product-state";
@@ -300,7 +301,7 @@ export default function ProductDetailPage() {
   const [enriching, setEnriching] = useState(false);
   const [fieldSources, setFieldSources] = useState<Record<string, FieldSource>>({});
   const [previewEnrichmentField, setPreviewEnrichmentField] = useState<string | null>(null);
-  const [revisions, setRevisions] = useState<Array<{ id: string; source: string; createdAt: string; operationId?: string }>>([]);
+  const [revisions, setRevisions] = useState<Array<{ id: string; source: string; createdAt: string; operationId?: string; snapshot?: { customfields?: unknown } }>>([]);
   const [loadingRevisions, setLoadingRevisions] = useState(false);
   const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
   const [revertingToFeed, setRevertingToFeed] = useState(false);
@@ -373,7 +374,7 @@ export default function ProductDetailPage() {
     if (!item?.id) return;
     try {
       setLoadingRevisions(true);
-      const res = await apiClient.get<{ itemId: string; revisions: Array<{ id: string; source: string; createdAt: string; operationId?: string }> }>(
+      const res = await apiClient.get<{ itemId: string; revisions: Array<{ id: string; source: string; createdAt: string; operationId?: string; snapshot?: { customfields?: unknown } }> }>(
         `/ingestion/items/${params.id}/revisions`
       );
       setRevisions(res?.data?.revisions ?? []);
@@ -1886,6 +1887,7 @@ export default function ProductDetailPage() {
 
       {/* ——— 7. Historique des modifications ——— */}
       <div id="product-panel-historique" role="tabpanel" aria-labelledby="product-tab-historique" hidden={activeTab !== 'historique'} ref={sectionRefs.historique}>
+        <ProductRuleHistory customfields={item.customfields} revisions={revisions} />
         <Card className="mb-6 border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2">
@@ -1917,7 +1919,7 @@ export default function ProductDetailPage() {
                   {revisions.map((rev) => (
                     <li key={rev.id} className="flex items-center justify-between py-2 border-b border-border last:border-0">
                       <span className="text-sm">
-                        <span className="font-medium capitalize">{rev.source === 'ingestion' ? 'Synchro flux' : rev.source === 'manual' ? 'Modification manuelle' : rev.source === 'restore' ? 'Restauration' : rev.source}</span>
+                        <span className="font-medium capitalize">{rev.source === 'ingestion' ? 'Synchro flux' : rev.source === 'manual' ? 'Modification manuelle' : rev.source === 'restore' ? 'Restauration' : rev.source === 'rule' ? 'Application des règles' : rev.source}</span>
                         {' · '}
                         <span className="text-muted-foreground">{new Date(rev.createdAt).toLocaleString('fr-FR')}</span>
                       </span>

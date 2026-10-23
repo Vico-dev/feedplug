@@ -1,3 +1,4 @@
+const { saveGenerationDraft } = require('../domains/ai/generation-drafts');
 const { presentationPrompt } = require('../optimization/image-presentation');
 /**
  * Routes d'enrichissement IA : optimisation titres/descriptions/images,
@@ -223,7 +224,9 @@ app.post('/api/v1/enrichment/optimize-title', async (req, res) => {
     }
     
     trackAiUsage(accountId, 1);
-    res.json(result);
+    const draftSaved = req.body.retainDraft === true
+      ? await saveGenerationDraft(getPrisma(), {accountId,userId:req.user?.id,itemId:resolvedId,platform:plat,destinationId:saveDestinationId,field:'title',value:result.optimizedTitle}) : undefined;
+    res.json({...result, draftSaved});
   } catch (error) {
     console.error('Erreur optimize-title:', error);
     res.status(500).json({ message: error.message });
@@ -294,7 +297,9 @@ app.post('/api/v1/enrichment/optimize-description', async (req, res) => {
     }
     
     trackAiUsage(accountId, 1);
-    res.json(result);
+    const draftSaved = req.body.retainDraft === true
+      ? await saveGenerationDraft(getPrisma(), {accountId,userId:req.user?.id,itemId:resolvedId,platform:plat,destinationId:saveDestinationId,field:'description',value:result.optimizedDescription}) : undefined;
+    res.json({...result, draftSaved});
   } catch (error) {
     console.error('Erreur optimize-description:', error);
     res.status(500).json({ message: error.message });
@@ -381,7 +386,9 @@ app.post('/api/v1/enrichment/generate-highlights', async (req, res) => {
     }
 
     trackAiUsage(accountId, 1);
-    res.json(result);
+    const draftSaved = req.body.retainDraft === true
+      ? await saveGenerationDraft(getPrisma(), {accountId,userId:req.user?.id,itemId:resolvedId,platform:plat,destinationId:saveDestinationId,field:'highlights',value:result.highlights}) : undefined;
+    res.json({...result, draftSaved});
   } catch (error) {
     console.error('Erreur generate-highlights:', error);
     res.status(500).json({ message: error.message });
@@ -580,6 +587,9 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
     const accountedGeneration = generation.then(async result => {
       if (result.cached) await releaseAiQuota(getPrisma(), accountId, reservation);
       else trackAiUsage(accountId, 1, 'image', { alreadyCounted: reservation.reserved, period: reservation.period });
+      if (req.body.retainDraft === true) {
+        result.draftSaved = await saveGenerationDraft(getPrisma(), {accountId,userId:req.user?.id,itemId:effectiveItemId,platform:req.body.draftPlatform,field:'imageUrl',value:result.url});
+      }
       return result;
     }, async error => {
       await releaseAiQuota(getPrisma(), accountId, reservation);
@@ -610,7 +620,8 @@ app.post('/api/v1/enrichment/generate-lifestyle-image', async (req, res) => {
         return res.status(500).json({ message: 'Image générée mais impossible de créer l\'URL de prévisualisation. Vérifiez la config GCS (compte de service, permissions).' });
       }
     }
-    res.json({ url: urlToReturn, contentType: result.contentType });
+    const draftSaved = result.draftSaved;
+    res.json({ url: urlToReturn, contentType: result.contentType, draftSaved });
   } catch (error) {
     console.error('Erreur generate-lifestyle-image:', error);
     const status = error.status || error.statusCode;

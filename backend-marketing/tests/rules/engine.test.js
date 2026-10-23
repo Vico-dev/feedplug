@@ -464,3 +464,38 @@ test('schéma : validFrom/validTo (ISO, ordre) dans validateRule', () => {
   // Rétrocompat : règle sans fenêtre toujours valide
   assert.strictEqual(validateRule(base).valid, true);
 });
+
+test('dates : ISO, limites inclusives, dates invalides et délai relatif', () => {
+ const now = new Date('2026-10-23T12:00:00Z');
+ const item = {customfields:{date:'2026-10-20T18:00:00Z'}};
+ assert.equal(evaluateCondition(cond('customfields.date','date_between',['2026-10-19','2026-10-20']),item,now),true);
+ assert.equal(evaluateCondition(cond('customfields.date','date_before','2026-10-21'),item,now),true);
+ assert.equal(evaluateCondition(cond('customfields.date','date_after','2026-10-21'),item,now),false);
+ assert.equal(evaluateCondition(cond('customfields.date','date_older_than',2),item,now),true);
+ assert.equal(evaluateCondition(cond('customfields.date','date_older_than',3),item,now),false);
+ for (const value of ['',null,'20/10/2026','2026-02-30']) assert.equal(evaluateCondition(cond('date','date_before','2026-10-23'),{date:value}),false);
+ assert.equal(validateCondition({field:'date',operator:'date_between',value:['2026-10-23','2026-10-20']}).valid,false);
+});
+test('les nombres importés en texte fonctionnent sans interpréter les valeurs vides ou malformées', () => {
+ assert.equal(evaluateCondition(cond('price','gt','10'),{price:'12.50'}),true);
+ for (const price of ['',null,'12 EUR']) assert.equal(evaluateCondition(cond('price','lt',20),{price}),false);
+});
+test('champ typé : création numérique, condition suivante et trace avant/après', () => {
+ const actionJson={type:'set_value',params:{field:'customfields.score_produit',value:'42',valueType:'number'}};
+ assert.equal(validateActionJson(actionJson).valid,true);
+ const item={title:'Produit',customfields:{}};
+ const rule={id:'r1',name:'Score',conditionJson:cond('title','is_not_empty'),actionJson};
+ applyRules([item],[rule],null,null,{recordChanges:true});
+ assert.equal(item.customfields.score_produit,42);
+ assert.equal(evaluateCondition(cond('customfields.score_produit','gte',40),item),true);
+ assert.equal(item.customfields._ruleHistory[0].before,null);
+ assert.equal(item.customfields._ruleHistory[0].after,42);
+ applyRules([item],[rule],null,null,{recordChanges:true});
+ assert.equal(item.customfields._ruleHistory.length,1);
+ assert.equal(validateActionJson({...actionJson,params:{...actionJson.params,value:'abc'}}).valid,false);
+});
+test('les champs commerciaux sans colonne persistent dans customfields', () => {
+ const item={customfields:{}};
+ applyAction({type:'set_value',params:{field:'availability',value:'in_stock'}},item);
+ assert.equal(item.customfields.availability,'in_stock');
+});

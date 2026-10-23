@@ -228,6 +228,11 @@ export function ProductAiOptimizationModal({
   const [customSceneInput, setCustomSceneInput] = useState("");
   const [uploadedBase64, setUploadedBase64] = useState<string | null>(null);
   const [uploadedMimeType, setUploadedMimeType] = useState("image/jpeg");
+  const [drafts, setDrafts] = useState<Array<{field:string;value:unknown;updatedat:string}>>([]);
+  const [draftStatus, setDraftStatus] = useState("");
+  const [draftRefresh, setDraftRefresh] = useState(0);
+  const [copyStatus, setCopyStatus] = useState("");
+  const initializedScopeRef = useRef("");
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"texte" | "image">("texte");
   const [showAdvancedImage, setShowAdvancedImage] = useState(false);
@@ -292,6 +297,7 @@ export function ProductAiOptimizationModal({
 
   useEffect(() => {
     if (!isOpen) {
+      initializedScopeRef.current = "";
       scopeBootstrapPendingRef.current = false;
       scopeBootstrappedRef.current = false;
       return;
@@ -319,6 +325,9 @@ export function ProductAiOptimizationModal({
       scopeBootstrapPendingRef.current = false;
       return;
     }
+    const scope = `${product.id}:${platform}:${selectedDestinationId}`;
+    if (initializedScopeRef.current === scope) return;
+    initializedScopeRef.current = scope;
     setError(null);
     setTitle(currentPlatformContent.title ?? product.title ?? "");
     setDescription(currentPlatformContent.description ?? stripHtml(product.description));
@@ -329,7 +338,7 @@ export function ProductAiOptimizationModal({
     setCustomSceneInput("");
     setUploadedBase64(null);
     setUploadedMimeType("image/jpeg");
-  }, [currentLifestyleUrl, currentPlatformContent, initialDestinationId, isOpen, product.title, product.description]);
+  }, [currentLifestyleUrl, currentPlatformContent, initialDestinationId, isOpen, product.id, product.title, product.description, platform, selectedDestinationId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -352,8 +361,38 @@ export function ProductAiOptimizationModal({
 
   const busy = saving || titleLoading || descriptionLoading || highlightsLoading || imageLoading;
 
+  useEffect(() => {
+    if (!isOpen || (!busy && !hasUnappliedChanges)) return;
+    const warnBeforeLeaving = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warnBeforeLeaving);
+    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
+  }, [isOpen, busy, hasUnappliedChanges]);
+
+  useEffect(() => {
+    let active = true;
+    setDrafts([]); setDraftStatus("");
+    if (!isOpen) return;
+    const query = new URLSearchParams({platform});
+    if (selectedDestinationId !== "global") query.set("destinationId", selectedDestinationId);
+    apiClient.get<{drafts:Array<{field:string;value:unknown;updatedat:string}>}>(`/enrichment/items/${encodeURIComponent(product.id)}/drafts?${query}`)
+      .then(response => { if (active) setDrafts(response.data.drafts || []); })
+      .catch(() => { if (active) setDraftStatus("Dernières propositions indisponibles. Vous pouvez toujours générer et appliquer vos contenus."); });
+    return () => { active = false; };
+  }, [isOpen, product.id, platform, selectedDestinationId, draftRefresh]);
+
+  useEffect(() => { setCopyStatus(""); }, [imageUrl]);
+
+  const restoreDrafts = () => {
+    for (const draft of drafts) {
+      if (draft.field === "title" && typeof draft.value === "string") setTitle(draft.value);
+      if (draft.field === "description" && typeof draft.value === "string") setDescription(draft.value);
+      if (draft.field === "highlights" && Array.isArray(draft.value)) setHighlightsText(draft.value.filter(v=>typeof v === "string").join("\n"));
+      if (draft.field === "imageUrl" && typeof draft.value === "string" && !selectedDestination && /^https:\/\//.test(draft.value)) { setImageUrl(draft.value); setImageChanged(true); }
+    }
+  };
+
   const handleRequestClose = () => {
-    if (busy) return;
+    if (busy) { setError("Traitement en cours : attendez sa fin avant de fermer cette fenêtre."); return; }
     if (hasUnappliedChanges) {
       setConfirmCloseOpen(true);
       return;
@@ -365,7 +404,7 @@ export function ProductAiOptimizationModal({
     const response = await authFetch(`${API_BASE_URL}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({...body, retainDraft: true}),
     });
     let data: Record<string, unknown> = {};
     try {
@@ -384,6 +423,8 @@ export function ProductAiOptimizationModal({
       }
       throw new Error(message);
     }
+    if (data.draftSaved === false) setError("Contenu généré, mais sa copie de récupération n’a pas pu être enregistrée. Appliquez-le avant de quitter.");
+    else if (data.draftSaved === true) setDraftRefresh(value => value + 1);
     return data as T;
   };
 
@@ -482,7 +523,9 @@ export function ProductAiOptimizationModal({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 200000);
     try {
-      const body: Record<string, string> = {
+      const body: Record<string, unknown> = {
+        retainDraft: true,
+        draftPlatform: platform,
         scenePreset: lifestylePreset,
         presentation: renderMode === "auto" ? recommendedRenderMode : renderMode,
         provider: "vertex",
@@ -526,6 +569,8 @@ export function ProductAiOptimizationModal({
       }
       setImageUrl(nextUrl);
       setImageChanged(true);
+      if (data.draftSaved === false) setError("Image générée, mais sa copie de récupération n’a pas pu être enregistrée. Appliquez-la avant de quitter.");
+      else if (data.draftSaved === true) setDraftRefresh(value => value + 1);
     } catch (err: unknown) {
       const isAbort = err instanceof Error && err.name === "AbortError";
       setError(isAbort ? "La génération a expiré. Réessayez, l'image peut prendre 1 à 2 minutes." : err instanceof Error ? err.message : "Erreur lors de la génération de l'image.");
@@ -556,7 +601,10 @@ export function ProductAiOptimizationModal({
 
   const copyImageUrl = async () => {
     if (!imageUrl) return;
-    await navigator.clipboard.writeText(imageUrl);
+    try {
+      await navigator.clipboard.writeText(imageUrl);
+      setCopyStatus("URL copiée");
+    } catch { setCopyStatus("Copie impossible. Réessayez ou ouvrez l’image pour récupérer son adresse."); }
   };
 
   const handleApply = async () => {
@@ -629,7 +677,7 @@ export function ProductAiOptimizationModal({
         open={confirmCloseOpen}
         onOpenChange={setConfirmCloseOpen}
         title="Fermer sans appliquer les contenus IA ?"
-        description="Les titres, descriptions, highlights ou visuels générés et non appliqués seront perdus."
+        description="Vos modifications ne seront pas appliquées à la fiche. Les propositions IA conservées restent récupérables ; vos retouches manuelles seront perdues."
         confirmLabel="Fermer sans appliquer"
         destructive
         onConfirm={() => {
@@ -716,7 +764,7 @@ export function ProductAiOptimizationModal({
             {hasUnappliedChanges && !error && (
               <Alert className="mt-4 border-amber-200 bg-amber-50 text-amber-950">
                 <AlertDescription>
-                  Modifications non enregistrées. Appliquez-les ou fermez cet atelier avant de changer de destination.
+                  Modifications non appliquées à la fiche. Appliquez-les ou fermez cet atelier avant de changer de destination.
                 </AlertDescription>
               </Alert>
             )}
@@ -767,6 +815,22 @@ export function ProductAiOptimizationModal({
           </div>
 
           <div className="flex-1 overflow-y-auto px-6 py-5">
+            {draftStatus && <p role="status" className="mb-4 text-sm text-muted-foreground">{draftStatus}</p>}
+            {drafts.length > 0 && <details className="mb-4 rounded-lg border border-border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Dernières propositions IA conservées</summary>
+              <p className="mt-2 text-muted-foreground">Dernière génération de chaque champ pour votre compte utilisateur et cette destination. Elles ne sont pas appliquées automatiquement à la fiche.</p>
+              <ul className="my-2">{drafts.map(draft=><li key={draft.field}>{({title:"Titre",description:"Description",highlights:"Points clés",imageUrl:"Image"} as Record<string,string>)[draft.field]} · {new Date(draft.updatedat).toLocaleString("fr-FR")}</li>)}</ul>
+              <Button type="button" variant="outline" size="sm" disabled={busy || hasUnappliedChanges} onClick={restoreDrafts}>Reprendre ces propositions</Button>
+              {hasUnappliedChanges && <p className="mt-2 text-xs">Appliquez vos modifications ou fermez puis rouvrez l’atelier pour reprendre les propositions conservées.</p>}
+            </details>}
+            {activeTab === "texte" && <details className="mb-4 rounded-lg border border-border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">Comparer avec la version actuellement enregistrée</summary>
+              <p className="mt-3 font-medium">Titre avant modification</p><p className="whitespace-pre-wrap">{baselineTitle || "Non renseigné"}</p>
+              <p className="mt-3 font-medium">Description avant modification</p><p className="whitespace-pre-wrap">{baselineDescription || "Non renseignée"}</p>
+              <p className="mt-3 font-medium">Points clés avant modification</p><p className="whitespace-pre-wrap">{baselineHighlightsText || "Non renseignés"}</p>
+              <p className="mt-3 text-muted-foreground">Les champs ci-dessous sont les propositions à comparer. « Appliquer » enregistre vos choix.</p>
+            </details>}
+
             {activeTab === "texte" ? (
               <div className="space-y-6">
                 <section className="rounded-xl border border-border p-4">
@@ -951,6 +1015,7 @@ export function ProductAiOptimizationModal({
                       </div>
 
 
+                {copyStatus && <p role="status" className="text-sm">{copyStatus}</p>}
                 <div className="rounded-xl border border-border bg-muted/30 p-3">
                   {imageUrl ? (
                     <div className="space-y-3">
@@ -959,7 +1024,7 @@ export function ProductAiOptimizationModal({
                         <span className="truncate">Visuel prêt à appliquer sur la fiche produit.</span>
                         <Button type="button" variant="outline" size="sm" onClick={() => void copyImageUrl()}>
                           <Copy className="mr-2 h-4 w-4" />
-                          Copier l&apos;URL
+                          {copyStatus === "URL copiée" ? "URL copiée" : "Copier l’URL"}
                         </Button>
                       </div>
                     </div>

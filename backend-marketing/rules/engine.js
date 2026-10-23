@@ -1,3 +1,4 @@
+const { dateValue, numericValue } = require('./date-values');
 /**
  * Moteur d'exécution des règles Optimiser : evaluateCondition + applyAction.
  * Réf. docs/OPTIMISEUR_REGLES_CHANNABLE_STYLE.md
@@ -14,7 +15,7 @@ function escapeRegExp(value) {
 /**
  * Évalue une condition individuelle sur un item.
  */
-function evaluateSingleCondition(item, cond) {
+function evaluateSingleCondition(item, cond, now) {
   const val = getFieldValue(item, cond.field);
   const compareVal = cond.value;
   const strVal = val != null ? String(val).toLowerCase() : '';
@@ -44,13 +45,23 @@ function evaluateSingleCondition(item, cond) {
       return !arr.some(v => String(val).toLowerCase() === String(v).toLowerCase());
     }
     case 'lt':
-      return typeof val === 'number' && typeof compareVal === 'number' && val < compareVal;
+      return Number.isFinite(numericValue(val)) && Number.isFinite(numericValue(compareVal)) && numericValue(val) < numericValue(compareVal);
     case 'lte':
-      return typeof val === 'number' && typeof compareVal === 'number' && val <= compareVal;
+      return Number.isFinite(numericValue(val)) && Number.isFinite(numericValue(compareVal)) && numericValue(val) <= numericValue(compareVal);
     case 'gt':
-      return typeof val === 'number' && typeof compareVal === 'number' && val > compareVal;
+      return Number.isFinite(numericValue(val)) && Number.isFinite(numericValue(compareVal)) && numericValue(val) > numericValue(compareVal);
     case 'gte':
-      return typeof val === 'number' && typeof compareVal === 'number' && val >= compareVal;
+      return Number.isFinite(numericValue(val)) && Number.isFinite(numericValue(compareVal)) && numericValue(val) >= numericValue(compareVal);
+    case 'date_before': return dateValue(val) < dateValue(compareVal);
+    case 'date_after': return dateValue(val) > dateValue(compareVal);
+    case 'date_between': {
+      if (!Array.isArray(compareVal) || compareVal.length !== 2) return false;
+      const end = dateValue(compareVal[1]) + (String(compareVal[1]).length === 10 ? 86400000 - 1 : 0);
+      return dateValue(val) >= dateValue(compareVal[0]) && dateValue(val) <= end;
+    }
+    case 'date_older_than':
+      return Number.isFinite(numericValue(compareVal)) && numericValue(compareVal) >= 0
+        && dateValue(val) < now.getTime() - numericValue(compareVal) * 86400000;
     case 'regex': {
       try {
         const re = new RegExp(compareVal, 'i');
@@ -75,7 +86,7 @@ function evaluateSingleCondition(item, cond) {
       // Bornes incluses. Contrairement à lt/gt, la valeur item est coercée en
       // nombre (les colonnes numériques reviennent parfois en chaîne du SQL brut).
       if (!Array.isArray(compareVal) || compareVal.length !== 2) return false;
-      const num = typeof val === 'number' ? val : parseFloat(val);
+      const num = numericValue(val);
       const min = Number(compareVal[0]);
       const max = Number(compareVal[1]);
       return Number.isFinite(num) && Number.isFinite(min) && Number.isFinite(max)
@@ -89,16 +100,16 @@ function evaluateSingleCondition(item, cond) {
 /**
  * Évalue conditionJson (IF) sur un item.
  */
-function evaluateCondition(conditionJson, item) {
+function evaluateCondition(conditionJson, item, now = new Date()) {
   if (!conditionJson || !item) return false;
   const conditions = conditionJson.conditions || [];
   const op = (conditionJson.operator || 'AND').toUpperCase();
   if (conditions.length === 0) return false;
 
   if (op === 'AND') {
-    return conditions.every(c => evaluateSingleCondition(item, c));
+    return conditions.every(c => evaluateSingleCondition(item, c, now));
   }
-  return conditions.some(c => evaluateSingleCondition(item, c));
+  return conditions.some(c => evaluateSingleCondition(item, c, now));
 }
 
 /**
@@ -238,7 +249,10 @@ function applyAction(actionJson, item) {
 
   switch (type) {
     case 'set_value': {
-      write(params.value);
+      let value = params.value;
+      if (params.valueType === 'number') value = numericValue(value);
+      if (params.valueType === 'boolean') value = value === true || value === 'true';
+      write(value);
       break;
     }
     case 'copy_field': {
@@ -392,7 +406,7 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
       const itemFeedId = item.feedId ?? item.feedid ?? feedId;
       const feedOk = ruleFeedIds.length === 0 || (itemFeedId && ruleFeedIds.includes(itemFeedId));
       if (!feedOk) continue;
-      if (!evaluateCondition(conditionJson, item)) continue;
+      if (!evaluateCondition(conditionJson, item, now)) continue;
 
       if (abForRule) {
         const arm = abForRule.get(item.id);
@@ -401,13 +415,26 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
       }
 
       if (actionJson.type === 'ai_fill' && aiFillTasks) {
-        aiFillTasks.push({ item, rule, actionJson, channelId });
+        aiFillTasks.push({ item, rule, actionJson, channelId, recordChanges: options.recordChanges });
         aiQueued++;
         continue;
       }
 
       const runtimeAction = withRuntimeDestinationTarget(actionJson, destinationId);
+      const field = runtimeAction.params?.field;
+      const target = normalizeActionTarget(runtimeAction.params || {});
+      const read = () => target ? readTargetedValue(item, field, target) : getFieldValue(item, field);
+      const before = field ? read() : undefined;
       const result = applyAction(runtimeAction, item);
+      const after = field ? read() : undefined;
+      if (options.recordChanges && !result.excluded && field && JSON.stringify(before) !== JSON.stringify(after)) {
+        const history = Array.isArray(item.customfields?._ruleHistory) ? item.customfields._ruleHistory : [];
+        item.customfields = { ...(item.customfields || {}), _ruleHistory: [...history, {
+          ruleId: rule.id, ruleName: rule.name, field, before: before ?? null, after: after ?? null,
+          target: target || null, appliedAt: now.toISOString(),
+        }].slice(-30) };
+        item.customFields = item.customfields;
+      }
       if (result.excluded) excluded++;
       else applied++;
     }
@@ -466,7 +493,7 @@ function applyRuleToItem(rule, item, options = {}) {
   if (!isRuleActiveAt(rule, now)) return base;
   const conditionJson = parseRuleJson(rule.conditionJson ?? rule.conditionjson);
   const actionJson = parseRuleJson(rule.actionJson ?? rule.actionjson);
-  if (!evaluateCondition(conditionJson, item)) return base;
+  if (!evaluateCondition(conditionJson, item, now)) return base;
 
   const runtimeAction = withRuntimeDestinationTarget(actionJson, options.destinationId || null);
   const params = runtimeAction.params || {};
@@ -554,6 +581,8 @@ async function batchUpdateFeedItems(prisma, items, now) {
         if (j === 0) return `$${idx}::text`;
         if (j === rowParams.length - 1) return `$${idx}::timestamptz`;
         if (j === rowParams.length - 2) return `$${idx}::jsonb`;
+        if (cols[j] === 'price') return `$${idx}::numeric`;
+        if (cols[j] === 'inventory') return `$${idx}::integer`;
         return `$${idx}::text`;
       });
       valueRows.push(`(${placeholders.join(', ')})`);
@@ -595,7 +624,7 @@ async function applyRulesOnIngestion(prisma, feedId, accountId, createRevision) 
     return { ...it, customfields };
   });
   const aiFillTasks = [];
-  const { applied, excluded, aiQueued } = applyRules(itemsToProcess, activeRules, feedId, null, { aiFillTasks });
+  const { applied, excluded, aiQueued } = applyRules(itemsToProcess, activeRules, feedId, null, { aiFillTasks, recordChanges: true });
   const aiResult = aiFillTasks.length > 0
     ? await executeAiFillTasks(prisma, aiFillTasks, { feedId })
     : { applied: 0, skipped: 0, failed: 0, totalCost: 0 };
