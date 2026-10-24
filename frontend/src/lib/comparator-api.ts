@@ -1,3 +1,4 @@
+import { fetchWithSocketRetry } from "./fetch-with-socket-retry";
 import { getBackendApiBaseUrl, getConfiguredBackendOrigin } from "@/config/api";
 
 export interface ComparatorOffer {
@@ -66,12 +67,14 @@ export interface PriceHistoryResponse {
 
 async function apiGet<T>(path: string, revalidate = 300): Promise<T | null> {
   try {
-    const res = await fetch(`${getBackendApiBaseUrl()}/comparator${path}`, {
+    const res = await fetchWithSocketRetry(`${getBackendApiBaseUrl()}/comparator${path}`, {
       next: { revalidate },
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
-  } catch {
+  } catch (error) {
+    const code = error instanceof Error ? (error.cause as { code?: string } | undefined)?.code : undefined;
+    console.error('[comparator-read] Request failed', { code: code || 'unknown' });
     return null;
   }
 }
