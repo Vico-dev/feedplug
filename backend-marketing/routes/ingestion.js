@@ -1,3 +1,4 @@
+const { normalizeCostTaxBasis } = require('../lib/cost-tax-basis');
 /**
  * Routes d'ingestion (domaine le plus volumineux : 44 routes
  * /api/v1/ingestion/...) : sources CRUD, feeds CRUD, runs/creation de run,
@@ -126,6 +127,10 @@ function registerIngestionRoutes(app, {
       const { name, connector, configJson, defaultFreq, credentialId, status, feedMappingJson, mappingJson } = req.body || {};
       if (!name || !connector || !configJson) {
         return res.status(400).json({ message: 'name, connector et configJson sont requis' });
+      }
+      if (configJson.costTaxBasis !== undefined) {
+        try { configJson.costTaxBasis = normalizeCostTaxBasis(configJson.costTaxBasis); }
+        catch (error) { return res.status(400).json({ message: error.message }); }
       }
       const initialFeedMapping = feedMappingJson || mappingJson || null;
 
@@ -840,7 +845,12 @@ function registerIngestionRoutes(app, {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       const { id } = req.params;
-      const { name, frequency, status, mappingJson, dedupStrategy, autoPushEnabled } = req.body || {};
+      const { name, frequency, status, mappingJson, dedupStrategy, autoPushEnabled, costTaxBasis } = req.body || {};
+      let normalizedCostBasis;
+      if (costTaxBasis !== undefined) {
+        try { normalizedCostBasis = normalizeCostTaxBasis(costTaxBasis); }
+        catch (error) { return res.status(400).json({ message: error.message }); }
+      }
     
       if (!prismaReady || !prisma) {
         return res.status(503).json({ message: 'Prisma non disponible' });
@@ -904,7 +914,7 @@ function registerIngestionRoutes(app, {
       values.push(now);
       paramIndex++;
 
-      if (updates.length === 1) {
+      if (updates.length === 1 && normalizedCostBasis === undefined) {
         // Seulement updatedAt, pas besoin de mettre à jour
         const updated = await prisma.$queryRawUnsafe(`
           SELECT f.*, 
@@ -932,7 +942,19 @@ function registerIngestionRoutes(app, {
         WHERE id = $${paramIndex}::text
       `;
 
-      await prisma.$executeRawUnsafe(updateQuery, ...values);
+      if (normalizedCostBasis !== undefined) {
+        // Persist the source annotation and mapping atomically; preserve other config keys.
+        await prisma.$transaction(async (tx) => {
+          const changed = await tx.$executeRawUnsafe(`
+            UPDATE "FeedSource" SET configjson = COALESCE(configjson, '{}'::jsonb) || $1::jsonb, updatedat = NOW()
+            WHERE id = $2::text AND accountid = $3::text
+          `, JSON.stringify({ costTaxBasis: normalizedCostBasis }), feed.sourceid, req.accountId);
+          if (changed !== 1) throw new Error('Source inaccessible');
+          await tx.$executeRawUnsafe(updateQuery, ...values);
+        });
+      } else {
+        await prisma.$executeRawUnsafe(updateQuery, ...values);
+      }
 
       // Récupérer le feed mis à jour avec sa source
       const updated = await prisma.$queryRawUnsafe(`
@@ -3650,7 +3672,7 @@ function registerIngestionRoutes(app, {
         escape: '"',
         relax_quotes: true,
         relax_column_count: true,
-        to: 10
+        to: 20
       });
 
       if (records.length === 0) {
@@ -3675,7 +3697,7 @@ function registerIngestionRoutes(app, {
             escape: '"',
             relax_quotes: true,
             relax_column_count: true,
-            to: 10
+            to: 20
           });
           if (recordsAlt.length > 0 && Object.keys(recordsAlt[0]).length >= 2) {
             records = recordsAlt;
@@ -3825,6 +3847,7 @@ function registerIngestionRoutes(app, {
         columns: columns,
         suggestedMapping: suggestedMapping,
         preview: preview,
+        rawPreview: records.slice(0, 20),
         totalRows: records.length,
         delimiter: delimiter === '\t' ? 'TSV' : (delimiter === '|' ? 'PIPE' : 'CSV'),
         fileName: req.file.originalname,
@@ -3892,7 +3915,7 @@ function registerIngestionRoutes(app, {
         escape: '"',
         relax_quotes: true,
         relax_column_count: true,
-        to: 10 // Limiter à 10 lignes pour l'analyse
+        to: 20 // Limiter à 20 lignes pour l'analyse
       });
 
       if (records.length === 0) {
@@ -3919,7 +3942,7 @@ function registerIngestionRoutes(app, {
             escape: '"',
             relax_quotes: true,
             relax_column_count: true,
-            to: 10
+            to: 20
           });
           if (recordsAlt.length > 0 && Object.keys(recordsAlt[0]).length >= 2) {
             recordsToUse = recordsAlt;
@@ -4117,6 +4140,7 @@ function registerIngestionRoutes(app, {
         sampleRow: sampleRow,
         suggestedMapping: suggestedMapping,
         preview: preview,
+        rawPreview: recordsToUse.slice(0, 20),
         totalRows: recordsToUse.length,
         delimiter: usedPipeFallback ? 'PIPE' : (delimiter === '\t' ? 'TSV' : 'CSV')
       });

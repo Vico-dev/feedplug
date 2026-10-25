@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient } from '@/lib/api';
 import { runAndTrackIngestion, isIngestionPending } from '@/lib/ingestion-run';
+import { MappingColumnPicker, MappingReview, CostBasisFields, type CostBasis } from '@/components/sources/mapping-controls';
 import FeedPublicUrl from '@/components/sources/feed-public-url';
 import { 
   Database, Plus, CheckCircle, AlertCircle, Play, RefreshCw, Pause,
@@ -47,6 +48,7 @@ interface ApplyEnrichmentResponse {
 }
 
 interface AnalyzeCsvResponse {
+  rawPreview?: Record<string, unknown>[];
   csvUrl?: string;
   gcsPath?: string | null;
   suggestedMapping?: Record<string, string>;
@@ -363,6 +365,8 @@ export default function SourcesPage() {
   const [uploadMode, setUploadMode] = useState<'url' | 'file'>('file');
   const [analyzingCsv, setAnalyzingCsv] = useState(false);
   const [csvAnalysis, setCsvAnalysis] = useState<AnalyzeCsvResponse | null>(null);
+  const [costBasis, setCostBasis] = useState<CostBasis>({});
+  const [editCostBasis, setEditCostBasis] = useState<CostBasis>({});
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [mappingOutputChannel, setMappingOutputChannel] = useState<MappingOutputChannel>('gmc');
   const [creatingSource, setCreatingSource] = useState(false);
@@ -567,6 +571,7 @@ export default function SourcesPage() {
     setEditMappingFeed(feed);
     setEditMappingSource(source);
     setEditMapping(feed.mappingJson || {});
+    setEditCostBasis((source.configJson.costTaxBasis as CostBasis) || {});
     setEditMappingAnalysis(null);
     setModalError(null);
 
@@ -600,7 +605,8 @@ export default function SourcesPage() {
       setModalError(null);
       await apiClient.put(`/ingestion/feeds/${editMappingFeed.id}`, {
         ...editMappingFeed,
-        mappingJson: editMapping
+        mappingJson: editMapping,
+        costTaxBasis: editCostBasis
       });
       showToast('Mapping mis à jour', 'success');
       setEditMappingFeed(null);
@@ -864,6 +870,7 @@ export default function SourcesPage() {
     setCsvFile(null);
     setCsvAnalysis(null);
     setMapping({});
+    setCostBasis({});
     setModalError(null);
     setShopifyShopName('');
     setShopifyConnecting(false);
@@ -945,7 +952,8 @@ export default function SourcesPage() {
           }
         : {
             csvUrl: csvAnalysis?.csvUrl || csvUrl.trim() || null,
-            gcsPath: csvAnalysis?.gcsPath || null
+            gcsPath: csvAnalysis?.gcsPath || null,
+            costTaxBasis: costBasis
           };
 
       const response = await apiClient.post<CreateSourceResponse>('/ingestion/sources', {
@@ -1524,7 +1532,7 @@ export default function SourcesPage() {
 
       {/* Modal de création — sélection du connecteur */}
       {showCreateModal && !selectedConnector && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80 }}
           onClick={() => resetModal()}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '800px', width: '90%', maxHeight: '80vh', overflow: 'auto', padding: '32px' }}
@@ -1577,7 +1585,7 @@ export default function SourcesPage() {
 
       {/* Modal de connexion Shopify */}
       {showCreateModal && selectedConnector === 'shopify' && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: '20px' }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80, padding: '20px' }}
           onClick={() => resetModal()}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '500px', width: '100%', padding: '32px' }}
@@ -1668,7 +1676,7 @@ export default function SourcesPage() {
       )}
 
       {showCreateModal && selectedConnector === 'prestashop' && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: '20px' }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80, padding: '20px' }}
           onClick={() => resetModal()}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '560px', width: '100%', padding: '32px' }}
@@ -1772,7 +1780,7 @@ export default function SourcesPage() {
 
       {/* Modal de configuration CSV */}
       {showCreateModal && selectedConnector === 'csv' && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: isCompactViewport ? '12px' : '20px' }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80, padding: isCompactViewport ? '12px' : '20px' }}
           onClick={() => resetModal()}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', width: 'min(1100px, 100%)', maxHeight: 'calc(100vh - 24px)', overflow: 'hidden', display: 'flex', flexDirection: 'column', boxSizing: 'border-box' }}
@@ -2095,6 +2103,8 @@ export default function SourcesPage() {
                     </div>
                   )}
 
+                  <MappingReview rows={csvAnalysis.rawPreview} mapping={mapping} />
+                  <CostBasisFields mapping={mapping} value={costBasis} onChange={setCostBasis} />
                   {/* Mapping modifiable — noms alignés avec le backend */}
                   <div style={{ backgroundColor: 'white', border: '1px solid var(--line)', borderRadius: '6px', padding: '16px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: isCompactViewport ? 'flex-start' : 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
@@ -2131,22 +2141,8 @@ export default function SourcesPage() {
                                   {label} {required && <span style={{ color: 'var(--danger)' }}>*</span>}
                                   {mapping[key] && <Check style={{ width: '12px', height: '12px', color: 'var(--success)', display: 'inline', marginLeft: '4px' }} />}
                                 </label>
-                                <select
-                                  value={mapping[key] || ''}
-                                  onChange={(e) => setMapping({ ...mapping, [key]: e.target.value })}
-                                  style={{
-                                    padding: '8px 10px',
-                                    border: `1px solid ${mapping[key] ? 'var(--success)' : 'var(--line)'}`,
-                                    borderRadius: '4px',
-                                    fontSize: '13px',
-                                    backgroundColor: mapping[key] ? 'var(--success-bg)' : 'white'
-                                  }}
-                                >
-                                  <option value="">-- Non mappé --</option>
-                                  {(csvAnalysis.columns ?? []).map((col: string) => (
-                                    <option key={col} value={col}>{col}</option>
-                                  ))}
-                                </select>
+                                <MappingColumnPicker label={label} value={mapping[key] || ''} columns={csvAnalysis.columns ?? []}
+                                  onChange={(column) => { const next = { ...mapping }; if (column) next[key] = column; else delete next[key]; setMapping(next); }} />
                               </div>
                             ))}
                           </div>
@@ -2245,23 +2241,7 @@ export default function SourcesPage() {
                     </div>
                   </div>
 
-                  {/* Aperçu */}
-                  {csvAnalysis.preview && csvAnalysis.preview.length > 0 && (
-                    <div style={{ marginTop: '16px', padding: '16px', backgroundColor: 'white', border: '1px solid var(--line)', borderRadius: '6px' }}>
-                      <h4 style={{ fontSize: '14px', fontWeight: '600', color: 'var(--ink)', marginBottom: '12px' }}>
-                        Aperçu (3 premiers produits)
-                      </h4>
-                      <div style={{ display: 'grid', gap: '8px' }}>
-                        {csvAnalysis.preview.map((item: CsvPreviewRow, idx: number) => (
-                          <div key={idx} style={{ fontSize: '12px', padding: '8px', backgroundColor: 'var(--paper-2)', borderRadius: '4px' }}>
-                            <strong>{item.title || `Produit ${idx + 1}`}</strong>
-                            {item.price && ` • ${item.price}`}
-                            {item.brand && ` • ${item.brand}`}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+
                 </div>
               )}
 
@@ -2308,7 +2288,7 @@ export default function SourcesPage() {
 
       {/* Modal de confirmation de suppression */}
       {sourceToDelete && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80 }}
           onClick={() => !deletingSource && setSourceToDelete(null)}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '420px', width: '90%', padding: '24px', boxShadow: '0 4px 20px rgba(0,0,0,0.15)' }}
@@ -2349,7 +2329,7 @@ export default function SourcesPage() {
 
       {/* Modal de modification du mapping */}
       {editMappingFeed && editMappingSource && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: isCompactViewport ? '12px' : '20px' }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80, padding: isCompactViewport ? '12px' : '20px' }}
           onClick={() => !savingMapping && (setEditMappingFeed(null), setEditMappingSource(null), setEditMappingAnalysis(null))}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '900px', width: '100%', maxHeight: 'calc(100vh - 24px)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
@@ -2386,6 +2366,8 @@ export default function SourcesPage() {
                       ))}
                     </select>
                   </div>
+                  <MappingReview rows={editMappingAnalysis.rawPreview} mapping={editMapping} />
+                  <CostBasisFields mapping={editMapping} value={editCostBasis} onChange={setEditCostBasis} />
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: isCompactViewport ? '50vh' : '450px', overflowY: 'auto', overflowX: 'hidden', paddingRight: '4px', marginBottom: '20px' }}>
                     {(CHANNEL_OPTIONS.find(c => c.id === editMappingOutputChannel)?.fieldGroups ?? MAPPING_FIELDS_GROUPS).map(({ group, fields }) => (
                       <div key={group}>
@@ -2397,22 +2379,8 @@ export default function SourcesPage() {
                                 {label} {required && <span style={{ color: 'var(--danger)' }}>*</span>}
                                 {editMapping[key] && <Check style={{ width: '12px', height: '12px', color: 'var(--success)', display: 'inline', marginLeft: '4px' }} />}
                               </label>
-                              <select
-                                value={editMapping[key] || ''}
-                                onChange={(e) => setEditMapping({ ...editMapping, [key]: e.target.value })}
-                                style={{
-                                  padding: '8px 10px',
-                                  border: `1px solid ${editMapping[key] ? 'var(--success)' : 'var(--line)'}`,
-                                  borderRadius: '4px',
-                                  fontSize: '13px',
-                                  backgroundColor: editMapping[key] ? 'var(--success-bg)' : 'white'
-                                }}
-                              >
-                                <option value="">-- Non mappé --</option>
-                                {(editMappingAnalysis.columns ?? []).map((col: string) => (
-                                  <option key={col} value={col}>{col}</option>
-                                ))}
-                              </select>
+                              <MappingColumnPicker label={label} value={editMapping[key] || ''} columns={editMappingAnalysis.columns ?? []}
+                                  onChange={(column) => { const next = { ...editMapping }; if (column) next[key] = column; else delete next[key]; setEditMapping(next); }} />
                             </div>
                           ))}
                         </div>
@@ -2541,7 +2509,7 @@ export default function SourcesPage() {
 
       {/* Modal Ajouter source secondaire */}
       {showAddEnrichmentModal && addEnrichmentFeed && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: isCompactViewport ? '12px' : '20px' }}
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80, padding: isCompactViewport ? '12px' : '20px' }}
           onClick={() => !addEnrichmentCreating && setShowAddEnrichmentModal(false)}
         >
           <div style={{ backgroundColor: 'white', borderRadius: '8px', maxWidth: '900px', width: '100%', maxHeight: 'calc(100vh - 24px)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
