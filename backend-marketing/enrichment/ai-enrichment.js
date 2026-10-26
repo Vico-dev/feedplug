@@ -1,3 +1,4 @@
+const { resolveGoogleCategory } = require('../lib/google-taxonomy');
 /**
  * Module d'enrichissement avec IA (Gemini, OpenAI, etc.)
  * Utilise l'IA pour déduire des champs complexes
@@ -188,7 +189,7 @@ function parseAIResponse(field, text) {
       return null;
     }
     // Vérifier que c'est bien au format "Category > Subcategory"
-    if (!cleaned.includes('>')) {
+    if (!resolveGoogleCategory(cleaned)) {
       return null;
     }
   }

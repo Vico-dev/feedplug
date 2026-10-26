@@ -1,3 +1,4 @@
+const { resolveGoogleCategory } = require('../lib/google-taxonomy');
 /**
  * Validation et mapping des catégories produit pour Google Merchant Center.
  * - Si google_product_category / product_type sont vides → l'enrichissement les remplit (voir auto-enrichment).
@@ -218,7 +219,7 @@ function mapSourceToGoogleCategory(sourceValue) {
  * @returns { suggested: string|null, source: 'missing'|'exact'|'mapped'|'suggested', shouldEnrich: boolean, message?: string }
  */
 function validateOrMapGoogleCategory(existingValue, item) {
-  const trimmed = existingValue && typeof existingValue === 'string' ? existingValue.trim() : '';
+  const trimmed = typeof existingValue === 'string' || typeof existingValue === 'number' ? String(existingValue).trim() : '';
   if (!trimmed) {
     return {
       suggested: null,
@@ -228,26 +229,11 @@ function validateOrMapGoogleCategory(existingValue, item) {
     };
   }
 
-  if (looksLikeGoogleProductCategory(trimmed)) {
-    const closest = findClosestKnownGPC(trimmed);
-    if (closest && closest !== trimmed) {
-      return {
-        suggested: closest,
-        source: 'suggested',
-        shouldEnrich: true,
-        message: `Catégorie mappée vers une catégorie Google reconnue : "${closest}"`
-      };
-    }
-    return {
-      suggested: trimmed,
-      source: 'exact',
-      shouldEnrich: false,
-      message: 'Catégorie déjà au format Google Product Category.'
-    };
-  }
+  const official = resolveGoogleCategory(trimmed);
+  if (official) return { suggested: trimmed, source: 'exact', shouldEnrich: false, message: 'Catégorie présente dans le référentiel Google.' };
 
   const mapped = mapSourceToGoogleCategory(trimmed);
-  if (mapped) {
+  if (mapped && resolveGoogleCategory(mapped)) {
     return {
       suggested: mapped,
       source: 'mapped',
@@ -270,7 +256,7 @@ function validateOrMapGoogleCategory(existingValue, item) {
  * - Si fourni → on peut le garder ou suggérer un type plus standard.
  */
 function validateOrMapProductType(existingValue, item) {
-  const trimmed = existingValue && typeof existingValue === 'string' ? existingValue.trim() : '';
+  const trimmed = typeof existingValue === 'string' || typeof existingValue === 'number' ? String(existingValue).trim() : '';
   if (!trimmed) {
     return {
       suggested: null,

@@ -25,6 +25,7 @@ export interface ActionParams {
   field?: string;
   value?: string | number;
   sourceField?: string;
+  onlyIfEmpty?: boolean;
   template?: string;
   pattern?: string;
   replacement?: string;

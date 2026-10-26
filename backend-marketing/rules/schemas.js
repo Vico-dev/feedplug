@@ -157,6 +157,7 @@ function validateActionParams(type, params) {
       if (params.field === undefined) return { valid: false, error: 'field requis' };
       return { valid: true };
     case 'copy_field':
+      if (params.onlyIfEmpty !== undefined && typeof params.onlyIfEmpty !== 'boolean') return { valid: false, error: 'onlyIfEmpty doit être un booléen' };
       if (!params.field || !params.sourceField) {
         return { valid: false, error: 'field et sourceField requis' };
       }

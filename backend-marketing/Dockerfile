@@ -25,6 +25,7 @@ COPY email ./email/
 COPY config ./config/
 COPY domains ./domains/
 COPY lib ./lib/
+COPY data ./data/
 COPY rules ./rules/
 COPY routes ./routes/
 COPY performance ./performance/

@@ -1608,6 +1608,7 @@ export default function ProductDetailPage() {
               placeholder={t('common.notSet')}
             />
             <ProductFieldWithSource simpleEditing
+              categoryPicker
               label={t('catalogue.labelCategory')}
               fluxValue={getDisplayFieldValue((item as Record<string, unknown>).google_product_category ?? item.googleProductCategory)}
               value={getDisplayFieldValue((editedItem as Record<string, unknown>).google_product_category ?? editedItem.googleProductCategory)}

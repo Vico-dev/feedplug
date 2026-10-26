@@ -20,11 +20,11 @@ const PROMOTIONAL_PHRASES_DESC = [
 /** Règles à injecter dans le system prompt pour les titres GMC */
 const GMC_TITLE_RULES = `
 Règles Google Merchant Center (OBLIGATOIRES) :
-- Mettre les informations les plus importantes EN DÉBUT de titre (marque, type, attributs clés) : Google tronque souvent l'affichage.
+- Garder le nom du produit et du modèle facilement identifiables, dans un ordre naturel.
 - Uniquement des faits vérifiables : pas de superlatifs ("le meilleur", "n°1"), pas de contenu promotionnel ("promo", "gratuit", "offre").
 - Le titre doit décrire précisément le produit et correspondre à la page produit du site.
 - Pas de keyword stuffing : mots-clés naturels, une seule occurrence par concept.
-- Maximum 150 caractères. Format recommandé : [Marque] [Type] [Attributs différenciants].
+- Maximum 150 caractères. Préserver un titre source clair ; ne pas déplacer la marque uniquement pour suivre un gabarit.
 `;
 
 /** Règles à injecter dans le system prompt pour les descriptions GMC */

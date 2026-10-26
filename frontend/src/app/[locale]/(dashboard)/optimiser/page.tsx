@@ -1462,7 +1462,7 @@ function IASuggestionsTab({ feeds, destinations, onRuleCreated }: IASuggestionsT
                   </div>
                 )}
                 <Button onClick={() => handleApply(suggestion)} style={{ width: '100%' }}>
-                  {suggestion.mode === 'browse' ? <Eye size={14} /> : <Wand2 size={14} />} {suggestion.actionLabel}
+                  {suggestion.mode === 'browse' ? <Eye size={14} /> : <Wand2 size={14} />} {suggestion.actionLabel?.trim() || (suggestion.mode === 'browse' ? 'Voir les produits concernés' : 'Configurer cette optimisation')}
                 </Button>
               </PageCard>
             );

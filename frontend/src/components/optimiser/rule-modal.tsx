@@ -1,5 +1,6 @@
 "use client";
 
+import { validateRuleConditions } from '@/lib/rule-condition-validation';
 import { useEffect, useMemo, useState } from "react";
 import { apiClient } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -45,10 +46,10 @@ const ADVANCED_OPERATORS = [
   { value: "starts_with", label: "commence par" },
   { value: "ends_with", label: "finit par" },
   { value: "not_in", label: "n'est pas dans la liste" },
-  { value: "lt", label: "<" },
-  { value: "lte", label: "<=" },
-  { value: "gt", label: ">" },
-  { value: "gte", label: ">=" },
+  { value: "lt", label: "inférieur à (<)" },
+  { value: "lte", label: "inférieur ou égal à (≤)" },
+  { value: "gt", label: "supérieur à (>)" },
+  { value: "gte", label: "supérieur ou égal à (≥)" },
   { value: "between", label: "entre" },
   { value: "length_gt", label: "longueur >" },
   { value: "length_lt", label: "longueur <" },
@@ -812,6 +813,9 @@ export function RuleModal({
   const showValueInput = (operator: string) => !["is_empty", "is_not_empty"].includes(operator);
 
   const goNext = () => {
+    const issue = validateRuleConditions(conditionJson.conditions);
+    if (currentStep === 1 && issue) { setError(issue); return; }
+    setError(null);
     setCurrentStep((step) => (step < 3 ? ((step + 1) as WizardStep) : step));
   };
 
@@ -828,6 +832,8 @@ export function RuleModal({
       return;
     }
 
+    const issue = validateRuleConditions(conditionJson.conditions);
+    if (issue) { setError(issue); return; }
     setSaving(true);
 
     try {
@@ -876,6 +882,8 @@ export function RuleModal({
   }, [feedIds, feeds]);
 
   const handlePreview = async () => {
+    const issue = validateRuleConditions(conditionJson.conditions);
+    if (issue) { setImpactError(issue); setImpactData(null); return; }
     if (!sampleFeed) {
       setImpactData(null);
       setImpactError("Aucun flux disponible : importez d'abord un flux produit pour prévisualiser l'impact.");
@@ -1077,7 +1085,7 @@ export function RuleModal({
                         >
                           {(showAdvancedOperators
                             ? CONDITION_OPERATORS
-                            : [...COMMON_OPERATORS, ...ADVANCED_OPERATORS.filter((operator) => operator.value === condition.operator)]
+                            : [...COMMON_OPERATORS, ...ADVANCED_OPERATORS.filter((operator) => ["lt", "lte", "gt", "gte", "between", "regex"].includes(operator.value) || operator.value === condition.operator)]
                           ).map((operator) => (
                             <option key={operator.value} value={operator.value}>
                               {operator.label}
@@ -1122,7 +1130,8 @@ export function RuleModal({
                           />
                         ) : showValueInput(condition.operator) ? (
                           <Input
-                            type={["date_before", "date_after"].includes(condition.operator) ? "date" : condition.operator === "date_older_than" ? "number" : "text"}
+                            type={["date_before", "date_after"].includes(condition.operator) ? "date" : ["date_older_than", "lt", "lte", "gt", "gte"].includes(condition.operator) ? "number" : "text"}
+                            step="any"
                             min={condition.operator === "date_older_than" ? 0 : undefined}
                             value={conditionValueToInputValue(condition.value, condition.operator)}
                             onChange={(event) =>
@@ -1284,6 +1293,8 @@ export function RuleModal({
                         placeholder="Champ source"
                         options={availableFieldOptions}
                       />
+                      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={actionJson.params?.onlyIfEmpty === true} onChange={e => updateActionParams({ onlyIfEmpty: e.target.checked })} />Conserver la première valeur copiée (ne pas écraser un champ déjà rempli)</label>
+                      <p className="text-xs text-muted-foreground">Pour mémoriser une valeur de référence, indiquez un champ cible comme customfields.prix_reference. Cette valeur est conservée sur le produit pour les règles suivantes. Un réimport peut recharger les données source ; ce n’est pas un historique immuable.</p>
                     </>
                   ) : null}
 

@@ -841,6 +841,12 @@ function registerIngestionRoutes(app, {
     }
   });
 
+  app.get('/api/v1/ingestion/google-categories', (req, res) => {
+    const { resolveGoogleCategory, searchGoogleCategories } = require('../lib/google-taxonomy');
+    const selected = resolveGoogleCategory(typeof req.query.value === 'string' ? req.query.value : '');
+    res.json({ items: searchGoogleCategories(typeof req.query.q === 'string' ? req.query.q : ''), selected: selected ? { id: selected.id, label: selected.fr || selected.en } : null });
+  });
+
   app.put('/api/v1/ingestion/feeds/:id', async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {

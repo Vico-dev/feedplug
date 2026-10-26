@@ -1,3 +1,4 @@
+const { resolveGoogleCategory } = require('../lib/google-taxonomy');
 /**
  * Module d'enrichissement automatique des produits
  * Complète les champs manquants en les déduisant des données existantes
@@ -438,7 +439,7 @@ function analyzeProduct(item) {
   }
   if (gpcResult.shouldEnrich && !enrichments.google_product_category && !currentGpc) {
     const deduced = deduceGoogleProductCategory(unifiedItem);
-    if (deduced) enrichments.google_product_category = deduced;
+    if (deduced && resolveGoogleCategory(deduced)) enrichments.google_product_category = deduced;
   }
 
   const currentProductType = getFieldValue(unifiedItem, 'product_type') || enrichments.product_type || '';
@@ -448,6 +449,10 @@ function analyzeProduct(item) {
     if (deduced) enrichments.product_type = deduced;
   }
 
+  if (enrichments.google_product_category && !resolveGoogleCategory(enrichments.google_product_category)) {
+    delete enrichments.google_product_category;
+    alerts.push({ field: 'google_product_category', level: 'warning', message: 'La catégorie proposée ne figure pas dans le référentiel Google. Choisissez une catégorie dans la fiche produit.' });
+  }
   return { enrichments, alerts };
 }
 

@@ -80,6 +80,7 @@
   "GET /api/v1/ingestion/feeds/:id/public-token",
   "GET /api/v1/ingestion/feeds/:id/runs",
   "GET /api/v1/ingestion/fields",
+  "GET /api/v1/ingestion/google-categories",
   "GET /api/v1/ingestion/items/:id",
   "GET /api/v1/ingestion/items/:id/debug",
   "GET /api/v1/ingestion/items/:id/destinations",

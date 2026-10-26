@@ -256,6 +256,8 @@ function applyAction(actionJson, item) {
       break;
     }
     case 'copy_field': {
+      const existing = readCurrent();
+      if (params.onlyIfEmpty && existing !== null && existing !== undefined && String(existing).trim() !== '') break;
       const src = getFieldValue(item, params.sourceField);
       write(src);
       break;

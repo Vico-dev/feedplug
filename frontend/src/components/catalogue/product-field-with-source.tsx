@@ -1,5 +1,6 @@
 "use client";
 
+import { GoogleCategoryPicker } from './google-category-picker';
 import { ExternalLink, Sparkles } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ export type FieldSource = "flux" | "custom";
 
 export interface ProductFieldWithSourceProps {
   label: string;
+  categoryPicker?: boolean;
   /** Direct editing for the product workspace; source remains recoverable. */
   simpleEditing?: boolean;
   fluxValue: string | number | null | undefined;
@@ -41,6 +43,7 @@ function formatDisplayValue(
 
 export function ProductFieldWithSource({
   label,
+  categoryPicker = false,
   simpleEditing = false,
   fluxValue,
   value,
@@ -96,7 +99,7 @@ export function ProductFieldWithSource({
             </Button>
           )}
         </div>
-        {str !== "—" && (label === "URL produit" || (typeof str === "string" && str.startsWith("http"))) ? (
+        {categoryPicker ? <GoogleCategoryPicker value={String(displayValue ?? "")} readOnly /> : str !== "—" && (label === "URL produit" || (typeof str === "string" && str.startsWith("http"))) ? (
           <a
             href={String(str)}
             target="_blank"
@@ -185,7 +188,7 @@ export function ProductFieldWithSource({
         <p className="text-sm text-muted-foreground bg-muted/50 rounded-md px-3 py-2 border border-border">
           {hasFluxValue ? fluxDisplay : "Aucune valeur dans le flux"}
         </p>
-      ) : type === "textarea" ? (
+      ) : categoryPicker ? <GoogleCategoryPicker value={String(value ?? "")} onChange={updateValue} /> : type === "textarea" ? (
         <textarea
           aria-label={label}
           value={value != null ? String(value) : ""}
