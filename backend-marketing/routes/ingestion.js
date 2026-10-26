@@ -5193,29 +5193,17 @@ function registerIngestionRoutes(app, {
       if (destinationId) {
         destinationContext = await getDestinationPushContext(accountId, String(destinationId), platKey);
       }
-      const current = await prisma.$queryRawUnsafe(`SELECT id, customfields FROM "FeedItem" WHERE id = $1::text`, itemId);
-      if (!current || !current[0]) return res.status(404).json({ message: 'Item non trouvé' });
-      let cf = current[0].customfields;
-      try {
-        cf = typeof cf === 'string' ? JSON.parse(cf || '{}') : (cf || {});
-      } catch (e) {
-        cf = {};
-      }
       const content = {};
       if (title !== undefined) content.title = String(title).trim();
       if (description !== undefined) content.description = String(description).trim();
-      if (Array.isArray(highlights)) content.highlights = highlights.map((entry) => String(entry).trim()).filter(Boolean);
-      if (Object.keys(content).length === 0) return res.json({ message: 'Aucune modification', customfields: cf });
-      const newCf = mergeOptimizedContent(cf, platKey, content, destinationContext ? {
-        destinationId: destinationContext.id,
-        marketCode: destinationContext.marketCode,
-        localeCode: destinationContext.localeCode || null,
-      } : {});
-      await prisma.$executeRawUnsafe(
-        `UPDATE "FeedItem" SET customfields = $1::jsonb, updatedat = NOW() WHERE id = $2::text`,
-        JSON.stringify(newCf),
-        itemId
-      );
+      if (Array.isArray(highlights)) content.highlights = highlights.map(entry => String(entry).trim()).filter(Boolean);
+      if (req.body.applyToProduct !== undefined && typeof req.body.applyToProduct !== 'boolean') return res.status(400).json({ message: 'applyToProduct doit être un booléen' });
+      if (!Object.keys(content).length && !req.body.imageUrl) return res.json({ message: 'Aucune modification' });
+      const { applyProductOptimization } = require('../lib/apply-product-optimization');
+      await applyProductOptimization(prisma, itemId, {
+        platform: platKey, content, destination: destinationContext,
+        applyToProduct: req.body.applyToProduct === true, imageUrl: req.body.imageUrl,
+      });
       return res.json({
         message: 'Contenu optimisé sauvegardé',
         platform: platKey,
@@ -5223,7 +5211,7 @@ function registerIngestionRoutes(app, {
       });
     } catch (e) {
       console.error('Erreur PATCH optimized:', e);
-      return res.status(500).json({ message: 'Erreur mise à jour', error: e.message });
+      return res.status(e.statusCode || 500).json({ message: e.statusCode ? e.message : 'Enregistrement impossible. Aucune modification appliquée ; réessayez.' });
     }
   });
 }

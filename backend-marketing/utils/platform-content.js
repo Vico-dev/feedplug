@@ -188,7 +188,7 @@ function mergeOptimizedContent(currentCf, platform, content, options = {}) {
   }
 
   const opt = cf.optimized && typeof cf.optimized === 'object' ? { ...cf.optimized } : {};
-  if (!opt[platformKey]) opt[platformKey] = {};
+  opt[platformKey] = { ...(opt[platformKey] || {}) };
   if (content.title !== undefined) opt[platformKey].title = content.title;
   if (content.description !== undefined) opt[platformKey].description = content.description;
   if (Array.isArray(content.highlights)) opt[platformKey].highlights = content.highlights;

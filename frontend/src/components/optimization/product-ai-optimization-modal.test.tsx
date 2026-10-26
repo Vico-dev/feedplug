@@ -47,8 +47,9 @@ it('preserves the freshly saved optimized text when saving a generated image', a
   const generate = Array.from(document.querySelectorAll('button')).find(b => /Générer/.test(b.textContent || '') && b.textContent?.trim() !== 'Tout générer')!;
   await act(async () => generate.click());
   await act(async () => button('Appliquer').click());
-  expect(mocks.get).toHaveBeenCalledWith('/ingestion/items/p');
-  expect(mocks.put).toHaveBeenCalledWith('/ingestion/items/p', expect.objectContaining({ customfields: expect.objectContaining({ optimized: { gmc: { title: 'Nouveau titre' } }, collection: 'été', additional_image_link: '/original.jpg', _visualOriginalImage: '/original.jpg' }), imageUrl: 'https://example.test/generated.jpg' }));
+  expect(mocks.patch).toHaveBeenCalledWith('/ingestion/items/p/optimized', expect.objectContaining({ applyToProduct: true, imageUrl: 'https://example.test/generated.jpg' }));
+  expect(mocks.get).not.toHaveBeenCalledWith('/ingestion/items/p');
+  expect(mocks.put).not.toHaveBeenCalled();
 });
 it('offers the supported image model by default instead of retired Imagen models', async () => {
   await render();
@@ -125,4 +126,14 @@ it('does not erase an unapplied result when the parent refreshes product data',a
  await act(async()=>generate.click());
  await act(async()=>root.render(<ProductAiOptimizationModal product={{...product,customfields:{...product.customfields,refreshed:true}}} isOpen onClose={mocks.close} destinations={[{id:'fr',label:'France',platformKey:'gmc'},{id:'meta',label:'Meta France',platformKey:'meta'}]}/>));
  expect([...document.querySelectorAll('textarea')].some(t=>t.value==='Nouveau titre')).toBe(true);
+});
+
+it('keeps the editor open and proposals available when atomic saving fails', async () => {
+  await render();
+  mocks.patch.mockRejectedValueOnce(new Error('Sauvegarde indisponible'));
+  await act(async () => button('Appliquer').click());
+  expect(mocks.close).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('Sauvegarde indisponible');
+  expect(button('Appliquer').disabled).toBe(false);
+  expect(mocks.put).not.toHaveBeenCalled();
 });

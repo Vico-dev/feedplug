@@ -1,6 +1,8 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
+import { ProductImportIssues } from '@/components/catalogue/product-import-issues';
+import { ProductAiHistory } from '@/components/catalogue/product-ai-history';
 import { ProductRuleHistory } from "@/components/catalogue/product-rule-history";
 import { productEditPayload } from "@/lib/product-edit-fields";
 import { ProductAdditionalFields } from "@/components/catalogue/product-additional-fields";
@@ -1184,6 +1186,7 @@ export default function ProductDetailPage() {
         </div>
       </section>
 
+      <ProductImportIssues customfields={item.customfields} />
       <section ref={sectionRefs.conformite} aria-label="Préparation du produit" className="border-b border-border py-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
           <span className="font-medium">{missingRequiredCount ? 'À compléter avant diffusion' : 'Champs requis complets'}</span>
@@ -1888,6 +1891,7 @@ export default function ProductDetailPage() {
 
       {/* ——— 7. Historique des modifications ——— */}
       <div id="product-panel-historique" role="tabpanel" aria-labelledby="product-tab-historique" hidden={activeTab !== 'historique'} ref={sectionRefs.historique}>
+        <ProductAiHistory customfields={item.customfields} revisions={revisions} />
         <ProductRuleHistory customfields={item.customfields} revisions={revisions} />
         <Card className="mb-6 border-border/80 shadow-[0_10px_28px_rgba(15,23,42,0.04)]">
           <CardHeader>

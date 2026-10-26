@@ -122,3 +122,22 @@ test('ingestCsvFromUrl: le flux est traitÃ© par tranches (INGEST_ROW_CHUNK), prÃ
     delete process.env.INGEST_ROW_CHUNK;
   }
 });
+
+test('validates persisted rows beyond the preview and preserves zero without turning negatives positive', async () => {
+  const prisma = createInstrumentedPrisma([]);
+  const writes = [];
+  const execute = prisma.$executeRawUnsafe.bind(prisma);
+  prisma.$executeRawUnsafe = async (sql, ...args) => {
+    if (/^\s*INSERT INTO "FeedItem"/.test(sql)) {
+      const columns = sql.match(/INSERT INTO "FeedItem"\s*\(([^)]+)\)/)[1].split(',').map(v => v.trim().replaceAll('"', ''));
+      for (let i = 0; i < args.length; i += columns.length) writes.push(Object.fromEntries(columns.map((col, n) => [col, args[i+n]])));
+    }
+    return execute(sql, ...args);
+  };
+  const rows = Array.from({ length: 25 }, (_, i) => ({ id: `Q${i}`, title: `Produit ${i}`, price: i === 24 ? '-3' : i === 23 ? '0' : '9.99' }));
+  await ingestCsvFromUrl({ prisma, feed: { id: 'f1', mappingJson: {} }, csvText: buildCsv(rows) });
+  const negative = writes.find(row => row.originid === 'Q24');
+  assert.equal(negative.price, null);
+  assert.ok(JSON.parse(negative.customfields)._importIssues.some(issue => issue.field === 'price'));
+  assert.equal(writes.find(row => row.originid === 'Q23').price, 0);
+});

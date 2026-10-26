@@ -34,4 +34,16 @@ Recette navigateur locale sur composants réels, avec API simulée et trafic ext
 
 Avant livraison groupée : recette intégrée avec sauvegarde/relecture sur un compte QA et évaluation de quelques générations réelles. La recette locale avec API simulée ne prouve pas ces parcours de bout en bout.
 
-Restent hors de ce lot : historique IA complet au-delà de la dernière proposition, diagnostic exhaustif de toutes les lignes d’un import (le mapping contrôle un échantillon), réanalyse privée des fichiers GCS existants à l’édition et clarification des autres difficultés de catalogue non décrites précisément par Samuel. Ne pas annoncer la clôture de tout le retour Samuel.
+## Dernier lot : application atomique, historique et contrôles d’import
+
+- Application unitaire IA : une transaction PostgreSQL verrouille le produit, sauvegarde une révision puis écrit ensemble la version de diffusion, les champs globaux et le visuel éventuel. Le frontend n’enchaîne plus PATCH puis PUT. En cas d’échec, l’éditeur reste ouvert. Les versions de destination ne modifient pas la fiche globale.
+- Historique avant/après des applications via cet éditeur : 30 dernières applications conservées, séparées entre fiche et diffusion, datées, avec plateforme/destination. Les propositions non appliquées ne sont pas des modifications. Aucun historique ancien n’est inventé. Conservation de cette trace lors d’un réimport CSV/TSV.
+- Contrôles sur chaque produit parcouru par l’import CSV/TSV (dans la limite d’import du compte), avant enrichissement : titre/prix/lien/image manquants, prix ambigu/négatif et URL invalide. Résultat conservé dans la fiche et explicitement présenté comme un constat du flux source. Ce n’est pas une détection de fraude ni une validation exhaustive de tous les attributs ou connecteurs.
+- Parseur CSV : conserve un prix zéro, refuse les montants ambigus/négatifs au lieu de les convertir en montant positif. Les anciennes données ne sont pas réécrites rétroactivement ; les produits inchangés conservent leur prix existant jusqu’à mise à jour/réimport effectif.
+- Tests supplémentaires : rollback de sauvegarde simulé, portée destination, conservation des champs annexes/image originale, applications successives, erreur d’enregistrement dans la fenêtre, diagnostic sur la 25e ligne d’import, prix zéro. Suite serveur passée et tests frontend/TypeScript passés. Recette navigateur locale de l’historique et des diagnostics, bureau/mobile, sans débordement.
+
+### Livraison groupée
+
+Déployer **le backend avant le frontend** : le nouvel éditeur attend la sauvegarde atomique. Vérifier la table FeedItemRevision existante ; aucun nouveau schéma n’est requis. Tester sauvegarde/relecture sur compte QA et exports avant promotion complète. Les tests de transaction utilisent un double de base, pas une transaction PostgreSQL réelle. Aucun appel IA payant, aucune donnée client modifiée et aucun déploiement pendant ces lots.
+
+Restent à valider avant promotion : transaction réelle sur compte QA, sauvegarde/relecture/export, qualité de quelques générations réelles. Hors de cette livraison : historique rétroactif des opérations anciennes, historisation de tous les autres points d’entrée IA, diagnostic de tous les connecteurs, réanalyse privée GCS à l’édition et difficultés de catalogue non décrites précisément. Ne pas annoncer la clôture de tout le retour Samuel.

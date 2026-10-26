@@ -1,3 +1,4 @@
+const { inspectImportedProduct, parseImportedPrice } = require('./product-validation');
 const crypto = require('crypto');
 const { analyzeProduct, enrichProduct } = require('../enrichment/auto-enrichment');
 const { DEFAULT_FETCH_TIMEOUT_MS } = require('../lib/resilience');
@@ -522,6 +523,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					console.log(`📋 Produit ${i+1} - Tous les champs de item:`, Object.keys(item).slice(0, 15).join(', '));
 				}
 
+				customFields._importIssues = inspectImportedProduct(item);
 				const contentHash = computeHash(item);
 				entries.push({ i, originId: String(originId), item, customFields, contentHash });
 			}
@@ -556,6 +558,10 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					existing = existingResult && existingResult.length > 0 ? existingResult[0] : null;
 				}
 
+                // Keep applied AI history through source refreshes, including unchanged rows.
+                const previousCf = existing?.customfields ? (typeof existing.customfields === 'string' ? JSON.parse(existing.customfields) : existing.customfields) : {};
+                if (Array.isArray(previousCf._aiHistory)) customFields._aiHistory = previousCf._aiHistory.slice(-30);
+
 				if (!existing) {
 					// Doublon interne au flux (même originid déjà en file d'insert) :
 					// première occurrence gagne, les suivantes sont ignorées.
@@ -568,11 +574,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 					const itemNow = new Date().toISOString();
 
 					// Convertir le prix en nombre si possible
-					let priceValue = null;
-					if (item.price) {
-						const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
-						priceValue = parseFloat(priceStr) || null;
-					}
+					const priceValue = parseImportedPrice(item.price);
 
 					const customFieldsJson = JSON.stringify(customFields);
 					if (i < DEBUG_ROWS) {
@@ -627,11 +629,7 @@ module.exports.ingestCsvFromUrl = async function ingestCsvFromUrl({ prisma, feed
 				} else if (existing.contenthash !== contentHash) {
 					const itemNow = new Date().toISOString();
 					// Convertir le prix en nombre si possible
-					let priceValue = null;
-					if (item.price) {
-						const priceStr = String(item.price).replace(/[^\d.,]/g, '').replace(',', '.');
-						priceValue = parseFloat(priceStr) || null;
-					}
+					const priceValue = parseImportedPrice(item.price);
 
 					// Enrichissement automatique : analyser et compléter les champs manquants
 					let finalCustomFields = customFields;

@@ -622,46 +622,10 @@ export function ProductAiOptimizationModal({
         title: title.trim(),
         description: description.trim(),
         highlights,
+        applyToProduct: !selectedDestination,
+        ...(!selectedDestination && imageChanged && normalizeStoredAssetUrl(imageUrl)
+          ? { imageUrl: normalizeStoredAssetUrl(imageUrl) } : {}),
       });
-
-      const persistedImageUrl = normalizeStoredAssetUrl(imageUrl);
-      // The optimized PATCH changes customfields: read its result before merging an image.
-      const latest = imageChanged && !selectedDestination
-        ? await apiClient.get<AiProduct>(`/ingestion/items/${product.id}`)
-        : null;
-      const nextCustomfields = { ...parseProductCustomFields(latest?.data.customfields ?? customfields) };
-
-      if (imageChanged && !selectedDestination && persistedImageUrl) {
-        const previousImage = latest?.data.imageUrl || product.imageUrl;
-        if (previousImage && previousImage !== persistedImageUrl) {
-          const additional = nextCustomfields.additional_image_link;
-          const links = Array.isArray(additional) ? additional : typeof additional === "string" ? additional.split(",").map(value => value.trim()).filter(Boolean) : [];
-          nextCustomfields.additional_image_link = [...new Set([...links, previousImage])].join(",");
-          nextCustomfields._visualOriginalImage = nextCustomfields._visualOriginalImage || previousImage;
-        }
-        const lifestyleUrls = getLifestyleUrls(nextCustomfields);
-        const target = getLifestyleChannel(platform);
-        nextCustomfields._lifestyleImageUrls = {
-          ...lifestyleUrls,
-          global: target === "global" ? persistedImageUrl : lifestyleUrls.global ?? persistedImageUrl,
-          [target]: persistedImageUrl,
-        };
-      }
-
-      const payload: Record<string, unknown> = {};
-      if (!selectedDestination) {
-        payload.title = title.trim() || product.title || "";
-        payload.descriptionText = description.trim();
-      }
-      if (imageChanged && !selectedDestination) {
-        payload.customfields = nextCustomfields;
-        if (persistedImageUrl) {
-          payload.imageUrl = persistedImageUrl;
-        }
-      }
-      if (Object.keys(payload).length > 0) {
-        await apiClient.put(`/ingestion/items/${product.id}`, payload);
-      }
       await onApplied?.();
       onClose();
     } catch (err: unknown) {
