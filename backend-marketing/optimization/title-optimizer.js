@@ -1,4 +1,4 @@
-const { TITLE_STYLE, titleContext } = require('./content-quality');
+const { TITLE_STYLE, titleContext, missingTitleReferences } = require('./content-quality');
 /**
  * 🎯 Module d'Optimisation des Titres Produits avec IA
  * 
@@ -298,7 +298,7 @@ async function optimizeTitleWithAI(prisma, product, options = {}) {
       'title_optimization',
       {
         productId: product.id,
-        promptVersion: 'natural-title-v2',
+        promptVersion: 'natural-title-v3',
         context: titleContext(product),
         title: originalTitle,
         brand: product.brand || product.customfields?.brand,
@@ -331,6 +331,16 @@ async function optimizeTitleWithAI(prisma, product, options = {}) {
       optimizedTitle = truncateTitle(optimizedTitle, maxLength);
     }
     
+    const missingReferences = missingTitleReferences(originalTitle, optimizedTitle);
+    if (!optimizedTitle || missingReferences.length) {
+      return { ...optimizeTitleWithRules(product, platform),
+        optimizedTitle: cleanTitle(originalTitle),
+        skipped: true,
+        reason: 'Proposition rejetée : référence source absente ou titre vide',
+        validationWarnings: missingReferences.map(reference => `Référence à conserver : ${reference}`),
+        cost: result.cost || 0 };
+    }
+
     // Calculer le score d'amélioration
     const score = calculateTitleScore(optimizedTitle, product);
     

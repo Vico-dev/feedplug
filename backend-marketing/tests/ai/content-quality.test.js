@@ -17,7 +17,7 @@ test('removes repeated facts but retains distinct numeric specifications',()=>{
 });
 test('highlights stay short, never cut in the middle of a word and never require filler',()=>{
  const points=parseHighlightsResponse('1. Matière coton biologique\n2. En coton biologique\n3. Lavable en machine à trente degrés avec un programme délicat',5,40);
- assert.equal(points.length,2);assert(points.every(p=>p.length<=40));assert(!points[1].endsWith('degr'));
+ assert.deepEqual(points,['Matière coton biologique']);
  assert.match(buildUserPrompt({title:'Crème'},'GMC',5,150),/au maximum 5/);
 });
 test('taxonomy recognizes real IDs and complete French paths without generalizing them',()=>{
