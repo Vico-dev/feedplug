@@ -235,6 +235,27 @@ class ApiClient {
     return this.request<T>(endpoint, { method: 'GET' });
   }
 
+  /** Keep binary downloads intact while sharing the session refresh handler. */
+  async getFile(endpoint: string): Promise<Response> {
+    const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+    const url = `${this.baseURL.replace(/\/+$/, '')}${path}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(url, { method: 'GET', credentials: 'include', mode: 'cors' });
+      if (response.ok) return response;
+      const text = await response.text();
+      let message = 'Export impossible';
+      try {
+        const data = JSON.parse(text);
+        if (typeof data.message === 'string') message = data.message;
+      } catch { message = text.slice(0, 200) || message; }
+      const tokenError = response.status === 401 || (response.status === 403 &&
+        (message.includes('Token invalide') || message.includes('Compte non associé au token')));
+      if (attempt === 0 && tokenError && !path.startsWith('/auth/') && this.on401 && await this.on401()) continue;
+      throw Object.assign(new Error(message), { status: response.status });
+    }
+    throw new Error('Export impossible');
+  }
+
   async post<T>(endpoint: string, data?: unknown): Promise<ApiResponse<T>> {
     return this.request<T>(endpoint, {
       method: 'POST',

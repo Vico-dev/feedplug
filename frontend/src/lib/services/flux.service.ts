@@ -1,7 +1,5 @@
 import { apiClient } from '@/lib/api';
 
-import { API_BASE_URL } from '@/lib/api';
-const API_BASE = API_BASE_URL;
 
 export interface FeedSource {
   id: string;
@@ -257,7 +255,7 @@ export async function exportFeedForPlatform(
   destinationId?: string,
   storeCode?: string
 ): Promise<void> {
-  let url = `${API_BASE}/ingestion/feeds/${feedId}/export?format=${format}&platform=${platform}`;
+  let url = `/ingestion/feeds/${encodeURIComponent(feedId)}/export?format=${format}&platform=${platform}`;
   if (channel) {
     url += `&channel=${encodeURIComponent(channel)}`;
   }
@@ -267,18 +265,7 @@ export async function exportFeedForPlatform(
   if (storeCode) {
     url += `&storeCode=${encodeURIComponent(storeCode)}`;
   }
-  const response = await fetch(url, { credentials: 'include' });
-  if (!response.ok) {
-    const text = await response.text();
-    let message = 'Export impossible';
-    try {
-      const json = JSON.parse(text);
-      message = json.message || message;
-    } catch {
-      message = text?.slice(0, 200) || message;
-    }
-    throw new Error(message);
-  }
+  const response = await apiClient.getFile(url);
 
   const blob = await response.blob();
   const disposition = response.headers.get('Content-Disposition');
