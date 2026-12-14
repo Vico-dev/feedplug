@@ -1,183 +1,142 @@
 #!/bin/bash
-# Déploie uniquement le backend-marketing en réutilisant la config live du service Cloud Run.
-# Utile quand le dépôt parent n'est pas isolé proprement et qu'on veut éviter d'envoyer
-# des changements hors backend à Cloud Build.
-
 set -euo pipefail
 
-PROJECT_ID="${PROJECT_ID:-feedplug-prod}"
+case "${1:-}" in
+  --build-only|--deploy|--standard) MODE="$1" ;;
+  *) echo "Usage: $0 --build-only | --deploy | --standard" >&2; exit 2 ;;
+esac
+if [[ "$#" -ne 1 ]]; then
+  echo 'Un seul mode de déploiement est accepté.' >&2
+  exit 2
+fi
+
+: "${PROJECT_ID:?Indiquez le projet GCP cible.}"
 REGION="${REGION:-europe-west1}"
-SERVICE="${SERVICE:-feedplug-backend-marketing}"
-MEMORY="${MEMORY:-2Gi}"
-CPU="${CPU:-1}"
-MAX_INSTANCES="${MAX_INSTANCES:-10}"
-TIMEOUT="${TIMEOUT:-300}"
-MIN_INSTANCES="${MIN_INSTANCES:-0}"
+SOURCE_REF="${SOURCE_REF:-HEAD}"
+SERVICE="${SERVICE:-}"
+if [[ "$MODE" == --deploy && -z "$SERVICE" ]]; then
+  echo 'Indiquez le service Cloud Run existant avec SERVICE.' >&2
+  exit 2
+fi
+if [[ "$MODE" == --standard ]]; then
+  if [[ "$PROJECT_ID" != feedplug-prod || "$REGION" != europe-west1 ]]; then
+    echo 'La chaîne standard est réservée à feedplug-prod en europe-west1.' >&2
+    exit 2
+  fi
+  IMAGE_REPOSITORY="gcr.io/$PROJECT_ID"
+  SERVICE=feedplug-backend-marketing
+else
+  : "${IMAGE_REPOSITORY:?Indiquez le dépôt Artifact Registry du projet cible.}"
+  if [[ ! "$IMAGE_REPOSITORY" =~ ^[a-z0-9-]+-docker\.pkg\.dev/([a-z0-9-]+)/[a-z0-9-]+$ || "${BASH_REMATCH[1]}" != "$PROJECT_ID" ]]; then
+    echo 'Le dépôt Artifact Registry doit appartenir au projet cible.' >&2
+    exit 2
+  fi
+fi
+if [[ -n "${GCS_SOURCE_STAGING_DIR:-}" && ! "$GCS_SOURCE_STAGING_DIR" =~ ^gs://[a-z0-9._-]+(/[a-zA-Z0-9._/-]+)?$ ]]; then
+  echo 'Chemin de dépôt des sources Cloud Build invalide.' >&2
+  exit 2
+fi
+
+if command -v gcloud >/dev/null 2>&1; then
+  GCLOUD=gcloud
+elif [[ -x "$HOME/google-cloud-sdk/bin/gcloud" ]]; then
+  GCLOUD="$HOME/google-cloud-sdk/bin/gcloud"
+else
+  echo 'gcloud introuvable.' >&2
+  exit 1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-BACKEND_DIR="$REPO_ROOT/backend-marketing"
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/feedplug-backend-deploy.XXXXXX")"
-SERVICE_JSON="$STAGING_DIR/service.json"
-ENV_FILE="$STAGING_DIR/current-env.yaml"
-IMAGE_TAG="oauth-$(date +%Y%m%d-%H%M%S)"
-IMAGE="gcr.io/$PROJECT_ID/$SERVICE:$IMAGE_TAG"
+REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse --verify --end-of-options "${SOURCE_REF}^{commit}")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/feedplug-backend-build.XXXXXX")"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+BUILD_DIR="$WORK_DIR/context"
+mkdir -p "$BUILD_DIR"
 
-cleanup() {
-  rm -rf "$STAGING_DIR"
-}
-trap cleanup EXIT
+git -C "$REPO_ROOT" ls-tree -r -z "$SOURCE_COMMIT" -- backend-marketing > "$WORK_DIR/tree"
+files=()
+shopt -s nocasematch
+while IFS=$'\t' read -r -d '' metadata file; do
+  relative="${file#backend-marketing/}"
+  case "/$relative" in
+    */.*|*/config.local.*|*/service.json|*/current-env.*|*/service-account*|*/service_account*|*/credentials*|*/secrets*|*/private-key*) continue ;;
+  esac
+  case "$relative" in
+    Dockerfile|package.json|package-lock.json|instrument.js|server-minimal.js) ;;
+    ai/*|config/*|data/*|domains/*|email/*|enrichment/*|ingestion/*|lib/*|optimization/*|performance/*|prisma/*|routes/*|rules/*|scoring/*|scripts/*|utils/*)
+      case "$relative" in
+        *.js|*.json|*.prisma|*.sh|*.sql|*.txt) ;;
+        *) continue ;;
+      esac
+      ;;
+    *) continue ;;
+  esac
+  if [[ ! "$metadata" =~ ^100(644|755)[[:space:]]blob[[:space:]] || ! "$relative" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+    echo "Entrée non régulière ou nom non autorisé dans le contexte : $relative" >&2
+    exit 1
+  fi
+  files+=("$file")
+done < "$WORK_DIR/tree"
+shopt -u nocasematch
 
-if command -v gcloud &>/dev/null; then
-  GCLOUD="gcloud"
-elif [ -x "$HOME/google-cloud-sdk/bin/gcloud" ]; then
-  GCLOUD="$HOME/google-cloud-sdk/bin/gcloud"
-elif [ -x "/Users/victorsoldet/google-cloud-sdk/bin/gcloud" ]; then
-  GCLOUD="/Users/victorsoldet/google-cloud-sdk/bin/gcloud"
-else
-  echo "❌ gcloud introuvable. Installe-le ou ajoute-le au PATH."
+if [[ "${#files[@]}" -eq 0 ]]; then
+  echo 'Le commit ne contient aucun fichier backend à construire.' >&2
   exit 1
 fi
+git -C "$REPO_ROOT" archive --format=tar "$SOURCE_COMMIT" "${files[@]}" | tar -xf - -C "$BUILD_DIR" --strip-components=1
+node --check "$BUILD_DIR/server-minimal.js"
 
-if ! command -v jq &>/dev/null; then
-  echo "❌ jq introuvable. Installe-le puis relance le script."
-  exit 1
-fi
-
-if ! command -v rsync &>/dev/null; then
-  echo "❌ rsync introuvable. Installe-le puis relance le script."
-  exit 1
-fi
-
-if [ ! -d "$BACKEND_DIR" ]; then
-  echo "❌ Dossier backend-marketing introuvable: $BACKEND_DIR"
-  exit 1
-fi
-
-echo "📦 Déploiement backend-marketing isolé"
-echo "   Projet : $PROJECT_ID"
-echo "   Région : $REGION"
-echo "   Service: $SERVICE"
-echo ""
-
-"$GCLOUD" config set project "$PROJECT_ID" --quiet >/dev/null || true
-
-echo "🔎 Récupération de la configuration live du service..."
-"$GCLOUD" run services describe "$SERVICE" \
-  --region="$REGION" \
-  --project="$PROJECT_ID" \
-  --format=json > "$SERVICE_JSON"
-
-SERVICE_URL="$(jq -r '.status.url // empty' "$SERVICE_JSON")"
-if [ -z "$SERVICE_URL" ]; then
-  echo "❌ Impossible de récupérer l'URL du service Cloud Run."
-  exit 1
-fi
-
-jq -r '
-  .spec.template.spec.containers[0].env[]?
-  | select(has("value"))
-  | "\(.name): \(.value | @json)"
-' "$SERVICE_JSON" > "$ENV_FILE"
-
-SECRET_BINDINGS="$(jq -r '
-  [
-    .spec.template.spec.containers[0].env[]?
-    | select(.valueFrom.secretKeyRef.name != null)
-    | "\(.name)=\(.valueFrom.secretKeyRef.name):\(.valueFrom.secretKeyRef.key // "latest")"
-  ] | join(",")
-' "$SERVICE_JSON")"
-
-if [ ! -s "$ENV_FILE" ]; then
-  echo "❌ Aucun env var live trouvé. Déploiement interrompu."
-  exit 1
-fi
-
-echo "🧪 Vérification locale de syntaxe..."
-node -c "$BACKEND_DIR/server-minimal.js" >/dev/null
-
-echo "📁 Préparation d'un package minimal dans $STAGING_DIR ..."
-rsync -a \
-  --exclude node_modules \
-  --exclude '.DS_Store' \
-  --exclude '.git' \
-  --exclude '*.log' \
-  "$BACKEND_DIR"/ "$STAGING_DIR"/
-
-cat > "$STAGING_DIR/.gcloudignore" <<'EOF'
+cat > "$BUILD_DIR/.gcloudignore" <<'EOF'
 .gcloudignore
-node_modules/
-.git/
-.DS_Store
-npm-debug.log
-docs/
-*.md
+.env*
+config.local.*
+service.json
+current-env.*
+service-account*
+service_account*
+credentials*
+secrets*
+private-key*
+*.pem
+*.key
+*.p12
+*.pfx
+*.tfstate*
+EOF
+cp "$BUILD_DIR/.gcloudignore" "$BUILD_DIR/.dockerignore"
+cat >> "$BUILD_DIR/.dockerignore" <<'EOF'
+.dockerignore
+**/.env*
+**/config.local.*
+**/service.json
+**/current-env.*
+**/service-account*
+**/service_account*
+**/credentials*
+**/secrets*
+**/private-key*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.tfstate*
 EOF
 
-cat > "$STAGING_DIR/.dockerignore" <<'EOF'
-node_modules/
-.git/
-.DS_Store
-npm-debug.log
-docs/
-*.md
-!SETUP_DATABASE.md
-!CONFIGURATION_FINALE.md
-!ETAT_CONFIGURATION.md
-EOF
-
-echo "🏗️  Build Cloud Build de l'image $IMAGE ..."
-"$GCLOUD" builds submit "$STAGING_DIR" \
-  --tag "$IMAGE" \
-  --project="$PROJECT_ID"
-
-echo "🚀 Déploiement Cloud Run en réutilisant la config live..."
-DEPLOY_ARGS=(
-  run deploy "$SERVICE"
-  --image "$IMAGE"
-  --region "$REGION"
-  --platform managed
-  --allow-unauthenticated
-  --port 8080
-  --memory "$MEMORY"
-  --cpu "$CPU"
-  --cpu-throttling
-  --max-instances "$MAX_INSTANCES"
-  --timeout "$TIMEOUT"
-  --min-instances "$MIN_INSTANCES"
-  --env-vars-file "$ENV_FILE"
-  --project "$PROJECT_ID"
-)
-
-if [ -n "$SECRET_BINDINGS" ]; then
-  DEPLOY_ARGS+=(--update-secrets "$SECRET_BINDINGS")
+IMAGE="$IMAGE_REPOSITORY/${SERVICE:-feedplug-backend-marketing}:${SOURCE_COMMIT:0:12}-$(date -u +%Y%m%d%H%M%S)-${WORK_DIR##*.}"
+BUILD_ARGS=(builds submit "$BUILD_DIR" --project="$PROJECT_ID" --region="$REGION" --quiet --tag="$IMAGE")
+if [[ -n "${GCS_SOURCE_STAGING_DIR:-}" ]]; then
+  BUILD_ARGS+=(--gcs-source-staging-dir="$GCS_SOURCE_STAGING_DIR")
 fi
+echo "Cloud Build : $SOURCE_COMMIT (${#files[@]} fichiers versionnés) dans $PROJECT_ID."
+"$GCLOUD" "${BUILD_ARGS[@]}"
+echo "Image construite : $IMAGE"
 
-"$GCLOUD" "${DEPLOY_ARGS[@]}"
-
-echo "🔀 Bascule du trafic vers la dernière révision..."
-"$GCLOUD" run services update-traffic "$SERVICE" \
-  --region="$REGION" \
-  --to-latest \
-  --project="$PROJECT_ID" >/dev/null
-
-LATEST_URL="$("$GCLOUD" run services describe "$SERVICE" \
-  --region="$REGION" \
-  --project="$PROJECT_ID" \
-  --format='value(status.url)')"
-
-LATEST_REVISION="$("$GCLOUD" run services describe "$SERVICE" \
-  --region="$REGION" \
-  --project="$PROJECT_ID" \
-  --format='value(status.latestReadyRevisionName)')"
-
-echo "🩺 Smoke tests..."
-curl -fsS "$LATEST_URL/health" >/dev/null
-curl -fsS "$LATEST_URL/api/v1/health" >/dev/null
-
-echo ""
-echo "✅ Déploiement terminé"
-echo "   Révision : $LATEST_REVISION"
-echo "   URL      : $LATEST_URL"
-echo "   Image    : $IMAGE"
-echo "   Note     : les env vars et secrets ont été repris depuis la config live."
+if [[ "$MODE" != --build-only ]]; then
+  DEPLOY_ARGS=(run services update "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --no-traffic --quiet)
+  if [[ "$MODE" == --deploy && -n "${CONTAINER:-}" ]]; then
+    DEPLOY_ARGS+=(--container="$CONTAINER")
+  fi
+  "$GCLOUD" "${DEPLOY_ARGS[@]}" --image="$IMAGE"
+  echo 'Révision créée sans trafic. Validez-la avant toute promotion explicite.'
+fi
