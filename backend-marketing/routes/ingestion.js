@@ -15,7 +15,7 @@
 const { checkPlanLimit, canUseFeature, countProductsForAccount } = require('../lib/plan-limits');
 const { checkSchedulerAuth } = require('../lib/scheduler-auth');
 const { isFeedDueForScheduledRun } = require('../lib/schedule-eligibility');
-const { safeFetch } = require('../lib/safe-url');
+const { downloadText, PREVIEW_LIMITS } = require('../lib/remote-download');
 const {
   createRevision,
   getRevisionById,
@@ -4029,21 +4029,11 @@ function registerIngestionRoutes(app, {
         return res.status(400).json({ message: 'csvUrl requis' });
       }
 
-      // Anti-SSRF : csvUrl provient de req.body → safeFetch valide l'URL et chaque
-      // redirection contre les adresses internes (metadata cloud, loopback…).
-      const fetchText = async (url) => {
-        const response = await safeFetch(url, { method: 'GET' });
-        if (!response.ok) {
-          throw new Error(`Erreur HTTP: ${response.status}`);
-        }
-        return await response.text();
-      };
-
-      const text = await fetchText(csvUrl);
+      const text = await downloadText(csvUrl, PREVIEW_LIMITS);
       const { parse } = require('csv-parse/sync');
     
       // Détecter automatiquement le délimiteur (virgule, tabulation ou pipe)
-      const firstLine = (text.split(/\r?\n/)[0] || '').trim();
+      const firstLine = text.split(/\r?\n/, 1)[0].trim();
       const hasTabs = firstLine.includes('\t');
       const hasPipes = firstLine.includes('|');
       const numColsComma = firstLine.split(',').length;

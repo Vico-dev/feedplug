@@ -3743,14 +3743,8 @@ async function fetchMarketingAuditFileItems(audit, input = {}) {
   if (!feedUrl) {
     throw new Error('URL de flux introuvable');
   }
-  // SSRF guard : on refuse les IP internes / metadata cloud — l'URL vient d'un
-  // formulaire prospect non authentifié.
-  const { safeFetch } = require('./lib/safe-url');
-  const response = await safeFetch(feedUrl);
-  if (!response.ok) {
-    throw new Error(`Erreur recuperation flux ${response.status}`);
-  }
-  const text = await response.text();
+  const { downloadText, PREVIEW_LIMITS } = require('./lib/remote-download');
+  const text = await downloadText(feedUrl, PREVIEW_LIMITS);
   const trimmed = text.trim();
   if (!trimmed) {
     throw new Error('Flux vide');

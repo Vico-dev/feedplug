@@ -11,7 +11,7 @@
 
 const crypto = require('crypto');
 const { Storage } = require('@google-cloud/storage');
-const { safeFetch } = require('../lib/safe-url');
+const { downloadBuffer, MAX_IMAGE_BYTES } = require('../lib/remote-download');
 
 /** Ids des modèles Imagen (edit = remplacement de fond). Génération texte→image = autre API. */
 const IMAGEN_EDIT_MODEL = 'imagen-3.0-capability-001';
@@ -203,17 +203,13 @@ async function downloadImageAsBase64(url, options = {}) {
     headers['Referer'] = referer.endsWith('/') ? referer : referer + '/';
     headers['Origin'] = referer.endsWith('/') ? referer.slice(0, -1) : referer;
   }
-  // safeFetch : garde anti-SSRF (schéma http/https, rejet des IP internes,
-  // redirections revalidées saut par saut).
-  const response = await safeFetch(url, { headers });
-  if (!response.ok) {
-    throw new Error(`Image inaccessible (${response.status}). Vérifiez que l'URL est publique ou que le serveur autorise les téléchargements.`);
+  try {
+    const { buffer, contentType } = await downloadBuffer(url, { headers, maxBytes: MAX_IMAGE_BYTES });
+    return { base64: buffer.toString('base64'), mimeType: (contentType || 'image/jpeg').split(';')[0].trim() };
+  } catch (error) {
+    if (!error.remoteStatus) throw error;
+    throw new Error(`Image inaccessible (${error.remoteStatus}). Vérifiez que l'URL est publique ou que le serveur autorise les téléchargements.`);
   }
-  const arrayBuffer = await response.arrayBuffer();
-  const buffer = Buffer.from(arrayBuffer);
-  const contentType = response.headers.get('content-type') || 'image/jpeg';
-  const base64 = buffer.toString('base64');
-  return { base64, mimeType: contentType.split(';')[0].trim() };
 }
 
 async function uploadGeneratedImageToGCS(imageBuffer, mimeType = 'image/png') {

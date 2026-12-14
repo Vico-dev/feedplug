@@ -1,112 +1,94 @@
-/**
- * Garde anti-SSRF pour les fetch sortants dont l'URL provient (directement ou
- * indirectement) d'un utilisateur : proxy d'images, génération lifestyle, etc.
- *
- * Politique :
- *  - schéma http/https uniquement ;
- *  - résolution DNS de l'hôte et rejet de toute adresse privée / loopback /
- *    link-local / réservée (bloque notamment le metadata GCP 169.254.169.254) ;
- *  - redirections suivies manuellement, chaque saut étant revalidé.
- */
-const dns = require('dns').promises;
-const net = require('net');
+const dns = require('node:dns').promises;
+const { BlockList, isIP } = require('node:net');
+const { Agent } = require('undici');
 
-function isPrivateIPv4(ip) {
-  const parts = ip.split('.').map((n) => Number(n));
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-    return true; // non parsable => considéré comme non sûr
-  }
-  const [a, b] = parts;
-  if (a === 0) return true; // "this network"
-  if (a === 10) return true; // privé
-  if (a === 127) return true; // loopback
-  if (a === 169 && b === 254) return true; // link-local (inclut metadata cloud)
-  if (a === 172 && b >= 16 && b <= 31) return true; // privé
-  if (a === 192 && b === 168) return true; // privé
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT (RFC 6598)
-  if (a === 192 && b === 0) return true; // 192.0.0.0/24 + 192.0.2.0/24 (doc/réservé)
-  if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
-  if (a >= 224) return true; // multicast + réservé
-  return false;
-}
+const blockedV4 = new BlockList();
+for (const [address, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+  ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 3],
+]) blockedV4.addSubnet(address, bits, 'ipv4');
 
-function isPrivateIPv6(ip) {
-  const lower = ip.toLowerCase();
-  if (lower === '::1' || lower === '::') return true; // loopback / unspecified
-  if (lower.startsWith('fe80')) return true; // link-local
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique local
-  const mapped = lower.match(/(?:::ffff:)(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIPv4(mapped[1]);
-  return false;
+const globalV6 = new BlockList();
+globalV6.addSubnet('2000::', 3, 'ipv6');
+const excludedV6 = new BlockList();
+for (const [address, bits] of [['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20]]) {
+  excludedV6.addSubnet(address, bits, 'ipv6');
 }
+const redirects = new Set([301, 302, 303, 307, 308]);
 
 function isPrivateIp(ip) {
-  const family = net.isIP(ip);
-  if (family === 4) return isPrivateIPv4(ip);
-  if (family === 6) return isPrivateIPv6(ip);
-  return true; // pas une IP reconnue => non sûr
+  const family = isIP(ip);
+  if (family === 4) return blockedV4.check(ip, 'ipv4');
+  if (family !== 6 || ip.includes('%')) return true;
+  const address = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
+  if (address.startsWith('::ffff:')) return blockedV4.check(address, 'ipv6');
+  return !globalV6.check(address, 'ipv6') || excludedV6.check(address, 'ipv6');
 }
 
-/**
- * Valide qu'une URL pointe vers un hôte public joignable en http/https.
- * Lève une erreur explicite sinon. Renvoie l'objet URL parsé.
- */
-async function assertPublicHttpUrl(rawUrl) {
-  let parsed;
-  try {
-    parsed = new URL(String(rawUrl));
-  } catch {
-    throw new Error('URL invalide');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('Schéma URL non autorisé');
-  }
-  const host = parsed.hostname;
-  if (!host) {
-    throw new Error('URL sans hôte');
-  }
-  // Hôte fourni sous forme d'IP littérale : contrôle direct.
-  if (net.isIP(host)) {
-    if (isPrivateIp(host)) {
-      throw new Error('Adresse IP non autorisée');
-    }
-    return parsed;
-  }
-  // Hôte sous forme de nom : on résout et on rejette si une adresse est interne.
+function parsePublicUrl(rawUrl) {
+  let url;
+  try { url = new URL(String(rawUrl)); }
+  catch { throw new Error('URL invalide'); }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Schéma URL non autorisé');
+  if (url.username || url.password) throw new Error('Identifiants intégrés à l’URL non autorisés');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) && isPrivateIp(host)) throw new Error('Adresse IP non autorisée');
+  return { url, host };
+}
+
+async function publicAddresses(host) {
   let addresses;
-  try {
-    addresses = await dns.lookup(host, { all: true });
-  } catch {
-    throw new Error('Hôte introuvable');
+  try { addresses = await dns.lookup(host, { all: true }); }
+  catch { throw new Error('Hôte introuvable'); }
+  if (!addresses.length) throw new Error('Hôte introuvable');
+  if (addresses.some(({ address, family }) => isIP(address) !== family || isPrivateIp(address))) {
+    throw new Error('Hôte non autorisé (adresse interne)');
   }
-  if (!addresses || addresses.length === 0) {
-    throw new Error('Hôte introuvable');
-  }
-  for (const { address } of addresses) {
-    if (isPrivateIp(address)) {
-      throw new Error('Hôte non autorisé (adresse interne)');
-    }
-  }
-  return parsed;
+  return addresses;
 }
 
-/**
- * fetch() avec garde anti-SSRF : valide l'URL initiale puis chaque redirection.
- * Signature compatible avec fetch (mêmes options), `redirect` est forcé en manuel.
- */
+function lookupPublicHost(host, options, callback) {
+  publicAddresses(host).then(addresses => {
+    const matches = options.family ? addresses.filter(entry => entry.family === options.family) : addresses;
+    if (!matches.length) callback(new Error('Famille d’adresse indisponible'));
+    else if (options.all) callback(null, matches);
+    else callback(null, matches[0].address, matches[0].family);
+  }, callback);
+}
+
+const dispatcher = new Agent({
+  connect: { lookup: lookupPublicHost, timeout: 10_000 },
+  autoSelectFamily: true,
+});
+
+async function assertPublicHttpUrl(rawUrl) {
+  const { url, host } = parsePublicUrl(rawUrl);
+  if (!isIP(host)) await publicAddresses(host);
+  return url;
+}
+
 async function safeFetch(rawUrl, options = {}) {
   const { maxRedirects = 5, ...fetchOptions } = options;
-  let currentUrl = String(rawUrl);
+  const { url } = parsePublicUrl(rawUrl);
+  const method = String(fetchOptions.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') throw new Error('Méthode de téléchargement non autorisée');
+  const headers = new Headers(fetchOptions.headers);
+  headers.delete('host');
+  const signal = fetchOptions.signal || AbortSignal.timeout(60_000);
+  let current = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    await assertPublicHttpUrl(currentUrl);
-    const response = await fetch(currentUrl, { ...fetchOptions, redirect: 'manual' });
-    const status = response.status;
+    const response = await fetch(current, { ...fetchOptions, method, headers, signal, dispatcher, redirect: 'manual' });
     const location = response.headers.get('location');
-    if (status >= 300 && status < 400 && location) {
-      currentUrl = new URL(location, currentUrl).toString();
-      continue;
+    if (!redirects.has(response.status) || !location) return response;
+    void response.body?.cancel().catch(() => undefined);
+    if (hop === maxRedirects) break;
+    const next = parsePublicUrl(new URL(location, current)).url;
+    if (next.origin !== current.origin) {
+      for (const name of ['authorization', 'cookie', 'proxy-authorization']) headers.delete(name);
     }
-    return response;
+    current = next;
   }
   throw new Error('Trop de redirections');
 }

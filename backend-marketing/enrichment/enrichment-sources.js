@@ -4,8 +4,7 @@
  */
 
 const crypto = require('crypto');
-const { DEFAULT_FETCH_TIMEOUT_MS } = require('../lib/resilience');
-const { safeFetch } = require('../lib/safe-url');
+const { downloadText, PREVIEW_LIMITS } = require('../lib/remote-download');
 const { createRevision } = require('../lib/revisions');
 
 async function resolveCsvUrl(config, storage) {
@@ -28,21 +27,6 @@ async function resolveCsvUrl(config, storage) {
     }
   }
   return config.csvUrl || config.csvurl;
-}
-
-async function fetchText(url, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS) {
-  // Anti-SSRF : url dérivée de la config utilisateur → safeFetch valide l'hôte
-  // (rejet des adresses internes) et revalide chaque redirection.
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let res;
-  try {
-    res = await safeFetch(url, { method: 'GET', signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-  if (!res.ok) throw new Error(`Fetch failed: ${res.status}`);
-  return await res.text();
 }
 
 /**
@@ -142,7 +126,7 @@ async function applyEnrichmentSources(prisma, feedId, accountId, storage = null)
         continue;
       }
 
-      const text = await fetchText(csvUrl);
+      const text = await downloadText(csvUrl, PREVIEW_LIMITS);
       const records = parseCsv(text);
       const lookup = buildLookupIndex(records, joinColumn, mapping);
 
