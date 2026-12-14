@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import createMiddleware from 'next-intl/middleware';
-import { routing } from './src/i18n/routing';
+import { routing } from './i18n/routing';
 
 const ACCESS_COOKIE = 'fp_access_token';
 const REFRESH_COOKIE = 'fp_refresh_token';
@@ -165,8 +165,9 @@ function isLocalDevHost(hostname: string) {
 
 // next-intl
 const intlMiddleware = createMiddleware(routing);
+const auditIntlMiddleware = createMiddleware({ ...routing, localeDetection: false });
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const hostHeader = request.headers.get('host') || '';
   const hostname = hostHeader.split(':')[0] || '';
   const port = hostHeader.includes(':') ? hostHeader.split(':')[1] : '';
@@ -427,6 +428,9 @@ export function middleware(request: NextRequest) {
   }
 
   if (isMarketingDomain) {
+    if (/^\/audit-flux(?:\/|$)/.test(pathnameWithoutLocale)) {
+      return applyFrameHeaders(auditIntlMiddleware(request), false);
+    }
     return applyFrameHeaders(intlMiddleware(request), false);
   }
 

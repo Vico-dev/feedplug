@@ -11,17 +11,16 @@ vi.mock("next-intl/middleware", () => ({
 // routing.ts tire next-intl/navigation → next/navigation (ESM mal résolu en
 // test). Le middleware ne se sert de `routing` que comme argument du
 // createMiddleware mocké ci-dessus : un stub suffit.
-vi.mock("../i18n/routing", () => ({ routing: {} }));
-vi.mock("@/i18n/routing", () => ({ routing: {} }));
+vi.mock("./i18n/routing", () => ({ routing: {} }));
 
-const { middleware } = await import("../middleware");
+const { proxy } = await import("./proxy");
 
 function run(host: string, path: string, query = "") {
   const url = `https://${host}${path}${query ? `?${query}` : ""}`;
   const req = new NextRequest(new URL(url), {
     headers: { host },
   });
-  const res = middleware(req);
+  const res = proxy(req);
   const status = res.status;
   const location = res.headers.get("location");
   const rewrite = res.headers.get("x-middleware-rewrite");

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { ArrowRight, CheckCircle2, ChevronLeft, Gauge, Link2, ShieldCheck, Sparkles } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import TurnstileWidget from "@/components/auth/turnstile-widget";
+import { auditErrorMessage, auditTranslator, type AuditTranslate } from "@/lib/marketing-audit-locale";
 import {
   createMarketingAudit,
   type MarketingAuditChannel,
@@ -22,84 +23,87 @@ type SourceOption = {
   inputPlaceholder: string;
 };
 
-const CHANNEL_OPTIONS: Array<{ value: MarketingAuditChannel; label: string }> = [
-  { value: "google_shopping", label: "Google Shopping" },
-  { value: "meta_ads", label: "Meta Ads" },
-  { value: "amazon", label: "Amazon" },
-  { value: "marketplaces", label: "Marketplaces" },
-  { value: "chatgpt", label: "ChatGPT / IA" },
-];
+function getAuditFormChoices(t: AuditTranslate) {
+  const channelOptions: Array<{ value: MarketingAuditChannel; label: string }> = [
+    { value: "google_shopping", label: "Google Shopping" },
+    { value: "meta_ads", label: "Meta Ads" },
+    { value: "amazon", label: "Amazon" },
+    { value: "marketplaces", label: "Marketplaces" },
+    { value: "chatgpt", label: t("ChatGPT / IA", "ChatGPT / AI") },
+  ];
 
-const SOURCE_OPTIONS: SourceOption[] = [
-  {
-    id: "shopify",
-    label: "Shopify",
-    connectorType: "SHOPIFY",
-    description: "Connexion OAuth immediate pour auditer la vraie structure catalogue.",
-    inputLabel: "URL de la boutique",
-    inputPlaceholder: "https://ma-boutique.com",
-  },
-  {
-    id: "prestashop",
-    label: "PrestaShop",
-    connectorType: "PRESTASHOP",
-    description: "On identifie la boutique puis on reprend la connexion technique dans l’audit.",
-    inputLabel: "URL de la boutique",
-    inputPlaceholder: "https://ma-boutique.com",
-  },
-  {
-    id: "woocommerce",
-    label: "WooCommerce",
-    connectorType: "OTHER",
-    description: "Pour un catalogue WordPress / WooCommerce.",
-    inputLabel: "URL de la boutique",
-    inputPlaceholder: "https://ma-boutique.com",
-  },
-  {
-    id: "magento",
-    label: "Magento / Adobe Commerce",
-    connectorType: "OTHER",
-    description: "Pour une source catalogue Adobe Commerce ou Magento.",
-    inputLabel: "URL de la boutique",
-    inputPlaceholder: "https://ma-boutique.com",
-  },
-  {
-    id: "gmc",
-    label: "Google Merchant Center",
-    connectorType: "GMC",
-    description: "Connexion OAuth pour exploiter les vraies donnees Merchant Center.",
-    inputLabel: "Merchant ID",
-    inputPlaceholder: "123456789",
-  },
-  {
-    id: "csv",
-    label: "Fichier CSV / XML",
-    connectorType: "CSV",
-    description: "Pour un flux exporte ou un fichier genere par votre stack.",
-    inputLabel: "URL du flux",
-    inputPlaceholder: "https://ma-boutique.com/feed.xml",
-  },
-  {
-    id: "custom",
-    label: "PIM / ERP / custom",
-    connectorType: "OTHER",
-    description: "Pour un PIM, ERP ou connecteur interne.",
-    inputLabel: "URL boutique ou reference source",
-    inputPlaceholder: "https://ma-boutique.com ou nom du systeme",
-  },
-];
+  const sourceOptions: SourceOption[] = [
+    {
+      id: "shopify",
+      label: "Shopify",
+      connectorType: "SHOPIFY",
+      description: t("Connexion OAuth immediate pour auditer la vraie structure catalogue.", "Connect securely to audit your actual Shopify catalog."),
+      inputLabel: t("URL de la boutique", "Store URL"),
+      inputPlaceholder: t("https://ma-boutique.com", "https://your-store.example"),
+    },
+    {
+      id: "prestashop",
+      label: "PrestaShop",
+      connectorType: "PRESTASHOP",
+      description: t("On identifie la boutique puis on reprend la connexion technique dans l’audit.", "Enter your store URL now and finish connecting it from your audit page."),
+      inputLabel: t("URL de la boutique", "Store URL"),
+      inputPlaceholder: t("https://ma-boutique.com", "https://your-store.example"),
+    },
+    {
+      id: "woocommerce",
+      label: "WooCommerce",
+      connectorType: "OTHER",
+      description: t("Pour un catalogue WordPress / WooCommerce.", "For a WordPress or WooCommerce catalog."),
+      inputLabel: t("URL de la boutique", "Store URL"),
+      inputPlaceholder: t("https://ma-boutique.com", "https://your-store.example"),
+    },
+    {
+      id: "magento",
+      label: "Magento / Adobe Commerce",
+      connectorType: "OTHER",
+      description: t("Pour une source catalogue Adobe Commerce ou Magento.", "For an Adobe Commerce or Magento catalog."),
+      inputLabel: t("URL de la boutique", "Store URL"),
+      inputPlaceholder: t("https://ma-boutique.com", "https://your-store.example"),
+    },
+    {
+      id: "gmc",
+      label: "Google Merchant Center",
+      connectorType: "GMC",
+      description: t("Connexion OAuth pour exploiter les vraies donnees Merchant Center.", "Connect securely to audit your Merchant Center data."),
+      inputLabel: "Merchant ID",
+      inputPlaceholder: "123456789",
+    },
+    {
+      id: "csv",
+      label: t("Fichier CSV / XML", "CSV / XML file"),
+      connectorType: "CSV",
+      description: t("Pour un flux exporte ou un fichier genere par votre stack.", "For an exported feed or a file generated by your system."),
+      inputLabel: t("URL du flux", "Feed URL"),
+      inputPlaceholder: t("https://ma-boutique.com/feed.xml", "https://your-store.example/feed.xml"),
+    },
+    {
+      id: "custom",
+      label: "PIM / ERP / custom",
+      connectorType: "OTHER",
+      description: t("Pour un PIM, ERP ou connecteur interne.", "For a PIM, ERP or internal connector."),
+      inputLabel: t("URL boutique ou reference source", "Store URL or source reference"),
+      inputPlaceholder: t("https://ma-boutique.com ou nom du systeme", "https://your-store.example or system name"),
+    },
+  ];
 
-const CATALOG_SIZE_OPTIONS = [
-  { value: 150, label: "Moins de 200 produits" },
-  { value: 750, label: "200 a 1 000 produits" },
-  { value: 3500, label: "1 000 a 5 000 produits" },
-  { value: 12000, label: "Plus de 5 000 produits" },
-];
+  const catalogSizeOptions = [
+    { value: 150, label: t("Moins de 200 produits", "Fewer than 200 products") },
+    { value: 750, label: t("200 a 1 000 produits", "200 to 1,000 products") },
+    { value: 3500, label: t("1 000 a 5 000 produits", "1,000 to 5,000 products") },
+    { value: 12000, label: t("Plus de 5 000 produits", "More than 5,000 products") },
+  ];
 
-const STEPS = [
-  { id: 1, title: "Votre flux", caption: "Source catalogue et email pour recevoir le diagnostic." },
-  { id: 2, title: "Vos priorites", caption: "Canaux a regarder et contact (optionnel)." },
-];
+  const steps = [
+    { id: 1, title: t("Votre flux", "Your feed"), caption: t("Source catalogue et email pour recevoir le diagnostic.", "Catalog source and email address for your audit.") },
+    { id: 2, title: t("Vos priorites", "Your priorities"), caption: t("Canaux a regarder et contact (optionnel).", "Channels to review and optional contact details.") },
+  ];
+  return { channelOptions, sourceOptions, catalogSizeOptions, steps };
+}
 
 const initialForm = {
   firstName: "",
@@ -143,6 +147,9 @@ function Field({
 
 export default function AuditFluxPage() {
   const locale = useLocale();
+  const localePrefix = locale === "fr" ? "" : `/${locale}`;
+  const t = auditTranslator(locale);
+  const { channelOptions, sourceOptions, catalogSizeOptions, steps } = getAuditFormChoices(t);
   const router = useRouter();
   const searchParams = useSearchParams();
   const [step, setStep] = useState(1);
@@ -164,7 +171,7 @@ export default function AuditFluxPage() {
     email: (searchParams.get("email") || "").trim(),
   }));
 
-  const selectedSource = SOURCE_OPTIONS.find((option) => option.id === form.sourceId) || SOURCE_OPTIONS[0];
+  const selectedSource = sourceOptions.find((option) => option.id === form.sourceId) || sourceOptions[0];
   // Friction minimale : on ne demande que la source du flux + un email pour
   // envoyer le diagnostic. Les coordonnees (entreprise, fonction, nom) sont
   // optionnelles et collectees en aval, jamais comme barriere au resultat.
@@ -175,7 +182,7 @@ export default function AuditFluxPage() {
 
   const nextStep = () => {
     if (step === 1 && !stepOneValid) {
-      setError("Indiquez votre source de flux (URL ou Merchant ID) et un email valide pour recevoir le diagnostic.");
+      setError(t("Indiquez votre source de flux (URL ou Merchant ID) et un email valide pour recevoir le diagnostic.", "Enter your feed source (URL or Merchant ID) and a valid email address to receive your audit."));
       return;
     }
     setError("");
@@ -201,13 +208,17 @@ export default function AuditFluxPage() {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (step === 1) {
+      nextStep();
+      return;
+    }
     if (!canSubmit) return;
 
     setSubmitting(true);
     setError("");
 
     if (captchaEnabled && !captchaToken) {
-      setError("Merci de valider la verification anti-spam avant d'envoyer votre demande.");
+      setError(t("Merci de valider la verification anti-spam avant d'envoyer votre demande.", "Complete the anti-spam check before submitting your request."));
       setSubmitting(false);
       return;
     }
@@ -217,7 +228,7 @@ export default function AuditFluxPage() {
       // Fallback de courtoisie : si le prospect n'a pas renseigne son nom
       // (champ optionnel), on derive un libelle depuis l'email pour garder
       // la creation d'audit fonctionnelle cote service.
-      const emailLocalPart = form.email.trim().split("@")[0] || "Prospect";
+      const emailLocalPart = form.email.trim().split("@")[0];
       const audit = await createMarketingAudit({
         firstName: form.firstName.trim() || emailLocalPart,
         lastName: form.lastName.trim(),
@@ -236,14 +247,12 @@ export default function AuditFluxPage() {
         captchaToken: captchaToken || undefined,
         formStartedAt,
       });
-      router.push(`/${locale}/audit-flux/${audit.shareToken}?new=1`);
+      router.push(`${localePrefix}/audit-flux/${encodeURIComponent(audit.shareToken)}?new=1`);
     } catch (submissionError) {
-      setError(submissionError instanceof Error ? submissionError.message : "Impossible de creer l audit.");
+      setError(auditErrorMessage(submissionError, locale, t("Impossible de créer l’audit. Réessayez.", "Could not create the audit. Try again.")));
+    } finally {
       setSubmitting(false);
-      return;
     }
-
-    setSubmitting(false);
   };
 
   return (
@@ -254,13 +263,13 @@ export default function AuditFluxPage() {
           <div style={{ maxWidth: 1180, margin: "0 auto" }}>
             <div style={{ maxWidth: 760, marginBottom: 28 }}>
               <p style={{ margin: "0 0 12px", fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#2A6FE8" }}>
-                Audit de flux gratuit
+                {t("Audit de flux gratuit", "Free feed audit")}
               </p>
               <h1 style={{ margin: "0 0 14px", fontSize: "clamp(36px, 5vw, 58px)", lineHeight: 1.02, letterSpacing: "-0.05em", color: "var(--ink)" }}>
-                Recevez le diagnostic de votre flux produit, gratuitement.
+                {t("Recevez le diagnostic de votre flux produit, gratuitement.", "Get a free audit of your product feed.")}
               </h1>
               <p style={{ margin: 0, fontSize: 18, lineHeight: 1.75, color: "var(--ink-2)" }}>
-                Indiquez votre source catalogue (Shopify, Google Merchant Center, flux CSV…) et l’email où recevoir votre diagnostic. FeedPlug analyse la qualité technique de votre flux et les blocages qui empêchent vos produits d’être diffusés.
+                {t("Indiquez votre source catalogue (Shopify, Google Merchant Center, flux CSV…) et l’email où recevoir votre diagnostic. FeedPlug analyse la qualité technique de votre flux et les blocages qui empêchent vos produits d’être diffusés.", "Enter your catalog source (Shopify, Google Merchant Center or a CSV feed) and your email address. FeedPlug checks your feed quality and spots issues that prevent your products from being listed.")}
               </p>
             </div>
 
@@ -273,8 +282,8 @@ export default function AuditFluxPage() {
               }}
             >
               {[
-                "Sans carte bancaire",
-                "Sans engagement",
+                t("Sans carte bancaire", "No credit card required"),
+                t("Sans engagement", "No commitment"),
                 "5 min",
               ].map((item) => (
                 <div
@@ -295,7 +304,7 @@ export default function AuditFluxPage() {
             </div>
 
             <div style={{ display: "grid", gap: 24, gridTemplateColumns: "minmax(0, 1.25fr) minmax(320px, 0.75fr)", alignItems: "start" }}>
-              <form onSubmit={handleSubmit} style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 32, padding: 28, boxShadow: "0 24px 60px rgba(15,23,42,0.08)" }}>
+              <form noValidate onSubmit={handleSubmit} style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 32, padding: 28, boxShadow: "0 24px 60px rgba(15,23,42,0.08)" }}>
                 {/*
                   Honeypot historique retiré : les gestionnaires de mots de passe
                   (Dashlane, 1Password) remplissaient le champ caché même hors-écran
@@ -303,7 +312,7 @@ export default function AuditFluxPage() {
                   1) + rate limiter backend + risk assessment couvrent déjà les bots.
                 */}
                 <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(2, minmax(0, 1fr))", marginBottom: 28 }}>
-                  {STEPS.map((item) => {
+                  {steps.map((item) => {
                     const active = item.id === step;
                     const done = item.id < step;
                     return (
@@ -323,13 +332,13 @@ export default function AuditFluxPage() {
                 {step === 1 ? (
                   <section>
                     <div style={{ marginBottom: 20 }}>
-                      <h2 style={{ margin: "0 0 8px", fontSize: 24, color: "var(--ink)" }}>Quelle est la source de votre flux ?</h2>
+                      <h2 style={{ margin: "0 0 8px", fontSize: 24, color: "var(--ink)" }}>{t("Quelle est la source de votre flux ?", "What is your feed source?")}</h2>
                       <p style={{ margin: 0, fontSize: 15, lineHeight: 1.7, color: "var(--ink-3)" }}>
-                        On capte la source réelle du catalogue pour brancher l’audit sur vos vraies données.
+                        {t("On capte la source réelle du catalogue pour brancher l’audit sur vos vraies données.", "Choose the source of the catalog you want to audit.")}
                       </p>
                     </div>
                     <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", marginBottom: 20 }}>
-                      {SOURCE_OPTIONS.map((option) => {
+                      {sourceOptions.map((option) => {
                         const selected = option.id === form.sourceId;
                         return (
                           <button
@@ -360,22 +369,22 @@ export default function AuditFluxPage() {
                         onChange={(value) => setForm((current) => ({ ...current, sourceValue: value }))}
                       />
                       <label style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>Taille approximative du catalogue</span>
+                        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>{t("Taille approximative du catalogue", "Approximate catalog size")}</span>
                         <select
                           value={String(form.catalogSize)}
                           onChange={(event) => setForm((current) => ({ ...current, catalogSize: Number(event.target.value) }))}
                           style={{ minHeight: 52, borderRadius: 16, border: "1px solid var(--line-strong)", padding: "0 16px", fontSize: 15, color: "var(--ink)", background: "#fff" }}
                         >
-                          {CATALOG_SIZE_OPTIONS.map((option) => (
+                          {catalogSizeOptions.map((option) => (
                             <option key={option.value} value={option.value}>{option.label}</option>
                           ))}
                         </select>
                       </label>
                       <Field
-                        label="Email (pour recevoir le diagnostic)"
+                        label={t("Email (pour recevoir le diagnostic)", "Email address for your audit")}
                         value={form.email}
                         type="email"
-                        placeholder="vous@votre-boutique.com"
+                        placeholder={t("vous@votre-boutique.com", "you@your-store.example")}
                         onChange={(value) => setForm((current) => ({ ...current, email: value }))}
                       />
                     </div>
@@ -391,9 +400,9 @@ export default function AuditFluxPage() {
                         }}
                       >
                         <div style={{ marginBottom: 10, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--ink-2)" }}>
-                          Verification anti-spam
+                          {t("Verification anti-spam", "Anti-spam verification")}
                         </div>
-                        <TurnstileWidget siteKey={turnstileSiteKey} onTokenChange={setCaptchaToken} />
+                        <TurnstileWidget siteKey={turnstileSiteKey} language={locale} onTokenChange={setCaptchaToken} />
                       </div>
                     ) : null}
                   </section>
@@ -402,16 +411,16 @@ export default function AuditFluxPage() {
                 {step === 2 ? (
                   <section>
                     <div style={{ marginBottom: 20 }}>
-                      <h2 style={{ margin: "0 0 8px", fontSize: 24, color: "var(--ink)" }}>Que faut-il auditer en priorite ?</h2>
+                      <h2 style={{ margin: "0 0 8px", fontSize: 24, color: "var(--ink)" }}>{t("Que faut-il auditer en priorite ?", "What should we audit first?")}</h2>
                       <p style={{ margin: 0, fontSize: 15, lineHeight: 1.7, color: "var(--ink-3)" }}>
-                        On prépare l’analyse technique du flux sur les canaux qui comptent pour vous.
+                        {t("On prépare l’analyse technique du flux sur les canaux qui comptent pour vous.", "We’ll check your feed against the requirements of the channels you select.")}
                       </p>
                     </div>
 
                     <div style={{ marginBottom: 24 }}>
-                      <div style={{ marginBottom: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>Canaux a regarder en priorite</div>
+                      <div style={{ marginBottom: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>{t("Canaux a regarder en priorite", "Priority channels")}</div>
                       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                        {CHANNEL_OPTIONS.map((channel) => {
+                        {channelOptions.map((channel) => {
                           const selected = form.targetChannels.includes(channel.value);
                           return (
                             <button
@@ -438,23 +447,23 @@ export default function AuditFluxPage() {
                     </div>
 
                     <div style={{ marginBottom: 8 }}>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)", marginBottom: 4 }}>Vos coordonnees (optionnel)</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)", marginBottom: 4 }}>{t("Vos coordonnees (optionnel)", "Your contact details (optional)")}</div>
                       <p style={{ margin: "0 0 14px", fontSize: 13, lineHeight: 1.6, color: "var(--ink-3)" }}>
-                        Pour personnaliser le diagnostic et reprendre contact si vous le souhaitez. Aucun de ces champs n’est obligatoire.
+                        {t("Pour personnaliser le diagnostic et reprendre contact si vous le souhaitez. Aucun de ces champs n’est obligatoire.", "Add any details you’d like us to use to personalize the audit or follow up.")}
                       </p>
                       <div style={{ display: "grid", gap: 16, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-                        <Field label="Prenom (optionnel)" value={form.firstName} onChange={(value) => setForm((current) => ({ ...current, firstName: value }))} />
-                        <Field label="Nom (optionnel)" value={form.lastName} onChange={(value) => setForm((current) => ({ ...current, lastName: value }))} />
-                        <Field label="Entreprise (optionnel)" value={form.company} onChange={(value) => setForm((current) => ({ ...current, company: value }))} />
-                        <Field label="Fonction (optionnel)" value={form.jobTitle} onChange={(value) => setForm((current) => ({ ...current, jobTitle: value }))} />
-                        <Field label="Telephone (optionnel)" value={form.phone} type="tel" placeholder="+33 6 12 34 56 78" onChange={(value) => setForm((current) => ({ ...current, phone: value }))} />
+                        <Field label={t("Prenom (optionnel)", "First name (optional)")} value={form.firstName} onChange={(value) => setForm((current) => ({ ...current, firstName: value }))} />
+                        <Field label={t("Nom (optionnel)", "Last name (optional)")} value={form.lastName} onChange={(value) => setForm((current) => ({ ...current, lastName: value }))} />
+                        <Field label={t("Entreprise (optionnel)", "Company (optional)")} value={form.company} onChange={(value) => setForm((current) => ({ ...current, company: value }))} />
+                        <Field label={t("Fonction (optionnel)", "Job title (optional)")} value={form.jobTitle} onChange={(value) => setForm((current) => ({ ...current, jobTitle: value }))} />
+                        <Field label={t("Telephone (optionnel)", "Phone (optional)")} value={form.phone} type="tel" placeholder={t("+33 6 12 34 56 78", "+1 202 555 0100")} onChange={(value) => setForm((current) => ({ ...current, phone: value }))} />
                       </div>
                     </div>
                   </section>
                 ) : null}
 
                 {error ? (
-                  <div style={{ marginTop: 22, padding: "14px 16px", borderRadius: 16, background: "var(--danger-bg)", border: "1px solid #fecaca", color: "var(--danger)", fontSize: 14 }}>
+                  <div role="alert" style={{ marginTop: 22, padding: "14px 16px", borderRadius: 16, background: "var(--danger-bg)", border: "1px solid #fecaca", color: "var(--danger)", fontSize: 14 }}>
                     {error}
                   </div>
                 ) : null}
@@ -464,31 +473,31 @@ export default function AuditFluxPage() {
                     {step > 1 ? (
                       <button type="button" onClick={previousStep} style={{ minHeight: 50, padding: "0 18px", borderRadius: 16, border: "1px solid var(--line-strong)", background: "#fff", color: "var(--ink)", fontSize: 15, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
                         <ChevronLeft size={16} />
-                        Retour
+                        {t("Retour", "Back")}
                       </button>
                     ) : null}
 
                     {step < 2 ? (
-                      <button type="button" onClick={nextStep} style={{ minHeight: 50, padding: "0 20px", borderRadius: 16, border: "none", background: "var(--ink)", color: "#fff", fontSize: 15, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
-                        Continuer
+                      <button key="next-step" type="button" onClick={nextStep} style={{ minHeight: 50, padding: "0 20px", borderRadius: 16, border: "none", background: "var(--ink)", color: "#fff", fontSize: 15, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+                        {t("Continuer", "Continue")}
                         <ArrowRight size={16} />
                       </button>
                     ) : (
-                      <button type="submit" disabled={!canSubmit} style={{ minHeight: 50, padding: "0 20px", borderRadius: 16, border: "none", background: "var(--ink)", color: "#fff", fontSize: 15, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 10, cursor: canSubmit ? "pointer" : "not-allowed", opacity: canSubmit ? 1 : 0.6 }}>
-                        {submitting ? "Creation..." : "Recevoir mon diagnostic"}
+                      <button key="submit-audit" type="submit" disabled={!canSubmit} style={{ minHeight: 50, padding: "0 20px", borderRadius: 16, border: "none", background: "var(--ink)", color: "#fff", fontSize: 15, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 10, cursor: canSubmit ? "pointer" : "not-allowed", opacity: canSubmit ? 1 : 0.6 }}>
+                        {submitting ? t("Creation...", "Submitting…") : t("Recevoir mon diagnostic", "Get my audit")}
                         <ArrowRight size={16} />
                       </button>
                     )}
                   </div>
 
-                  <Link href={`/${locale}`} style={{ color: "var(--ink-3)", textDecoration: "none", fontSize: 14 }}>
-                    Retour au site
+                  <Link href={localePrefix || "/"} style={{ color: "var(--ink-3)", textDecoration: "none", fontSize: 14 }}>
+                    {t("Retour au site", "Back to the home page")}
                   </Link>
                 </div>
 
                 {/* Réassurance sous le CTA principal */}
                 <p style={{ margin: "16px 0 0", fontSize: 13, fontWeight: 600, color: "var(--ink-3)" }}>
-                  Sans carte bancaire · Sans engagement · 5 min
+                  {t("Sans carte bancaire · Sans engagement · 5 min", "No credit card required · No commitment · 5 min")}
                 </p>
               </form>
 
@@ -496,34 +505,34 @@ export default function AuditFluxPage() {
                 <div style={{ background: "var(--ink)", color: "#fff", borderRadius: 28, padding: 24 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
                     <CheckCircle2 size={18} />
-                    <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>Diagnostic gratuit</span>
+                    <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>{t("Diagnostic gratuit", "Free audit")}</span>
                   </div>
-                  <h3 style={{ margin: "0 0 10px", fontSize: 24, lineHeight: 1.15, color: "#fff" }}>Recevez votre diagnostic de flux, sans engagement.</h3>
+                  <h3 style={{ margin: "0 0 10px", fontSize: 24, lineHeight: 1.15, color: "#fff" }}>{t("Recevez votre diagnostic de flux, sans engagement.", "Get your feed audit with no commitment.")}</h3>
                   <p style={{ margin: 0, fontSize: 14, lineHeight: 1.75, color: "rgba(255,255,255,0.74)" }}>
-                    On analyse la qualité technique de votre flux et sa diffusabilité, puis on vous remonte les blocages prioritaires à corriger.
+                    {t("On analyse la qualité technique de votre flux et sa diffusabilité, puis on vous remonte les blocages prioritaires à corriger.", "We check your feed quality and listing eligibility, then show you the issues to fix first.")}
                   </p>
                 </div>
 
                 {[
                   {
                     icon: <Gauge size={18} />,
-                    title: "Un score clair",
-                    text: "Une note sur 100 et le détail par dimension : couverture, qualité produit, conformité canal.",
+                    title: t("Un score clair", "A clear score"),
+                    text: t("Une note sur 100 et le détail par dimension : couverture, qualité produit, conformité canal.", "Get a score out of 100 with a breakdown by data coverage, product quality and channel requirements."),
                   },
                   {
                     icon: <Sparkles size={18} />,
-                    title: "Vos blocages prioritaires",
-                    text: "Le top des problèmes qui empêchent vos produits d’être diffusés, classés par impact.",
+                    title: t("Vos blocages prioritaires", "Issues to fix first"),
+                    text: t("Le top des problèmes qui empêchent vos produits d’être diffusés, classés par impact.", "See what prevents products from being listed, ordered by impact."),
                   },
                   {
                     icon: <Link2 size={18} />,
-                    title: "Sur vos vraies donnees",
-                    text: "Connectez Shopify, Google Merchant Center ou un flux : l’audit s’appuie sur votre catalogue réel.",
+                    title: t("Sur vos vraies donnees", "Based on your catalog"),
+                    text: t("Connectez Shopify, Google Merchant Center ou un flux : l’audit s’appuie sur votre catalogue réel.", "Connect Shopify, Google Merchant Center or a feed to audit your actual catalog."),
                   },
                   {
                     icon: <ShieldCheck size={18} />,
-                    title: "Sans engagement",
-                    text: "Pas de carte bancaire, pas d’abonnement. Vous repartez avec votre diagnostic.",
+                    title: t("Sans engagement", "No commitment"),
+                    text: t("Pas de carte bancaire, pas d’abonnement. Vous repartez avec votre diagnostic.", "Get your audit without a credit card or subscription."),
                   },
                 ].map((item) => (
                   <div key={item.title} style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 24, padding: 22 }}>
