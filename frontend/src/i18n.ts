@@ -2,8 +2,8 @@ import { getRequestConfig } from 'next-intl/server';
 import { routing } from './i18n/routing';
 import { getMessageFallbackLocale, isActiveLocale } from './i18n/locales';
 
-export default getRequestConfig(async ({ requestLocale }) => {
-  let locale = await requestLocale;
+export default getRequestConfig(async ({ locale: explicitLocale, requestLocale }) => {
+  let locale = explicitLocale ?? await requestLocale;
 
   if (!locale || !isActiveLocale(locale)) {
     locale = routing.defaultLocale;

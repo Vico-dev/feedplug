@@ -13,6 +13,7 @@ declare global {
           "expired-callback"?: () => void;
           "error-callback"?: () => void;
           theme?: "light" | "dark" | "auto";
+          language?: string;
         }
       ) => string;
       remove?: (widgetId: string) => void;
@@ -25,10 +26,11 @@ const TURNSTILE_SCRIPT_ID = "cf-turnstile-script";
 
 interface TurnstileWidgetProps {
   siteKey: string;
+  language?: string;
   onTokenChange: (token: string | null) => void;
 }
 
-export default function TurnstileWidget({ siteKey, onTokenChange }: TurnstileWidgetProps) {
+export default function TurnstileWidget({ siteKey, language, onTokenChange }: TurnstileWidgetProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
 
@@ -40,6 +42,7 @@ export default function TurnstileWidget({ siteKey, onTokenChange }: TurnstileWid
       widgetIdRef.current = window.turnstile.render(containerRef.current, {
         sitekey: siteKey,
         theme: "light",
+        ...(language && { language }),
         callback: (token) => onTokenChange(token),
         "expired-callback": () => onTokenChange(null),
         "error-callback": () => onTokenChange(null),
@@ -67,7 +70,7 @@ export default function TurnstileWidget({ siteKey, onTokenChange }: TurnstileWid
       }
       widgetIdRef.current = null;
     };
-  }, [onTokenChange, siteKey]);
+  }, [language, onTokenChange, siteKey]);
 
   return <div ref={containerRef} style={{ minHeight: "65px" }} />;
 }

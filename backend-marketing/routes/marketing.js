@@ -12,6 +12,7 @@
  */
 const crypto = require('crypto');
 const { checkSchedulerAuth } = require('../lib/scheduler-auth');
+const { getMarketingAuditLocale, getMarketingAuditShareUrl } = require('../domains/audit/localization');
 const {
   sendMarketingAuditNurtureEmail,
   sendMarketingAuditEmail,
@@ -248,7 +249,7 @@ app.post('/api/v1/marketing/audits', marketingAuditLimiter, async (req, res) => 
   try {
     const { email } = req.body || {};
     const trimmed = buildLeadTrimmedInput(req.body || {});
-    const locale = typeof req.body?.locale === 'string' ? req.body.locale.trim() || 'fr' : 'fr';
+    const locale = getMarketingAuditLocale(req.body?.locale);
     const connectorType = String(req.body?.connectorType || 'OTHER').trim().toUpperCase();
     const cmsUsed = typeof req.body?.cmsUsed === 'string' ? req.body.cmsUsed.trim() : '';
     const shopUrl = typeof req.body?.shopUrl === 'string' ? req.body.shopUrl.trim() : '';
@@ -257,11 +258,11 @@ app.post('/api/v1/marketing/audits', marketingAuditLimiter, async (req, res) => 
     const catalogSize = Math.max(1, Number(req.body?.catalogSize || 0) || 1);
 
     if (!email) {
-      return res.status(400).json({ message: 'Email requis' });
+      return res.status(400).json({ code: 'AUDIT_EMAIL_REQUIRED', message: 'Email requis' });
     }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(String(email))) {
-      return res.status(400).json({ message: 'Email invalide' });
+      return res.status(400).json({ code: 'AUDIT_EMAIL_INVALID', message: 'Email invalide' });
     }
     // CRO : le formulaire d'audit a ete allege (le hook "audit gratuit" ne doit
     // pas exiger d'infos lead avant de livrer de la valeur). Entreprise, nom et
@@ -269,13 +270,13 @@ app.post('/api/v1/marketing/audits', marketingAuditLimiter, async (req, res) => 
     // necessaires pour generer l'audit : email + source (cmsUsed) + URL/merchantId.
     // firstName a un fallback cote front (partie locale de l'email).
     if (!cmsUsed) {
-      return res.status(400).json({ message: 'Le CMS ou la source utilisee est requis' });
+      return res.status(400).json({ code: 'AUDIT_SOURCE_REQUIRED', message: 'Le CMS ou la source utilisee est requis' });
     }
     if (connectorType === 'GMC' && !merchantId) {
-      return res.status(400).json({ message: 'Merchant ID requis pour un audit Google Merchant Center' });
+      return res.status(400).json({ code: 'AUDIT_MERCHANT_ID_REQUIRED', message: 'Merchant ID requis pour un audit Google Merchant Center' });
     }
     if (connectorType !== 'GMC' && !shopUrl) {
-      return res.status(400).json({ message: 'URL boutique ou flux requise pour lancer l audit' });
+      return res.status(400).json({ code: 'AUDIT_URL_REQUIRED', message: 'URL boutique ou flux requise pour lancer l audit' });
     }
 
     const antiSpamCheck = await validateMarketingSubmission({
@@ -290,7 +291,10 @@ app.post('/api/v1/marketing/audits', marketingAuditLimiter, async (req, res) => 
         connectorType,
         emailDomain: String(email).trim().toLowerCase().split('@')[1] || 'unknown',
       });
-      return res.status(antiSpamCheck.status).json({ message: antiSpamCheck.message });
+      const code = antiSpamCheck.reason === 'form_expired' ? 'AUDIT_FORM_EXPIRED'
+        : antiSpamCheck.reason === 'captcha_failed' ? 'AUDIT_CAPTCHA_FAILED'
+          : 'AUDIT_SUBMISSION_REJECTED';
+      return res.status(antiSpamCheck.status).json({ code, message: antiSpamCheck.message });
     }
 
     const emailNormalized = String(email).trim().toLowerCase();
@@ -321,8 +325,7 @@ app.post('/api/v1/marketing/audits', marketingAuditLimiter, async (req, res) => 
     const shareToken = crypto.randomUUID();
     const auditId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
-    const publicBaseUrl = (process.env.APP_URL || 'https://app.feedplug.com').replace(/\/$/, '');
-    const shareUrl = `${publicBaseUrl}/${locale}/audit-flux/${shareToken}`;
+    const shareUrl = getMarketingAuditShareUrl(locale, shareToken);
 
     await prisma.$executeRawUnsafe(`
       INSERT INTO marketing_audits (
@@ -425,7 +428,7 @@ app.get('/api/v1/marketing/audits/:shareToken', async (req, res) => {
     `, shareToken);
     let audit = rows?.[0];
     if (!audit) {
-      return res.status(404).json({ message: 'Audit introuvable' });
+      return res.status(404).json({ code: 'AUDIT_NOT_FOUND', message: 'Audit introuvable' });
     }
     audit = await maybeGenerateMarketingAuditReport(audit);
     res.json({ audit: serializeMarketingAudit(audit) });

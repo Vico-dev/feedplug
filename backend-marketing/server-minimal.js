@@ -63,6 +63,7 @@ const { OAuth2Client } = require('google-auth-library');
 const helmet = require('helmet');
 const nodemailer = require('nodemailer');
 const crypto = require('crypto');
+const { getMarketingAuditLocale, getMarketingAuditShareUrl } = require('./domains/audit/localization');
 const {
   hashAuthActionToken,
   normalizeAuthActionToken,
@@ -5482,12 +5483,11 @@ function serializeMarketingAudit(audit) {
   const report = typeof audit.reportjson === 'string' ? JSON.parse(audit.reportjson || '{}') : (audit.reportjson || {});
   const input = redactObjectSecrets(decryptObjectSecrets(typeof audit.inputjson === 'string' ? JSON.parse(audit.inputjson || '{}') : (audit.inputjson || {})));
   const targetChannels = typeof audit.targetchannels === 'string' ? JSON.parse(audit.targetchannels || '[]') : (audit.targetchannels || []);
-  const publicBaseUrl = (process.env.APP_URL || 'https://app.feedplug.com').replace(/\/$/, '');
-  const locale = audit.locale || 'fr';
+  const locale = getMarketingAuditLocale(audit.locale);
   return {
     id: audit.id,
     shareToken: audit.sharetoken,
-    shareUrl: `${publicBaseUrl}/${locale}/audit-flux/${audit.sharetoken}`,
+    shareUrl: getMarketingAuditShareUrl(locale, audit.sharetoken),
     email: audit.email,
     company: audit.company,
     locale,

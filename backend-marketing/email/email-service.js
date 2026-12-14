@@ -7,6 +7,7 @@
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const { Resend } = require('resend');
+const { getMarketingAuditChannelLabel } = require('../domains/audit/localization');
 
 let transporter = null;
 let resendClient = null;
@@ -1477,9 +1478,11 @@ async function sendMarketingAuditEmail({
   const loc = getEmailLocale(locale);
   const isEn = loc === 'en';
   const isEs = loc === 'es';
-  const channelLabel = Array.isArray(targetChannels) && targetChannels.length > 0
-    ? targetChannels.map((channel) => String(channel || '').trim()).filter(Boolean).join(', ')
-    : (isEn ? 'your target channels' : isEs ? 'tus canales objetivo' : 'vos canaux cibles');
+  const channels = Array.isArray(targetChannels)
+    ? targetChannels.map((channel) => String(channel || '').trim()).filter(Boolean)
+      .map((channel) => getMarketingAuditChannelLabel(channel, loc))
+    : [];
+  const channelLabel = channels.join(', ') || (isEn ? 'your target channels' : isEs ? 'tus canales objetivo' : 'vos canaux cibles');
   const safeCompany = company ? escapeHtml(company) : '';
   const safeFirstName = firstName ? escapeHtml(firstName) : '';
   const safeConnectorLabel = connectorLabel ? escapeHtml(connectorLabel) : '';
@@ -1487,12 +1490,12 @@ async function sendMarketingAuditEmail({
     ? `Your FeedPlug audit request is confirmed${company ? ` for ${company}` : ''}`
     : isEs
       ? `Tu solicitud de auditoria FeedPlug esta confirmada${company ? ` para ${company}` : ''}`
-      : `Votre demande d audit FeedPlug est confirmee${company ? ` pour ${company}` : ''}`;
+      : `Votre demande d’audit FeedPlug est confirmée${company ? ` pour ${company}` : ''}`;
   const title = isEn
-    ? `Your product feed audit has started${firstName ? `, ${safeFirstName}` : ''}`
+    ? `Your audit request is confirmed${firstName ? `, ${safeFirstName}` : ''}`
     : isEs
       ? `Tu auditoria de feed ha comenzado${firstName ? `, ${safeFirstName}` : ''}`
-      : `Votre audit de flux produit a commence${firstName ? `, ${safeFirstName}` : ''}`;
+      : `Votre demande d’audit est confirmée${firstName ? `, ${safeFirstName}` : ''}`;
   const intro = isEn
     ? `We registered your request for ${safeCompany || 'your catalog'}. The free audit will be based on your real feed data, not on declarative answers.`
     : isEs

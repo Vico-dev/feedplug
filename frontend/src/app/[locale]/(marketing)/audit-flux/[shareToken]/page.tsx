@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { useLocale } from "next-intl";
 import { ArrowRight, BarChart3, CheckCircle2, Copy, Download, ExternalLink, Link2, Loader2, Share2 } from "lucide-react";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
+import { auditChannelLabel, auditErrorMessage, auditTranslator, type AuditTranslate } from "@/lib/marketing-audit-locale";
 import {
   connectMarketingAuditFile,
   connectMarketingAuditPrestashop,
@@ -17,23 +18,26 @@ import {
   type MarketingAuditIssue,
 } from "@/lib/services/marketing-audit.service";
 
-function getIssueStyle(severity: MarketingAuditIssue["severity"]) {
-  if (severity === "high") return { border: "#fecaca", bg: "var(--danger-bg)", text: "var(--danger)", label: "Priorite haute" };
-  if (severity === "medium") return { border: "#FDE68A", bg: "var(--warning-bg)", text: "var(--warning)", label: "Priorite moyenne" };
-  return { border: "var(--line-strong)", bg: "var(--paper-2)", text: "var(--ink-2)", label: "Priorite basse" };
+function getIssueStyle(severity: MarketingAuditIssue["severity"], t: AuditTranslate) {
+  if (severity === "high") return { border: "#fecaca", bg: "var(--danger-bg)", text: "var(--danger)", label: t("Priorite haute", "High priority") };
+  if (severity === "medium") return { border: "#FDE68A", bg: "var(--warning-bg)", text: "var(--warning)", label: t("Priorite moyenne", "Medium priority") };
+  return { border: "var(--line-strong)", bg: "var(--paper-2)", text: "var(--ink-2)", label: t("Priorite basse", "Low priority") };
 }
 
-function getAuditStageLabel(status?: string) {
-  if (status === "source_connected") return "Source connectee";
-  if (status === "analyzing") return "Analyse en cours";
-  if (status === "ready") return "Audit disponible";
-  return "Connexion source requise";
+function getAuditStageLabel(status: string | undefined, t: AuditTranslate) {
+  if (status === "source_connected") return t("Source connectee", "Source connected");
+  if (status === "analyzing") return t("Analyse en cours", "Analysis in progress");
+  if (status === "ready") return t("Audit disponible", "Audit ready");
+  return t("Connexion source requise", "Source connection required");
 }
 
 export default function MarketingAuditReportPage() {
   const params = useParams<{ shareToken: string }>();
   const searchParams = useSearchParams();
   const locale = useLocale();
+  const localePrefix = locale === "fr" ? "" : `/${locale}`;
+  const appOrigin = (process.env.NEXT_PUBLIC_APP_URL || "https://app.feedplug.com").replace(/\/+$/, "");
+  const t = auditTranslator(locale);
   const [audit, setAudit] = useState<MarketingAudit | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -54,7 +58,7 @@ export default function MarketingAuditReportPage() {
         if (!cancelled) setAudit(result);
       } catch (reportError) {
         if (!cancelled) {
-          setError(reportError instanceof Error ? reportError.message : "Audit introuvable");
+          setError(auditErrorMessage(reportError, locale, t("Impossible de charger l’audit. Réessayez.", "Could not load the audit. Try again.")));
           setAudit(null);
         }
       } finally {
@@ -64,9 +68,10 @@ export default function MarketingAuditReportPage() {
     return () => {
       cancelled = true;
     };
-  }, [params]);
+  }, [params, locale, t]);
 
   const isNew = searchParams.get("new") === "1";
+  const targetChannels = audit?.targetChannels.map((channel) => auditChannelLabel(channel, t)).join(", ");
   const isReady = Boolean(audit?.report) && audit?.status === "ready";
   const shopifyConnected = Boolean(audit?.input?.shopifyConnection?.connectedAt);
   const gmcConnected = Boolean(audit?.input?.gmcConnection?.connectedAt);
@@ -89,17 +94,17 @@ export default function MarketingAuditReportPage() {
     // a sauté ce champ (legacy audits avant la collecte systématique).
     let shopRaw = (audit.shopUrl || "").trim();
     if (!shopRaw) {
-      const fromPrompt = window.prompt("Nom de boutique Shopify (ex: ma-boutique ou ma-boutique.myshopify.com)");
+      const fromPrompt = window.prompt(t("Nom de boutique Shopify (ex: ma-boutique ou ma-boutique.myshopify.com)", "Shopify store name (for example, my-store or my-store.myshopify.com)"));
       if (!fromPrompt) return;
       shopRaw = fromPrompt.trim();
       if (!shopRaw) return;
     }
     try {
-      setConnecting("file");
+      setConnecting("shopify");
       const url = await getMarketingAuditShopifyAuthUrl(audit.shareToken, shopRaw);
       window.location.href = url;
     } catch (connectError) {
-      setError(connectError instanceof Error ? connectError.message : "Connexion Shopify indisponible");
+      setError(auditErrorMessage(connectError, locale, t("Connexion Shopify indisponible", "Could not connect Shopify. Try again.")));
       setConnecting("");
     }
   };
@@ -111,7 +116,7 @@ export default function MarketingAuditReportPage() {
       const url = await getMarketingAuditGmcAuthUrl(audit.shareToken);
       window.location.href = url;
     } catch (connectError) {
-      setError(connectError instanceof Error ? connectError.message : "Connexion GMC indisponible");
+      setError(auditErrorMessage(connectError, locale, t("Connexion GMC indisponible", "Could not connect Google Merchant Center. Try again.")));
       setConnecting("");
     }
   };
@@ -119,7 +124,7 @@ export default function MarketingAuditReportPage() {
   const handlePrestashopConnect = async () => {
     if (!audit?.shareToken) return;
     try {
-      setConnecting("shopify");
+      setConnecting("prestashop");
       await connectMarketingAuditPrestashop(audit.shareToken, {
         shopUrl: prestashopCredentials.shopUrl.trim(),
         apiKey: prestashopCredentials.apiKey.trim(),
@@ -129,7 +134,7 @@ export default function MarketingAuditReportPage() {
       setPrestashopCredentials({ shopUrl: "", apiKey: "" });
       setConnecting("");
     } catch (connectError) {
-      setError(connectError instanceof Error ? connectError.message : "Connexion PrestaShop indisponible");
+      setError(auditErrorMessage(connectError, locale, t("Connexion PrestaShop indisponible", "Could not connect PrestaShop. Try again.")));
       setConnecting("");
     }
   };
@@ -137,7 +142,7 @@ export default function MarketingAuditReportPage() {
   const handleFileConnect = async () => {
     if (!audit?.shareToken) return;
     try {
-      setConnecting("prestashop");
+      setConnecting("file");
       await connectMarketingAuditFile(audit.shareToken, {
         feedUrl: fileConnection.feedUrl.trim(),
       });
@@ -146,7 +151,7 @@ export default function MarketingAuditReportPage() {
       setFileConnection({ feedUrl: "" });
       setConnecting("");
     } catch (connectError) {
-      setError(connectError instanceof Error ? connectError.message : "Connexion flux indisponible");
+      setError(auditErrorMessage(connectError, locale, t("Connexion flux indisponible", "Could not connect your feed. Try again.")));
       setConnecting("");
     }
   };
@@ -194,7 +199,7 @@ export default function MarketingAuditReportPage() {
                       <span className="audit-dot"></span>
                       <span className="audit-dot"></span>
                       <span className="audit-dot"></span>
-                      Préparation
+                      {t("Préparation", "Preparing")}
                     </div>
                     <div className="audit-skel" style={{ height: 48, width: "78%", marginBottom: 12 }} />
                     <div className="audit-skel" style={{ height: 18, width: "62%", marginBottom: 8 }} />
@@ -213,10 +218,10 @@ export default function MarketingAuditReportPage() {
                 </div>
                 <div style={{ flex: "1 1 320px", minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)", marginBottom: 4 }}>
-                    Nous préparons votre rapport
+                    {t("Nous préparons votre rapport", "We’re preparing your report")}
                   </div>
                   <div style={{ fontSize: 13, color: "var(--ink-2)", lineHeight: 1.55 }}>
-                    Analyse du flux • génération des aperçus produits • optimisation des images. Cela prend généralement <strong style={{ color: "var(--ink)" }}>15 à 30 secondes</strong>.
+                    {t("Analyse du flux • génération des aperçus produits • optimisation des images. Cela prend généralement", "We’re analyzing the feed, generating product previews and optimizing images. This usually takes")} <strong style={{ color: "var(--ink)" }}>{t("15 à 30 secondes", "15 to 30 seconds")}</strong>.
                   </div>
                 </div>
               </section>
@@ -239,35 +244,35 @@ export default function MarketingAuditReportPage() {
               </section>
             </>
           ) : error || !audit ? (
-            <div className="audit-shell" style={{ background: "#fff", border: "1px solid #fecaca", borderRadius: 28, padding: 32, color: "var(--danger)" }}>{error || "Audit introuvable"}</div>
+            <div role="alert" className="audit-shell" style={{ background: "#fff", border: "1px solid #fecaca", borderRadius: 28, padding: 32, color: "var(--danger)" }}>{error || t("Audit introuvable", "Audit not found")}</div>
           ) : (
             <>
               {isNew ? (
                 <div className="audit-banner" style={{ marginBottom: 20, padding: "14px 18px", borderRadius: 18, background: "var(--success-bg)", border: "1px solid #BBF7D0", color: "var(--success)", fontSize: 14, fontWeight: 600 }}>
-                  Demande d audit enregistree. Aucune note n est affichee tant que la source reelle n est pas connectee.
+                  {t("Votre demande d’audit est confirmée. Votre score s’affichera après la connexion de votre catalogue.", "Your audit request is confirmed. Your score will appear once you connect your catalog source.")}
                 </div>
               ) : null}
 
               <section className="audit-shell" style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 28, padding: 28, boxShadow: "0 20px 48px rgba(15,23,42,0.06)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 20, flexWrap: "wrap" }}>
                   <div style={{ maxWidth: 720 }}>
-                    <p style={{ margin: "0 0 12px", fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#2A6FE8" }}>Audit de flux</p>
+                    <p style={{ margin: "0 0 12px", fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: "#2A6FE8" }}>{t("Audit de flux", "Feed audit")}</p>
                     <h1 style={{ margin: "0 0 12px", fontSize: "clamp(34px, 5vw, 54px)", lineHeight: 1.02, letterSpacing: "-0.05em", color: "var(--ink)" }}>
-                      {audit.company}
+                      {audit.company || t("Votre audit de flux", "Your feed audit")}
                     </h1>
                     <p style={{ margin: 0, fontSize: 18, lineHeight: 1.7, color: "var(--ink-2)" }}>
-                      Source {audit.cmsUsed || audit.connectorType} · {audit.catalogSize} produits · canaux cibles {audit.targetChannels.join(", ")}
+                      Source {audit.cmsUsed || audit.connectorType} · {new Intl.NumberFormat(locale).format(audit.catalogSize)} {t("produits · canaux cibles", "products · target channels")} {targetChannels}
                     </p>
                   </div>
 
                   <div className="audit-actions" style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-start" }}>
                     <button type="button" onClick={handleCopy} style={{ minHeight: 46, padding: "0 16px", borderRadius: 14, border: "1px solid var(--line-strong)", background: "#fff", color: "var(--ink)", fontSize: 14, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
                       <Copy size={15} />
-                      {copied ? "Lien copie" : "Copier le lien"}
+                      {copied ? t("Lien copie", "Link copied") : t("Copier le lien", "Copy link")}
                     </button>
                     <a href={getMarketingAuditPdfUrl(audit.shareToken)} target="_blank" rel="noreferrer" style={{ minHeight: 46, padding: "0 16px", borderRadius: 14, border: "1px solid var(--ink)", background: "var(--ink)", color: "#fff", fontSize: 14, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 8, cursor: "pointer", textDecoration: "none" }}>
                       <Download size={15} />
-                      Exporter en PDF
+                      {t("Exporter en PDF", "Download PDF")}
                     </a>
                   </div>
                 </div>
@@ -276,10 +281,10 @@ export default function MarketingAuditReportPage() {
                   <>
                     <div style={{ marginTop: 28, display: "grid", gap: 18, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
                       {[
-                        { label: "Statut", value: getAuditStageLabel(audit.status), hint: "Le score gratuit apparait uniquement apres connexion de la vraie source.", accent: "#2A6FE8" },
-                        { label: "Source attendue", value: audit.cmsUsed || audit.connectorType, hint: "Source que FeedPlug doit connecter pour lancer l analyse.", accent: "var(--accent)" },
-                        { label: "Canaux cibles", value: audit.targetChannels.length, hint: audit.targetChannels.join(", "), accent: "var(--success)" },
-                        { label: "Catalogue declare", value: audit.catalogSize, hint: "Volume annonce pour preparer l audit.", accent: "var(--accent)" },
+                        { label: t("Statut", "Status"), value: getAuditStageLabel(audit.status, t), hint: t("Le score gratuit apparait uniquement apres connexion de la vraie source.", "Your free score appears once you connect your catalog source."), accent: "#2A6FE8" },
+                        { label: t("Source attendue", "Catalog source"), value: audit.cmsUsed || audit.connectorType, hint: t("Source que FeedPlug doit connecter pour lancer l analyse.", "Connect this source so FeedPlug can start the audit."), accent: "var(--accent)" },
+                        { label: t("Canaux cibles", "Target channels"), value: audit.targetChannels.length, hint: targetChannels, accent: "var(--success)" },
+                        { label: t("Catalogue declare", "Estimated catalog size"), value: audit.catalogSize, hint: t("Volume annonce pour preparer l audit.", "The catalog size you entered when requesting the audit."), accent: "var(--accent)" },
                       ].map((card) => (
                         <div key={card.label} className="audit-card" style={{ border: "1px solid var(--line)", borderRadius: 22, padding: 22, background: "#fff" }}>
                           <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: "var(--ink-3)" }}>{card.label}</p>
@@ -294,19 +299,19 @@ export default function MarketingAuditReportPage() {
                         <div style={{ maxWidth: 760 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
                             <CheckCircle2 size={18} color="#2A6FE8" />
-                            <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#2A6FE8" }}>Prochaine etape</span>
+                            <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "#2A6FE8" }}>{t("Prochaine etape", "Next step")}</span>
                           </div>
-                          <h2 style={{ margin: "0 0 8px", fontSize: 22, color: "var(--ink)" }}>Connectez une vraie source pour declencher l audit technique gratuit.</h2>
+                          <h2 style={{ margin: "0 0 8px", fontSize: 22, color: "var(--ink)" }}>{t("Connectez une vraie source pour declencher l audit technique gratuit.", "Connect your catalog source to start the free audit.")}</h2>
                           <p style={{ margin: 0, fontSize: 14, lineHeight: 1.7, color: "var(--ink-2)" }}>
-                            Tant que FeedPlug n’a pas acces a Shopify, Google Merchant Center ou au flux reel, aucun score n’est affiche. C’est volontaire pour garder un audit credible.
+                            {t("Tant que FeedPlug n’a pas acces a Shopify, Google Merchant Center ou au flux reel, aucun score n’est affiche. C’est volontaire pour garder un audit credible.", "FeedPlug needs access to Shopify, Google Merchant Center or your feed to calculate a score from your catalog data.")}
                           </p>
                         </div>
                         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                           <button type="button" onClick={handleShopifyConnect} disabled={connecting !== "" || shopifyConnected} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "#fff", border: "1px solid var(--line-strong)", color: "var(--ink)", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700, cursor: connecting ? "wait" : "pointer", opacity: shopifyConnected ? 0.6 : 1 }}>
-                            {shopifyConnected ? "Shopify connecte" : connecting === "shopify" ? "Connexion..." : "Connecter Shopify"}
+                            {shopifyConnected ? t("Shopify connecte", "Shopify connected") : connecting === "shopify" ? t("Connexion...", "Connecting…") : t("Connecter Shopify", "Connect Shopify")}
                           </button>
                           <button type="button" onClick={handleGmcConnect} disabled={connecting !== "" || gmcConnected} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "#fff", border: "1px solid var(--line-strong)", color: "var(--ink)", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700, cursor: connecting ? "wait" : "pointer", opacity: gmcConnected ? 0.6 : 1 }}>
-                            {gmcConnected ? "GMC connecte" : connecting === "gmc" ? "Connexion..." : "Connecter GMC"}
+                            {gmcConnected ? t("GMC connecte", "Google Merchant Center connected") : connecting === "gmc" ? t("Connexion...", "Connecting…") : t("Connecter GMC", "Connect Google Merchant Center")}
                           </button>
                         </div>
                       </div>
@@ -314,13 +319,13 @@ export default function MarketingAuditReportPage() {
 
                     <div style={{ marginTop: 18, display: "grid", gap: 16, gridTemplateColumns: "minmax(0, 1fr) minmax(300px, 0.9fr)" }}>
                       <div className="audit-card" style={{ border: "1px solid var(--line)", borderRadius: 22, padding: 24, background: "#fff" }}>
-                        <h2 style={{ margin: "0 0 16px", fontSize: 20, color: "var(--ink)" }}>Ce qui est inclus gratuitement</h2>
+                        <h2 style={{ margin: "0 0 16px", fontSize: 20, color: "var(--ink)" }}>{t("Ce qui est inclus gratuitement", "What’s included for free")}</h2>
                         <div style={{ display: "grid", gap: 12 }}>
                           {[
-                            "Score de qualite du flux sur 100",
-                            "Couverture attributaire et diffusabilite",
-                            "Problemes bloquants prioritaires",
-                            "Potentiel structurel du catalogue",
+                            t("Score de qualite du flux sur 100", "Feed quality score out of 100"),
+                            t("Couverture attributaire et diffusabilite", "Attribute coverage and listing eligibility"),
+                            t("Problemes bloquants prioritaires", "Blocking issues to fix first"),
+                            t("Potentiel structurel du catalogue", "Opportunities to improve your catalog"),
                           ].map((item) => (
                             <div key={item} style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--ink-2)", fontSize: 14 }}>
                               <CheckCircle2 size={16} color="#2A6FE8" />
@@ -333,15 +338,15 @@ export default function MarketingAuditReportPage() {
                       <div className="audit-card" style={{ border: "1px solid var(--line)", borderRadius: 22, padding: 24, background: "var(--ink)", color: "#fff" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
                           <BarChart3 size={18} />
-                          <h2 style={{ margin: 0, fontSize: 20, color: "#fff" }}>Ce qui reste payant</h2>
+                          <h2 style={{ margin: 0, fontSize: 20, color: "#fff" }}>{t("Ce qui reste payant", "Paid features")}</h2>
                         </div>
                         <p style={{ margin: "0 0 10px", fontSize: 14, lineHeight: 1.7, color: "rgba(255,255,255,0.76)" }}>
-                          Le scoring performance n’est pas dans l’audit gratuit.
+                          {t("Le scoring performance n’est pas dans l’audit gratuit.", "Performance scoring is available on paid plans.")}
                         </p>
                         <div style={{ display: "grid", gap: 10, fontSize: 13, color: "rgba(255,255,255,0.72)" }}>
-                          <span>Impressions, clics, CTR et conversion par produit</span>
-                          <span>Scoring rentabilite et priorisation business</span>
-                          <span>Lecture ROAS / CPA / produits sous-performants</span>
+                          <span>{t("Impressions, clics, CTR et conversion par produit", "Impressions, clicks, CTR and conversions per product")}</span>
+                          <span>{t("Scoring rentabilite et priorisation business", "Profitability scoring and business priorities")}</span>
+                          <span>{t("Lecture ROAS / CPA / produits sous-performants", "ROAS, CPA and underperforming products")}</span>
                         </div>
                       </div>
                     </div>
@@ -349,23 +354,23 @@ export default function MarketingAuditReportPage() {
                     {(audit.connectorType === "PRESTASHOP" || (audit.cmsUsed || "").toLowerCase().includes("presta")) ? (
                       <div style={{ marginTop: 18 }} className="audit-card">
                         <div style={{ border: "1px solid var(--line)", borderRadius: 22, padding: 24, background: "#fff" }}>
-                          <h2 style={{ margin: "0 0 12px", fontSize: 20, color: "var(--ink)" }}>Connecter PrestaShop</h2>
+                          <h2 style={{ margin: "0 0 12px", fontSize: 20, color: "var(--ink)" }}>{t("Connecter PrestaShop", "Connect PrestaShop")}</h2>
                           <p style={{ margin: "0 0 16px", fontSize: 14, lineHeight: 1.7, color: "var(--ink-2)" }}>
-                            Renseignez l URL de la boutique et la cle API webservice pour lancer l analyse technique reelle.
+                            {t("Renseignez l URL de la boutique et la cle API webservice pour lancer l analyse technique reelle.", "Enter your store URL and webservice API key to start the audit.")}
                           </p>
                           <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
                             <input
                               type="text"
                               value={prestashopCredentials.shopUrl}
                               onChange={(event) => setPrestashopCredentials((current) => ({ ...current, shopUrl: event.target.value }))}
-                              placeholder="https://ma-boutique.com"
+                              placeholder={t("https://ma-boutique.com", "https://your-store.example")}
                               style={{ minHeight: 48, borderRadius: 14, border: "1px solid var(--line-strong)", padding: "0 14px", fontSize: 14, color: "var(--ink)" }}
                             />
                             <input
                               type="password"
                               value={prestashopCredentials.apiKey}
                               onChange={(event) => setPrestashopCredentials((current) => ({ ...current, apiKey: event.target.value }))}
-                              placeholder="Cle API webservice"
+                              placeholder={t("Cle API webservice", "Webservice API key")}
                               style={{ minHeight: 48, borderRadius: 14, border: "1px solid var(--line-strong)", padding: "0 14px", fontSize: 14, color: "var(--ink)" }}
                             />
                           </div>
@@ -376,10 +381,10 @@ export default function MarketingAuditReportPage() {
                               disabled={connecting !== "" || prestashopConnected || !prestashopCredentials.shopUrl.trim() || !prestashopCredentials.apiKey.trim()}
                               style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "var(--ink)", border: "1px solid var(--ink)", color: "#fff", display: "inline-flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, cursor: connecting ? "wait" : "pointer", opacity: prestashopConnected ? 0.6 : 1 }}
                             >
-                              {prestashopConnected ? "PrestaShop connecte" : connecting === "prestashop" ? "Connexion..." : "Connecter PrestaShop"}
+                              {prestashopConnected ? t("PrestaShop connecte", "PrestaShop connected") : connecting === "prestashop" ? t("Connexion...", "Connecting…") : t("Connecter PrestaShop", "Connect PrestaShop")}
                             </button>
                             <span style={{ fontSize: 13, color: "var(--ink-3)" }}>
-                              Webservice PrestaShop requis avec lecture des produits.
+                              {t("Webservice PrestaShop requis avec lecture des produits.", "The PrestaShop webservice needs permission to read products.")}
                             </span>
                           </div>
                         </div>
@@ -389,15 +394,15 @@ export default function MarketingAuditReportPage() {
                     {(audit.connectorType === "CSV" || (audit.cmsUsed || "").toLowerCase().includes("csv") || (audit.cmsUsed || "").toLowerCase().includes("xml")) ? (
                       <div style={{ marginTop: 18 }} className="audit-card">
                         <div style={{ border: "1px solid var(--line)", borderRadius: 22, padding: 24, background: "#fff" }}>
-                          <h2 style={{ margin: "0 0 12px", fontSize: 20, color: "var(--ink)" }}>Connecter un flux CSV / XML</h2>
+                          <h2 style={{ margin: "0 0 12px", fontSize: 20, color: "var(--ink)" }}>{t("Connecter un flux CSV / XML", "Connect a CSV / XML feed")}</h2>
                           <p style={{ margin: "0 0 16px", fontSize: 14, lineHeight: 1.7, color: "var(--ink-2)" }}>
-                            Renseignez l URL publique du flux pour lancer l analyse technique reelle du catalogue.
+                            {t("Renseignez l URL publique du flux pour lancer l analyse technique reelle du catalogue.", "Enter the public URL of your feed to start the catalog audit.")}
                           </p>
                           <input
                             type="text"
                             value={fileConnection.feedUrl}
                             onChange={(event) => setFileConnection({ feedUrl: event.target.value })}
-                            placeholder="https://ma-boutique.com/feed.xml"
+                            placeholder={t("https://ma-boutique.com/feed.xml", "https://your-store.example/feed.xml")}
                             style={{ width: "100%", minHeight: 48, borderRadius: 14, border: "1px solid var(--line-strong)", padding: "0 14px", fontSize: 14, color: "var(--ink)" }}
                           />
                           <div style={{ marginTop: 14, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -407,10 +412,10 @@ export default function MarketingAuditReportPage() {
                               disabled={connecting !== "" || fileConnected || !fileConnection.feedUrl.trim()}
                               style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "var(--ink)", border: "1px solid var(--ink)", color: "#fff", display: "inline-flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, cursor: connecting ? "wait" : "pointer", opacity: fileConnected ? 0.6 : 1 }}
                             >
-                              {fileConnected ? "Flux connecte" : connecting === "file" ? "Connexion..." : "Connecter le flux"}
+                              {fileConnected ? t("Flux connecte", "Feed connected") : connecting === "file" ? t("Connexion...", "Connecting…") : t("Connecter le flux", "Connect feed")}
                             </button>
                             <span style={{ fontSize: 13, color: "var(--ink-3)" }}>
-                              Formats supportes: CSV, TSV, XML type Google Merchant.
+                              {t("Formats supportes: CSV, TSV, XML type Google Merchant.", "Supported formats: CSV, TSV and Google Merchant XML.")}
                             </span>
                           </div>
                         </div>
@@ -463,7 +468,7 @@ export default function MarketingAuditReportPage() {
                             </span>
                           </div>
                           <p style={{ margin: "0 0 18px", fontSize: 14, color: "var(--ink-2)", lineHeight: 1.6 }}>
-                            Corriger les blocages identifiés, c'est mécaniquement plus d'impressions, un CTR plus haut et un Quality Score qui monte — donc des clics moins chers et un ROAS amélioré. Voici la projection sur votre flux.
+                            Corriger les blocages identifiés, c’est mécaniquement plus d’impressions, un CTR plus haut et un Quality Score qui monte — donc des clics moins chers et un ROAS amélioré. Voici la projection sur votre flux.
                           </p>
                           <div style={{ display: "grid", gap: 14, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
                             {kpis.map((k) => (
@@ -554,7 +559,7 @@ export default function MarketingAuditReportPage() {
                       <h2 style={{ margin: "0 0 16px", fontSize: 22, color: "var(--ink)" }}>5 priorites a traiter</h2>
                       <div style={{ display: "grid", gap: 16, gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }}>
                         {(audit.report?.topIssues || []).map((issue) => {
-                          const style = getIssueStyle(issue.severity);
+                          const style = getIssueStyle(issue.severity, t);
                           return (
                             <div key={issue.key} className="audit-card" style={{ border: `1px solid ${style.border}`, borderRadius: 22, padding: 22, background: style.bg }}>
                               <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
@@ -646,18 +651,18 @@ export default function MarketingAuditReportPage() {
                 </div>
 
                 <div style={{ marginTop: 20, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                  <Link href={`/register?email=${encodeURIComponent(audit.email)}`} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "var(--ink)", color: "#fff", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700 }}>
-                    Creer mon espace
+                  <Link href={`${appOrigin}${localePrefix}/register?email=${encodeURIComponent(audit.email)}`} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "var(--ink)", color: "#fff", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700 }}>
+                    {t("Creer mon espace", "Create my account")}
                     <ArrowRight size={15} />
                   </Link>
-                  <Link href={`/${locale}/audit-flux`} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "#fff", border: "1px solid var(--line-strong)", color: "var(--ink)", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700 }}>
+                  <Link href={`${localePrefix}/audit-flux`} style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "#fff", border: "1px solid var(--line-strong)", color: "var(--ink)", display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", fontSize: 14, fontWeight: 700 }}>
                     <Share2 size={15} />
-                    Nouveau diagnostic
+                    {t("Nouveau diagnostic", "Start a new audit")}
                   </Link>
                   {!isReady ? (
                     <span style={{ minHeight: 48, padding: "0 18px", borderRadius: 14, background: "#fff", border: "1px solid var(--line-strong)", color: "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700 }}>
                       <Link2 size={15} />
-                      En attente de donnees reelles
+                      {t("En attente de donnees reelles", "Waiting for catalog data")}
                     </span>
                   ) : null}
                 </div>
