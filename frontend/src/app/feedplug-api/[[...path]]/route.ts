@@ -125,7 +125,7 @@ function getPathFromUrl(request: Request): string | null {
   }
 }
 
-type RouteContext = { params?: Promise<{ path?: string[] }> };
+type RouteContext = { params: Promise<{ path?: string[] }> };
 
 async function proxyRequest(
   request: NextRequest,
@@ -327,19 +327,19 @@ async function getPathSegments(context: RouteContext | undefined): Promise<strin
   return Array.isArray(p) && p.length > 0 ? p : undefined;
 }
 
-export async function GET(request: NextRequest, context?: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext) {
   return proxyRequest(request, await getPathSegments(context));
 }
-export async function POST(request: NextRequest, context?: RouteContext) {
+export async function POST(request: NextRequest, context: RouteContext) {
   return proxyRequest(request, await getPathSegments(context));
 }
-export async function PUT(request: NextRequest, context?: RouteContext) {
+export async function PUT(request: NextRequest, context: RouteContext) {
   return proxyRequest(request, await getPathSegments(context));
 }
-export async function PATCH(request: NextRequest, context?: RouteContext) {
+export async function PATCH(request: NextRequest, context: RouteContext) {
   return proxyRequest(request, await getPathSegments(context));
 }
-export async function DELETE(request: NextRequest, context?: RouteContext) {
+export async function DELETE(request: NextRequest, context: RouteContext) {
   return proxyRequest(request, await getPathSegments(context));
 }
 export async function OPTIONS() {
