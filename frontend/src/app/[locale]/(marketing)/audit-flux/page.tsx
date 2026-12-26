@@ -513,6 +513,21 @@ export default function AuditFluxPage() {
                   </p>
                 </div>
 
+                <div style={{ background: "#fff", border: "1px solid var(--line)", borderRadius: 24, padding: 22 }}>
+                  <h3 style={{ margin: "0 0 8px", fontSize: 18, color: "var(--ink)" }}>{t("Exemple de diagnostic", "Example audit")}</h3>
+                  <p style={{ margin: 0, fontSize: 14, color: "var(--ink-3)" }}>{t("Catalogue de démonstration", "Demo catalog")}</p>
+                  <ul style={{ margin: "10px 0 0", paddingLeft: 20, fontSize: 14, lineHeight: 1.7, color: "var(--ink-2)" }}>
+                    <li>
+                      <strong>{t("GTIN absent sur des variantes.", "Some variants are missing a GTIN.")}</strong>{" "}
+                      {t("Vérifiez le code attribué par le fabricant à chacune.", "Check the manufacturer-assigned code for each variant.")}
+                    </li>
+                    <li>
+                      <strong>{t("Image principale manquante.", "Main image is missing.")}</strong>{" "}
+                      {t("Ajoutez une image correspondant au produit.", "Add an image that shows the product.")}
+                    </li>
+                  </ul>
+                </div>
+
                 {[
                   {
                     icon: <Gauge size={18} />,

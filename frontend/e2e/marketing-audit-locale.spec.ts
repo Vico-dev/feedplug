@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { seo } from "../src/lib/seo";
 
 const paths = [
   {
@@ -9,6 +10,15 @@ const paths = [
     submit: "Get my audit", rejected: "Your session expired. Reload the page and try again.",
     confirmed: /Your audit request is confirmed/, connection: "Source connection required",
     unavailable: "Audit not found",
+    formTitle: "Free product feed audit", reportTitle: "Product feed audit report", openGraphLocale: "en_GB",
+    example: {
+      title: "Example audit",
+      lines: [
+        "Demo catalog",
+        "Some variants are missing a GTIN. Check the manufacturer-assigned code for each variant.",
+        "Main image is missing. Add an image that shows the product.",
+      ],
+    },
   },
   {
     locale: "fr", home: "/fr", audit: "/audit-flux",
@@ -18,6 +28,15 @@ const paths = [
     submit: "Recevoir mon diagnostic", rejected: "Session expirée. Rechargez la page puis réessayez.",
     confirmed: /Votre demande d’audit est confirmée/, connection: "Connexion source requise",
     unavailable: "Audit introuvable",
+    formTitle: "Audit gratuit de flux produits", reportTitle: "Rapport d’audit de flux", openGraphLocale: "fr_FR",
+    example: {
+      title: "Exemple de diagnostic",
+      lines: [
+        "Catalogue de démonstration",
+        "GTIN absent sur des variantes. Vérifiez le code attribué par le fabricant à chacune.",
+        "Image principale manquante. Ajoutez une image correspondant au produit.",
+      ],
+    },
   },
 ] as const;
 
@@ -67,6 +86,7 @@ for (const copy of paths) {
         return route.continue();
       });
 
+      await page.addInitScript(() => localStorage.setItem("feedplug_cookie_consent", "refused"));
       await page.goto(copy.home);
       await expect(page.locator("html")).toHaveAttribute("lang", copy.locale);
       const entry = page.getByRole("link", { name: copy.entry }).first();
@@ -74,6 +94,16 @@ for (const copy of paths) {
       await entry.click();
       await expect(page.getByRole("heading", { name: copy.heading })).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("lang", copy.locale);
+      await expect(page).toHaveTitle(copy.formTitle);
+      await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `${seo.marketingUrl}${copy.audit}`);
+      await expect(page.locator('meta[property="og:locale"]')).toHaveAttribute("content", copy.openGraphLocale);
+      const exampleHeading = page.getByRole("heading", { name: copy.example.title, exact: true });
+      await expect(exampleHeading).toBeVisible();
+      const example = page.getByRole("complementary").filter({ has: exampleHeading });
+      for (const line of copy.example.lines) await expect(example).toContainText(line);
+      if (copy.locale === "en") {
+        await expect(page.getByRole("main")).not.toContainText(/Exemple de diagnostic|Catalogue de démonstration|GTIN absent|Image principale manquante/);
+      }
       if (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY) {
         await expect(page.locator("[data-audit-test-language]")).toHaveAttribute("data-audit-test-language", copy.locale);
       }
@@ -91,6 +121,9 @@ for (const copy of paths) {
       await expect(page).toHaveURL(new RegExp(`${copy.audit}/${shareToken}\\?new=1$`));
       await expect(page.locator("html")).toHaveAttribute("lang", copy.locale);
       await expect(page.getByText(copy.confirmed)).toBeVisible();
+      await expect(page).toHaveTitle(copy.reportTitle);
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
+      await expect(page.locator('meta[name="referrer"]')).toHaveAttribute("content", "no-referrer");
       await expect(page.getByText(copy.connection, { exact: true })).toBeVisible();
       expect(submitted).toHaveLength(2);
       for (const request of submitted) {
@@ -98,6 +131,7 @@ for (const copy of paths) {
       }
       await page.goto(`${copy.audit}/fixture-missing`);
       await expect(page.getByText(copy.unavailable, { exact: true })).toBeVisible();
+      await expect(page).toHaveTitle(copy.reportTitle);
     });
   });
 }
