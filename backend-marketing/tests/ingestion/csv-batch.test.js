@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+test.beforeEach(t => t.mock.method(console, 'log', () => {}));
+
 // Sprint 2 (B-PROPER) — vérifie que ingestCsvFromUrl précharge les lignes
 // existantes en UNE requête (plus de SELECT par produit = N+1 supprimé) et
 // produit les bons counts insert/update sur un petit jeu.
@@ -28,8 +30,8 @@ function createInstrumentedPrisma(existing) {
     stats,
     async $queryRawUnsafe(sql) {
       const s = String(sql);
-      // Préchargement bulk : SELECT * sans clause originid.
-      if (/SELECT \* FROM "FeedItem" WHERE feedid = \$1::text\s*$/.test(s.trim())) {
+      // Préchargement des lignes existantes en une seule requête groupée.
+      if (/SELECT [\w, ]+ FROM "FeedItem" WHERE feedid = \$1::text AND originid = ANY\(\$2::text\[\]\)\s*$/.test(s.trim())) {
         stats.bulkPreload++;
         return existingRows;
       }
@@ -44,7 +46,7 @@ function createInstrumentedPrisma(existing) {
     async $executeRawUnsafe(sql) {
       const s = String(sql);
       if (/^\s*INSERT INTO "FeedItem"/.test(s)) stats.inserts++;
-      else if (/^\s*UPDATE "FeedItem"/.test(s)) stats.updates++;
+      else if (/^\s*UPDATE "FeedItem" AS fi SET url/.test(s)) stats.updates++;
       return 1;
     },
   };

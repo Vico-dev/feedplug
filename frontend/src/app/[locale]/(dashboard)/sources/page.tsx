@@ -22,7 +22,7 @@ import {
   PageButtonPrimary,
   PageButtonSecondary,
 } from '@/components/layout';
-import { getIngestionSyncToastMessage, getIngestionEmptyFileMessage } from '@/lib/ingestion-sync-message';
+import { getIngestionSyncToastMessage, type IngestionRunResponse } from '@/lib/ingestion-sync-message';
 import { ALL_MAPPING_FIELDS, CHANNEL_OPTIONS, MAPPING_FIELDS_GROUPS, getMappingFieldsForChannel, type MappingOutputChannel } from '@/lib/mapping-field-groups';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { buildLocalizedPath, getLocalePrefixForLocale } from '@/lib/locale-navigation';
@@ -271,6 +271,8 @@ function getLatestRunSummary(feed?: Feed, locale = 'fr-FR') {
   const updated = Number(run.totalUpdated ?? 0);
   const fetched = Number(run.totalFetched ?? 0);
   const skipped = Number(run.totalSkipped ?? 0);
+  const archived = Number(run.totalArchived ?? 0);
+  const reactivated = Number(run.totalReactivated ?? 0);
   const changed = inserted + updated;
 
   if (run.status === 'FAILED') {
@@ -285,13 +287,29 @@ function getLatestRunSummary(feed?: Feed, locale = 'fr-FR') {
     };
   }
 
-  if (changed > 0) {
+  if (changed > 0 || archived > 0 || reactivated > 0) {
+    const parts = [
+      inserted > 0 ? `${inserted} importé(s)` : null,
+      updated > 0 ? `${updated} mis à jour` : null,
+      archived > 0 ? `${archived} archivé(s)` : null,
+      reactivated > 0 ? `${reactivated} réactivé(s)` : null,
+    ].filter(Boolean);
     return {
       tone: 'var(--success)',
       bg: 'var(--success-bg)',
       border: '#BBF7D0',
       label: 'Dernière synchro utile',
-      text: `${inserted} importé(s), ${updated} mis à jour • ${finishedAt}`,
+      text: `${parts.join(', ')} • ${finishedAt}`,
+    };
+  }
+
+  if (run.reconciliationStatus === 'SKIPPED_SUSPICIOUS' || run.reconciliationStatus === 'SKIPPED_CONCURRENT') {
+    return {
+      tone: 'var(--warning)',
+      bg: 'var(--warning-bg)',
+      border: '#FDE68A',
+      label: run.reconciliationStatus === 'SKIPPED_CONCURRENT' ? 'Synchronisations simultanées' : 'Flux incomplet détecté',
+      text: run.reconciliationMessage || `Les produits absents ont été conservés • ${finishedAt}`,
     };
   }
 
@@ -499,24 +517,9 @@ export default function SourcesPage() {
 
     try {
       setRunningIngestion(source.id);
-      const res = await apiClient.post<{
-        message?: string;
-        totalFetched?: number;
-        totalInserted?: number;
-        totalUpdated?: number;
-        totalSkipped?: number;
-        diagnostic?: { sampleColumns?: string[]; skipReason?: string; skipReasonMessage?: string; mappingKeysCount?: number };
-      }>(`/ingestion/feeds/${primaryFeed.id}/runs`, {});
-      const data = res.data ?? {};
-      const totalFetched = data.totalFetched ?? 0;
-      const added = (data.totalInserted ?? 0) + (data.totalUpdated ?? 0);
-
-      if (added > 0 || totalFetched > 0 || (data.totalSkipped ?? 0) > 0) {
-        const { message, type } = getIngestionSyncToastMessage(data, 'sources');
-        showToast(message, type);
-      } else {
-        showToast(getIngestionEmptyFileMessage(), 'error');
-      }
+      const res = await apiClient.post<IngestionRunResponse>(`/ingestion/feeds/${primaryFeed.id}/runs`, {});
+      const { message, type } = getIngestionSyncToastMessage(res.data ?? {}, 'sources');
+      showToast(message, type);
       setTimeout(() => fetchData(), 2000);
     } catch (err: unknown) {
       showToast(getErrorMessage(err, 'Erreur lors de la synchronisation'), 'error');

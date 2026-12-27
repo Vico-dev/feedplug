@@ -85,7 +85,8 @@ async function snapshotGroupPrices(prisma, accountId, opts = {}) {
     JOIN "Feed" f ON f.id = fi.feedid
     JOIN "FeedSource" fs ON fs.id = f.sourceid
     JOIN "Account" a ON a.id = f.accountid
-    WHERE (f.accountid = $1::text OR a.comparatoroptin = true)
+    WHERE ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
+      AND fi.sourceactive = true
       AND fi.groupid IS NOT NULL
       AND fi.price > 0
     GROUP BY fi.groupid, COALESCE(fs.countrycode, '')

@@ -20,7 +20,7 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
       SELECT i.*, f.id as feedid
       FROM "FeedItem" i
       JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text ${feedFilter}
+      WHERE f.accountid = $1::text AND i.sourceactive = true ${feedFilter}
       LIMIT $2::int
     `, ...params);
 
@@ -127,7 +127,7 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
           SELECT i.*, f.id as feedid
           FROM "FeedItem" i
           JOIN "Feed" f ON i.feedid = f.id
-          WHERE i.id IN (${placeholders}) AND f.accountid = $1::text
+          WHERE i.id IN (${placeholders}) AND f.accountid = $1::text AND i.sourceactive = true
         `, accountId, ...itemIds);
       } else {
         const feedFilter = Array.isArray(feedIds) && feedIds.length > 0
@@ -139,7 +139,7 @@ function registerRulesRoutes(app, prisma, getPrismaReady) {
           SELECT i.*, f.id as feedid
           FROM "FeedItem" i
           JOIN "Feed" f ON i.feedid = f.id
-          WHERE f.accountid = $1::text ${feedFilter}
+          WHERE f.accountid = $1::text AND i.sourceactive = true ${feedFilter}
           LIMIT $2::int
         `, ...params);
       }

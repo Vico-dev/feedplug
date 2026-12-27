@@ -919,7 +919,7 @@ app.get('/api/v1/enrichment/segments', async (req, res) => {
     const brands = await getPrisma().$queryRawUnsafe(`
       SELECT i.brand, COUNT(*)::int as count 
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE i.brand IS NOT NULL AND i.brand != '' AND f.accountid = $1::text
+      WHERE i.brand IS NOT NULL AND i.brand != '' AND f.accountid = $1::text AND i.sourceactive = true
       GROUP BY i.brand ORDER BY count DESC LIMIT 30
     `, acct);
     
@@ -927,7 +927,7 @@ app.get('/api/v1/enrichment/segments', async (req, res) => {
     const categories = await getPrisma().$queryRawUnsafe(`
       SELECT i.customfields->>'product_type' as category, COUNT(*)::int as count
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE i.customfields->>'product_type' IS NOT NULL AND f.accountid = $1::text
+      WHERE i.customfields->>'product_type' IS NOT NULL AND f.accountid = $1::text AND i.sourceactive = true
       GROUP BY 1 ORDER BY count DESC LIMIT 30
     `, acct);
     
@@ -940,7 +940,7 @@ app.get('/api/v1/enrichment/segments', async (req, res) => {
         COUNT(CASE WHEN i.price >= 50 AND i.price < 100 THEN 1 END)::int as "50to100",
         COUNT(CASE WHEN i.price >= 100 THEN 1 END)::int as "over100"
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE i.price IS NOT NULL AND f.accountid = $1::text
+      WHERE i.price IS NOT NULL AND f.accountid = $1::text AND i.sourceactive = true
     `, acct);
     
     // Stock
@@ -949,7 +949,7 @@ app.get('/api/v1/enrichment/segments', async (req, res) => {
         COUNT(CASE WHEN i.inventory > 0 THEN 1 END)::int as "inStock",
         COUNT(CASE WHEN i.inventory = 0 OR i.inventory IS NULL THEN 1 END)::int as "outOfStock"
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text
+      WHERE f.accountid = $1::text AND i.sourceactive = true
     `, acct);
     
     // Score (déjà optimisé vs pas)
@@ -961,7 +961,7 @@ app.get('/api/v1/enrichment/segments', async (req, res) => {
         COUNT(CASE WHEN i.customfields->>'optimized_description' IS NULL THEN 1 END)::int as "noOptDesc",
         COUNT(*)::int as total
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text
+      WHERE f.accountid = $1::text AND i.sourceactive = true
     `, acct);
     
     res.json({
@@ -1027,6 +1027,7 @@ app.post('/api/v1/enrichment/filter-items', async (req, res) => {
     }
     
     // Ajouter filtre multi-tenant via JOIN Feed
+    conditions.push('i.sourceactive = true');
     conditions.push(`f.accountid = $${paramIdx}::text`);
     params.push(req.accountId);
     paramIdx++;

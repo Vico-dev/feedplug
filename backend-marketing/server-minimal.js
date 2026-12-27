@@ -323,6 +323,7 @@ const { recordAiUsage, getAiUsage, AI_SOFT_CAP_MONTHLY } = require('./lib/ai-quo
 const { checkAiQuota, quotaMessage } = require('./lib/ai-caps');
 const { createNotification } = require('./lib/notifications');
 const { notifyImportFailure } = require('./lib/import-notifications');
+const { getStaleRunTimeoutMinutes } = require('./lib/ingestion-queue');
 const { enqueueJob: enqueueBackgroundJob, configureJobs } = require('./lib/jobs');
 const { createJobHandlers } = require('./domains/jobs/handlers');
 // Fonctions de sync perf régies (injectées dans createJobHandlers pour la sync auto).
@@ -473,7 +474,7 @@ const initPrisma = async () => {
     // une sync "en cours" éternelle. Fire-and-forget, tolérant aux erreurs.
     (async () => {
       try {
-        const staleMin = Number(process.env.STALE_RUN_TIMEOUT_MIN || 15);
+        const staleMin = getStaleRunTimeoutMinutes();
         const swept = await prismaClient.$executeRawUnsafe(`
           UPDATE "IngestionRun"
           SET status = 'FAILED',
@@ -1871,7 +1872,7 @@ async function verifyItemAccess(itemId, accountId) {
   if (!prismaReady || !prisma) return false;
   try {
     const result = await prisma.$queryRawUnsafe(
-      `SELECT i.id FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id WHERE i.id = $1::text AND f.accountid = $2::text`,
+      `SELECT i.id FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id WHERE i.id = $1::text AND f.accountid = $2::text AND i.sourceactive = true`,
       itemId, accountId
     );
     return result && result.length > 0;
@@ -3048,18 +3049,26 @@ async function executeIngestionJob({ feedId, accountId, ingestionRunId }) {
   if (!prismaReady || !prisma) throw new Error('Prisma non disponible (runIngestionJob)');
   if (!feedId) throw new Error('feedId requis (runIngestionJob)');
   const nowIso = new Date().toISOString();
-  if (ingestionRunId) {
-    await prisma.$executeRawUnsafe(
-      `UPDATE "IngestionRun" SET status = 'RUNNING', startedat = $1::timestamptz WHERE id = $2::text AND feedid = $3::text`,
-      nowIso, ingestionRunId, feedId
-    ).catch(() => {});
-  }
   let feed;
+  let ownsRun = false;
   try {
     feed = await loadFeedForIngestion(feedId, accountId);
     if (!feed) throw new Error('Feed introuvable: ' + feedId);
     const sourceConfig = feed.source.configJson || feed.source.configjson || {};
     const connector = feed.source.connector;
+    if (ingestionRunId) {
+      // Cloud Tasks peut livrer deux fois le même job. Une seule tentative
+      // produit les compteurs d'historique et réconcilie le catalogue.
+      const claimed = await prisma.$executeRawUnsafe(
+        `UPDATE "IngestionRun" SET status = 'RUNNING', startedat = $1::timestamptz
+         WHERE id = $2::text AND feedid = $3::text
+           AND (status IN ('PENDING', 'FAILED')
+                OR (status = 'RUNNING' AND startedat < NOW() - ($4::int * INTERVAL '1 minute')))`,
+        nowIso, ingestionRunId, feedId, getStaleRunTimeoutMinutes()
+      );
+      if (!claimed) return { ok: true, skipped: true };
+      ownsRun = true;
+    }
     const feedObj = {
       id: feed.id,
       name: feed.name,
@@ -3098,7 +3107,9 @@ async function executeIngestionJob({ feedId, accountId, ingestionRunId }) {
         }
       }
       if (!csvUrl && !csvText) throw new Error('csvUrl/gcsPath manquant');
-      result = await ingestCsvFromUrl({ prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText });
+      result = await ingestCsvFromUrl({
+        prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText, background: true, ingestionRunId,
+      });
     } else {
       throw new Error('Connecteur non supporté en background: ' + connector);
     }
@@ -3117,7 +3128,7 @@ async function executeIngestionJob({ feedId, accountId, ingestionRunId }) {
       nowIso, feed.sourceid
     ).catch(() => {});
 
-    if (ingestionRunId) {
+    if (ownsRun && connector !== 'CSV') {
       await prisma.$executeRawUnsafe(
         `UPDATE "IngestionRun" SET status = 'SUCCESS', finishedat = $1::timestamptz,
            totalfetched = $2::int, totalinserted = $3::int, totalupdated = $4::int
@@ -3138,7 +3149,7 @@ async function executeIngestionJob({ feedId, accountId, ingestionRunId }) {
 
     return { ok: true, ...(result || {}) };
   } catch (err) {
-    if (ingestionRunId) {
+    if (ownsRun) {
       await prisma.$executeRawUnsafe(
         `UPDATE "IngestionRun" SET status = 'FAILED', finishedat = $1::timestamptz, errormessage = $2::text WHERE id = $3::text AND feedid = $4::text`,
         new Date().toISOString(), String(err?.message || err).substring(0, 500), ingestionRunId, feedId
@@ -6158,6 +6169,8 @@ registerComparatorRoutes(app, {
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   ingestCsvFromUrl,
+  enqueueBackgroundJob,
+  JOB_TYPES,
 });
 
 const { registerComparateurRoutes } = require('./routes/comparateur');

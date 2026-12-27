@@ -3,10 +3,16 @@
  * afin qu'il comprenne exactement ce qui s'est passé (succès ou échec).
  */
 export interface IngestionRunResponse {
+  status?: string;
   totalFetched?: number;
   totalInserted?: number;
   totalUpdated?: number;
   totalSkipped?: number;
+  totalUnchanged?: number;
+  totalArchived?: number;
+  totalReactivated?: number;
+  reconciliationStatus?: string;
+  reconciliationMessage?: string;
   diagnostic?: {
     sampleColumns?: string[];
     skipReason?: string | null;
@@ -20,12 +26,22 @@ export function getIngestionSyncToastMessage(
   data: IngestionRunResponse,
   context: 'sources' | 'catalogue'
 ): { message: string; type: 'success' | 'error' | 'info' } {
+  if (data.status === 'PENDING' || data.status === 'RUNNING') {
+    return { message: 'Import en attente ou en cours. Son résultat apparaîtra dans l’historique.', type: 'info' };
+  }
+
   const totalFetched = data.totalFetched ?? 0;
   const totalInserted = data.totalInserted ?? 0;
   const totalUpdated = data.totalUpdated ?? 0;
   const totalSkipped = data.totalSkipped ?? 0;
   const added = totalInserted + totalUpdated;
   const diag = data.diagnostic;
+  const presence = [
+    data.totalArchived ? `${data.totalArchived} produit(s) absent(s) archivé(s)` : null,
+    data.totalReactivated ? `${data.totalReactivated} produit(s) réactivé(s)` : null,
+  ].filter(Boolean).join(', ');
+  const preserved = data.reconciliationStatus === 'SKIPPED_SUSPICIOUS' || data.reconciliationStatus === 'SKIPPED_CONCURRENT';
+  const notice = preserved ? data.reconciliationMessage || 'Les produits absents ont été conservés.' : '';
 
   if (added > 0) {
     const parts =
@@ -34,7 +50,18 @@ export function getIngestionSyncToastMessage(
         : totalInserted > 0
           ? `${totalInserted} produit(s) importé(s).`
           : `${totalUpdated} produit(s) mis à jour.`;
-    return { message: parts, type: 'success' };
+    return { message: [parts, presence ? presence + '.' : '', notice].filter(Boolean).join(' '), type: 'success' };
+  }
+
+  if (presence || notice) {
+    return {
+      message: [presence ? `Synchronisation terminée. ${presence}.` : '', notice].filter(Boolean).join(' '),
+      type: notice ? 'info' : 'success',
+    };
+  }
+
+  if (totalFetched === 0 && totalSkipped === 0) {
+    return { message: getIngestionEmptyFileMessage(), type: 'error' };
   }
 
   if (totalFetched > 0 && totalSkipped === 0) {

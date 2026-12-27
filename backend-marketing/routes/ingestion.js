@@ -14,6 +14,7 @@
  */
 const { checkPlanLimit, canUseFeature, countProductsForAccount } = require('../lib/plan-limits');
 const { checkSchedulerAuth } = require('../lib/scheduler-auth');
+const { enqueueIngestionRun } = require('../lib/ingestion-queue');
 const { isFeedDueForScheduledRun } = require('../lib/schedule-eligibility');
 const { downloadText, PREVIEW_LIMITS } = require('../lib/remote-download');
 const { CsvUploadError, saveCsvUpload, prepareCsvConfig, csvUploadStoragePath } = require('../lib/csv-upload');
@@ -644,6 +645,11 @@ function registerIngestionRoutes(app, {
               'totalInserted', ir.totalinserted,
               'totalUpdated', ir.totalupdated,
               'totalSkipped', ir.totalskipped,
+              'totalUnchanged', ir.totalunchanged,
+              'totalArchived', ir.totalarchived,
+              'totalReactivated', ir.totalreactivated,
+              'reconciliationStatus', ir.reconciliationstatus,
+              'reconciliationMessage', ir.reconciliationmessage,
               'errorMessage', ir.errormessage,
               'finishedAt', ir.finishedat
             ) as "latestRun",
@@ -665,6 +671,11 @@ function registerIngestionRoutes(app, {
               ir.totalinserted,
               ir.totalupdated,
               ir.totalskipped,
+              ir.totalunchanged,
+              ir.totalarchived,
+              ir.totalreactivated,
+              ir.reconciliationstatus,
+              ir.reconciliationmessage,
               ir.errormessage,
               ir.finishedat
             FROM "IngestionRun" ir
@@ -771,7 +782,7 @@ function registerIngestionRoutes(app, {
           condition,
           customfields
         FROM "FeedItem"
-        WHERE feedid = ANY($1::text[])
+        WHERE feedid = ANY($1::text[]) AND sourceactive = true
         ORDER BY updatedat DESC NULLS LAST, createdat DESC NULLS LAST
         LIMIT $2
       `, feedIds, sampleSize);
@@ -1120,20 +1131,13 @@ function registerIngestionRoutes(app, {
       // Le frontend doit alors poller GET /api/v1/ingestion/feeds/:id/runs (statut
       // PENDING→RUNNING→SUCCESS/FAILED). Voir contrat dans ARCHITECTURE/rapport.
       if (String(process.env.INGESTION_BACKGROUND || '').trim() === '1') {
-        const ingestionRunId = require('crypto').randomUUID();
-        await prisma.$executeRawUnsafe(
-          `INSERT INTO "IngestionRun" (id, feedid, status, scheduledat) VALUES ($1::text, $2::text, 'PENDING', NOW())`,
-          ingestionRunId, feed.id
-        );
-        await enqueueBackgroundJob(
-          JOB_TYPES.INGESTION_RUN,
-          { feedId: feed.id, accountId: req.accountId, ingestionRunId },
-          { dedupKey: `ingest:${feed.id}`, dedupWindowMs: 5000 }
-        );
+        const run = await enqueueIngestionRun(prisma, {
+          feedId: feed.id, accountId: req.accountId, enqueue: enqueueBackgroundJob, jobType: JOB_TYPES.INGESTION_RUN,
+        });
         return res.status(202).json({
           message: 'Ingestion programmée en arrière-plan',
-          ingestionRunId,
-          status: 'PENDING',
+          ingestionRunId: run.id,
+          status: run.status,
           poll: `/api/v1/ingestion/feeds/${feed.id}/runs`,
         });
       }
@@ -1423,7 +1427,7 @@ function registerIngestionRoutes(app, {
       const items = await prisma.$queryRawUnsafe(`
         SELECT id, customfields
         FROM "FeedItem"
-        WHERE "feedid" = $1::text
+        WHERE "feedid" = $1::text AND sourceactive = true
       `, id);
 
       console.log(`🔄 Mise à jour forcée des customFields pour ${items.length} produits du feed ${feed.name}`);
@@ -1768,23 +1772,17 @@ function registerIngestionRoutes(app, {
           // dès l'enqueue (tentative comptée) pour ne pas ré-enfiler au tick
           // suivant ; runIngestionJob le re-bump à la fin du run réussi.
           if (String(process.env.INGESTION_BACKGROUND || '').trim() === '1') {
-            const ingestionRunId = require('crypto').randomUUID();
-            await prisma.$executeRawUnsafe(
-              `INSERT INTO "IngestionRun" (id, feedid, status, scheduledat) VALUES ($1::text, $2::text, 'PENDING', NOW())`,
-              ingestionRunId, feed.feed_id
-            );
-            await enqueueBackgroundJob(
-              JOB_TYPES.INGESTION_RUN,
-              { feedId: feed.feed_id, accountId: feed.accountid, ingestionRunId, trigger: 'scheduled' },
-              { dedupKey: `ingest:${feed.feed_id}`, dedupWindowMs: 60000 }
-            );
+            const run = await enqueueIngestionRun(prisma, {
+              feedId: feed.feed_id, accountId: feed.accountid, trigger: 'scheduled',
+              enqueue: enqueueBackgroundJob, jobType: JOB_TYPES.INGESTION_RUN,
+            });
             await prisma.$executeRawUnsafe(
               `UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text`,
               now.toISOString(), feed.source_id
             );
             results.executed++;
-            results.enqueued = (results.enqueued || 0) + 1;
-            console.log(`📤 Feed ${feed.feed_name} (${feed.feed_id}) enfilé en background (run ${ingestionRunId})`);
+            results.enqueued = (results.enqueued || 0) + Number(run.created);
+            console.log(`📤 Feed ${feed.feed_name} (${feed.feed_id}) enfilé en background (run ${run.id})`);
             continue;
           }
 
@@ -2017,7 +2015,7 @@ function registerIngestionRoutes(app, {
         const allRows = await prisma.$queryRawUnsafe(`
           SELECT *
           FROM "FeedItem"
-          WHERE feedid = $1::text
+          WHERE feedid = $1::text AND sourceactive = true
         `, id);
         const itemIds = (allRows || []).map((row) => row.id).filter(Boolean);
         const activationRows = itemIds.length > 0
@@ -2211,7 +2209,7 @@ function registerIngestionRoutes(app, {
             WHERE ${googleEnabledExpr}
           )::int AS published
         FROM "FeedItem"
-        WHERE feedid = $1::text
+        WHERE feedid = $1::text AND sourceactive = true
       `, id);
       const summary = summaryRows?.[0] || {};
       const catalogueSummary = {
@@ -2230,7 +2228,7 @@ function registerIngestionRoutes(app, {
         prisma.$queryRawUnsafe(`
           SELECT DISTINCT BTRIM(brand) AS value
           FROM "FeedItem"
-          WHERE feedid = $1::text
+          WHERE feedid = $1::text AND sourceactive = true
             AND brand IS NOT NULL
             AND BTRIM(brand) <> ''
           ORDER BY value ASC
@@ -2238,7 +2236,7 @@ function registerIngestionRoutes(app, {
         prisma.$queryRawUnsafe(`
           SELECT DISTINCT ${categoryExpr} AS value
           FROM "FeedItem"
-          WHERE feedid = $1::text
+          WHERE feedid = $1::text AND sourceactive = true
             AND ${categoryExpr} IS NOT NULL
           ORDER BY value ASC
         `, id),
@@ -2248,7 +2246,7 @@ function registerIngestionRoutes(app, {
         categories: (categoryOptionRows || []).map((row) => row.value).filter(Boolean),
       };
 
-      const whereClauses = [`"feedid" = $1::text`];
+      const whereClauses = [`"feedid" = $1::text`, `sourceactive = true`];
       const whereParams = [id];
       let paramIndex = 2;
 
@@ -2421,7 +2419,7 @@ function registerIngestionRoutes(app, {
                contenthash AS "contentHash", createdat AS "createdAt",
                gtin, mpn, condition, customfields
         FROM "FeedItem"
-        WHERE feedid = $1::text ${excludeOverrides}
+        WHERE feedid = $1::text AND sourceactive = true ${excludeOverrides}
         ORDER BY createdat DESC
         LIMIT $2::int
       `, id, limit);
@@ -4458,7 +4456,7 @@ function registerIngestionRoutes(app, {
       // Récupérer les items du feed
       const items = await prisma.$queryRawUnsafe(`
         SELECT * FROM "FeedItem"
-        WHERE "feedid" = $1::text
+        WHERE "feedid" = $1::text AND sourceactive = true
         LIMIT $2::int
       `, id, limit);
 
@@ -4543,7 +4541,7 @@ function registerIngestionRoutes(app, {
       // Récupérer les items du feed
       const items = await prisma.$queryRawUnsafe(`
         SELECT * FROM "FeedItem"
-        WHERE "feedid" = $1::text
+        WHERE "feedid" = $1::text AND sourceactive = true
         LIMIT $2::int
       `, id, limit);
 
@@ -4805,7 +4803,7 @@ function registerIngestionRoutes(app, {
             WHERE ${googleEnabledExpr}
           )::int AS published
         FROM "FeedItem"
-        WHERE feedid = $1::text
+        WHERE feedid = $1::text AND sourceactive = true
       `, id);
 
       const summary = rows?.[0] || {};
@@ -4883,12 +4881,12 @@ function registerIngestionRoutes(app, {
             COUNT(*) FILTER (WHERE ${readyExpr})::int AS ready_for_channels,
             COUNT(*) FILTER (WHERE ${blockingExpr})::int AS blocking_core
           FROM "FeedItem"
-          WHERE feedid = $1::text
+          WHERE feedid = $1::text AND sourceactive = true
         `, id),
         prisma.$queryRawUnsafe(`
           SELECT *
           FROM "FeedItem"
-          WHERE feedid = $1::text
+          WHERE feedid = $1::text AND sourceactive = true
           ORDER BY updatedat DESC NULLS LAST, createdat DESC NULLS LAST
           LIMIT 250
         `, id),

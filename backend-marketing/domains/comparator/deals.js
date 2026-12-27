@@ -66,7 +66,7 @@ async function getPublicDeals(prisma, accountId, { country, limit, offset }) {
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
       JOIN "Account" a     ON a.id = f.accountid
-      WHERE fi.groupid IS NOT NULL
+      WHERE fi.sourceactive = true AND fi.groupid IS NOT NULL
         AND fi.price > 0
         AND ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         AND COALESCE(fs.countrycode, '') = $2::text

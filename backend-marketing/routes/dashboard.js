@@ -42,7 +42,7 @@ app.get('/api/v1/dashboard/overview', requireAuth, async (req, res) => {
     const productsResult = await prisma.$queryRawUnsafe(`
       SELECT COUNT(*)::int as total
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text
+      WHERE f.accountid = $1::text AND i.sourceactive = true
     `, acct);
 
     // Score moyen sur tout le catalogue (par lots pour limiter la mémoire)
@@ -55,7 +55,7 @@ app.get('/api/v1/dashboard/overview', requireAuth, async (req, res) => {
       const scoreItems = await prisma.$queryRawUnsafe(`
         SELECT i.title, i.descriptiontext, i.imageurl, i.brand, i.gtin, i.mpn, i.customfields
         FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-        WHERE f.accountid = $1::text
+        WHERE f.accountid = $1::text AND i.sourceactive = true
         ORDER BY i.id ASC
         LIMIT $2::int OFFSET $3::int
       `, acct, BATCH_SIZE, offset);
@@ -84,7 +84,7 @@ app.get('/api/v1/dashboard/overview', requireAuth, async (req, res) => {
         COUNT(CASE WHEN i.customfields->>'optimized_title' IS NOT NULL THEN 1 END)::int as "optimizedTitles",
         COUNT(CASE WHEN i.customfields->>'optimized_description' IS NOT NULL THEN 1 END)::int as "optimizedDescriptions"
       FROM "FeedItem" i JOIN "Feed" f ON i.feedid = f.id
-      WHERE f.accountid = $1::text
+      WHERE f.accountid = $1::text AND i.sourceactive = true
     `, acct);
 
     // Dernier import (colonnes en minuscules en base : lastrunat, finishedat, feedid)

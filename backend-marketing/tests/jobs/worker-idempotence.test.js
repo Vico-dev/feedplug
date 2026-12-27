@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+test.beforeEach(t => t.mock.method(console, 'log', () => {}));
+
 // Sprint 2 (B-PROPER) — idempotence du worker de jobs.
 // Le worker dispatche vers des handlers idempotents. Pour l'ingestion, la
 // garantie d'idempotence repose sur l'upsert par (feedid, originid) : ré-exécuter
@@ -22,7 +24,7 @@ function createInMemoryPrisma() {
     items, stats,
     async $queryRawUnsafe(sql, p1) {
       const s = String(sql).trim();
-      if (/SELECT \* FROM "FeedItem" WHERE feedid = \$1::text$/.test(s)) {
+      if (/SELECT [\w, ]+ FROM "FeedItem" WHERE feedid = \$1::text AND originid = ANY\(\$2::text\[\]\)$/.test(s)) {
         // Préchargement : renvoie toutes les lignes du feed.
         const out = [];
         for (const [k, row] of items) if (row.feedid === p1) out.push(row);
@@ -37,19 +39,18 @@ function createInMemoryPrisma() {
     async $executeRawUnsafe(sql, ...args) {
       const s = String(sql).trim();
       if (/^INSERT INTO "FeedItem"/.test(s)) {
-        // args: id, feedid, originid, ... contenthash @ index 18
-        const [id, feedid, originid] = args;
-        const contenthash = args[18];
-        const key = `${feedid}::${originid}`;
-        // Simule la contrainte unique : insert d'une clé existante = erreur.
-        if (items.has(key)) {
-          const e = new Error('duplicate key value violates unique constraint "uniq_feeditem_feed_origin"');
-          e.code = 'P2010';
-          throw e;
+        const columns = 21;
+        let inserted = 0;
+        for (let offset = 0; offset < args.length; offset += columns) {
+          const values = args.slice(offset, offset + columns);
+          const [id, feedid, originid] = values;
+          const key = `${feedid}::${originid}`;
+          if (items.has(key)) continue;
+          items.set(key, { id, feedid, originid, contenthash: values[18], customfields: JSON.parse(values[20]) });
+          stats.inserts++;
+          inserted++;
         }
-        items.set(key, { id, feedid, originid, contenthash, customfields: {} });
-        stats.inserts++;
-        return 1;
+        return inserted;
       }
       return 1; // UPDATE etc. comptés via la 1re passe
     },

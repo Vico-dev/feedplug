@@ -75,7 +75,7 @@ async function runProductSearch(prisma, accountId, { country, qNorm, brand, sort
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
       JOIN "Account" a     ON a.id = f.accountid
-      WHERE fi.groupid IS NOT NULL
+      WHERE fi.sourceactive = true AND fi.groupid IS NOT NULL
         AND fi.price > 0
         AND ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         AND COALESCE(fs.countrycode, '') = $2::text
@@ -118,7 +118,7 @@ async function getCategoryProducts(prisma, accountId, { country, categoryId, lim
       JOIN "Feed" f        ON f.id = fi.feedid
       JOIN "FeedSource" fs ON fs.id = f.sourceid
       JOIN "Account" a     ON a.id = f.accountid
-      WHERE fi.groupid IS NOT NULL AND fi.price > 0
+      WHERE fi.sourceactive = true AND fi.groupid IS NOT NULL AND fi.price > 0
         AND ((f.accountid = $1::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         AND COALESCE(fs.countrycode, '') = $2::text
       GROUP BY fi.groupid
@@ -270,7 +270,7 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
         JOIN "Feed" f        ON f.id = fi.feedid
         JOIN "FeedSource" fs ON fs.id = f.sourceid
         JOIN "Account" a     ON a.id = f.accountid
-        WHERE fi.groupid = $1::text
+        WHERE fi.groupid = $1::text AND fi.sourceactive = true
           AND fi.price > 0
           AND ((f.accountid = $2::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
           AND COALESCE(fs.countrycode, '') = $3::text
@@ -334,7 +334,7 @@ function registerComparateurRoutes(app, { getPrisma, getPrismaReady }) {
         JOIN "Feed" f        ON f.id = fi.feedid
         JOIN "FeedSource" fs ON fs.id = f.sourceid
         JOIN "Account" a     ON a.id = f.accountid
-        WHERE fi.id = $1::text AND ((f.accountid = $2::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
+        WHERE fi.id = $1::text AND fi.sourceactive = true AND ((f.accountid = $2::text AND fs.approvalstatus = 'approved') OR a.comparatoroptin = true)
         LIMIT 1
       `, req.params.offerId, COMPARATOR_ACCOUNT_ID);
       const offer = rows[0];

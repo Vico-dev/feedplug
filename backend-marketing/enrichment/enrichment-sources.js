@@ -107,7 +107,7 @@ async function applyEnrichmentSources(prisma, feedId, accountId, storage = null)
   const items = await prisma.$queryRawUnsafe(`
     SELECT id, originid, sku, mpn, customfields
     FROM "FeedItem"
-    WHERE feedid = $1::text
+    WHERE feedid = $1::text AND sourceactive = true
   `, feedId);
 
   let totalUpdated = 0;

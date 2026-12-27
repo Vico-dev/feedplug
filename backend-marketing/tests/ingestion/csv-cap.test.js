@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+test.beforeEach(t => t.mock.method(console, 'log', () => {}));
+
 // B-STOP2 — plafond d'ingestion synchrone (MAX_INGEST_PRODUCTS).
 // On fixe le plafond à 3 AVANT de require() le module : la constante est lue
 // au runtime (Number(process.env.MAX_INGEST_PRODUCTS || 5000)) dans le handler,
@@ -54,4 +56,34 @@ test('ingestCsvFromUrl does not throw the cap error below MAX_INGEST_PRODUCTS', 
   // normalement (stub renvoie [] pour les SELECT, donc tout est inséré).
   const result = await ingestCsvFromUrl({ prisma, feed, csvText });
   assert.equal(result.totalFetched, 2);
+});
+
+test('un CSV au-dessus du seuil synchrone ne touche pas le catalogue et passe par lots dans le worker', async () => {
+  const sizes = [];
+  const prisma = {
+    async $queryRawUnsafe() { return []; },
+    async $executeRawUnsafe(sql, ...params) {
+      if (!/^\s*INSERT INTO "FeedItem"/.test(sql)) return 0;
+      const records = params.length / 21;
+      sizes.push(records);
+      return records;
+    },
+  };
+  const feed = { id: 'fixture-batch' };
+  const csvText = buildCsv(5) + '\nSKU-0,Occurrence suivante,99.99';
+  await assert.rejects(ingestCsvFromUrl({ prisma, feed, csvText }), { code: 'INGEST_TOO_LARGE' });
+  assert.deepEqual(sizes, []);
+
+  const original = process.env.INGEST_ROW_CHUNK;
+  process.env.INGEST_ROW_CHUNK = '2';
+  try {
+    const result = await ingestCsvFromUrl({ prisma, feed, csvText, background: true });
+    assert.equal(result.totalFetched, 6);
+    assert.equal(result.totalInserted, 5);
+    assert.equal(result.totalSkipped, 1);
+    assert.equal(sizes.reduce((a, b) => a + b, 0), 5);
+  } finally {
+    if (original === undefined) delete process.env.INGEST_ROW_CHUNK;
+    else process.env.INGEST_ROW_CHUNK = original;
+  }
 });

@@ -336,6 +336,7 @@ function createGmcPush(deps) {
                brand, sku, price, currency, inventory, customfields, gtin, mpn
         FROM "FeedItem"
         WHERE feedid = $1::text
+          AND sourceactive = true
           ${legacyGoogleFilter}
       `,
       feedId
