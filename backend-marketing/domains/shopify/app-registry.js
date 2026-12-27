@@ -19,8 +19,26 @@
 const DEFAULT_CATALOG_SCOPES = 'read_products';
 const LISTED_WEBHOOK_PATH = '/api/v1/webhooks/shopify';
 const CONNECTOR_WEBHOOK_PATH = '/api/v1/webhooks/shopify/connector';
-const DEFAULT_CALLBACK_URL =
-  'https://api.feedplug.com/api/v1/connectors/shopify/callback';
+const DEFAULT_CALLBACK_PATH = '/api/v1/connectors/shopify/callback';
+
+function normalizePublicBaseUrl(value) {
+  return String(value || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api\/v1$/i, '');
+}
+
+function buildShopifyCallbackUrl(baseUrl) {
+  const normalizedBaseUrl = normalizePublicBaseUrl(baseUrl);
+  if (!normalizedBaseUrl) return '';
+  return `${normalizedBaseUrl}${DEFAULT_CALLBACK_PATH}`;
+}
+
+function getDefaultShopifyCallbackUrl(env = process.env) {
+  return buildShopifyCallbackUrl(
+    env.API_PUBLIC_URL || env.PUBLIC_BACKEND_URL || env.API_URL || ''
+  );
+}
 
 /**
  * Construit le registre des apps Shopify depuis un objet d'environnement.
@@ -39,7 +57,7 @@ function buildShopifyApps(env = process.env, opts = {}) {
       appId: 'listed',
       apiKey: env.SHOPIFY_API_KEY || '',
       apiSecret: env.SHOPIFY_API_SECRET || '',
-      callbackUrl: env.SHOPIFY_CALLBACK_URL || DEFAULT_CALLBACK_URL,
+      callbackUrl: env.SHOPIFY_CALLBACK_URL || getDefaultShopifyCallbackUrl(env),
       scopes: env.SHOPIFY_SCOPES || defaultScopes,
       webhookPath: LISTED_WEBHOOK_PATH,
       embedded: true,
@@ -59,7 +77,7 @@ function buildShopifyApps(env = process.env, opts = {}) {
       callbackUrl:
         env.SHOPIFY_CONNECTOR_CALLBACK_URL ||
         env.SHOPIFY_CALLBACK_URL ||
-        DEFAULT_CALLBACK_URL,
+        getDefaultShopifyCallbackUrl(env),
       scopes: env.SHOPIFY_CONNECTOR_SCOPES || DEFAULT_CATALOG_SCOPES,
       webhookPath: CONNECTOR_WEBHOOK_PATH,
       embedded: false,
@@ -89,6 +107,8 @@ function resolveShopifyApp(apps, appId) {
 
 module.exports = {
   buildShopifyApps,
+  buildShopifyCallbackUrl,
+  getDefaultShopifyCallbackUrl,
   resolveShopifyApp,
   LISTED_WEBHOOK_PATH,
   CONNECTOR_WEBHOOK_PATH,

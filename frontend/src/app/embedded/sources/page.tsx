@@ -2,6 +2,7 @@
 
 import {
   Badge,
+  Banner,
   BlockStack,
   Box,
   Card,
@@ -49,6 +50,7 @@ type SourceOverview = {
   lastSyncAt: string | null;
   connectedAt: string | null;
   totalItems: number;
+  catalogQuota?: { products: number; maxProducts: number };
   items: FeedItemSummary[];
 };
 
@@ -104,6 +106,7 @@ export default function EmbeddedSourcesPage() {
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<SourceOverview | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncRequestedAt, setSyncRequestedAt] = useState<string | null>(null);
 
   const showToast = useCallback(
     (message: string, isError = false) => {
@@ -144,6 +147,8 @@ export default function EmbeddedSourcesPage() {
       }
       const body = (await response.json()) as SourceOverview;
       setOverview(body);
+      setSyncRequestedAt(requested => requested && body.lastSyncAt
+        && Date.parse(body.lastSyncAt) >= Date.parse(requested) ? null : requested);
     } catch (err) {
       showToast(err instanceof Error ? err.message : t("sources.toast.networkError"), true);
     } finally {
@@ -154,6 +159,16 @@ export default function EmbeddedSourcesPage() {
   useEffect(() => {
     void refetch();
   }, [refetch]);
+
+  useEffect(() => {
+    if (!syncRequestedAt) return;
+    const poll = window.setInterval(() => { void refetch(); }, 8000);
+    const stop = window.setTimeout(() => setSyncRequestedAt(null), 15 * 60 * 1000);
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(stop);
+    };
+  }, [refetch, syncRequestedAt]);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -167,11 +182,9 @@ export default function EmbeddedSourcesPage() {
         showToast(body?.message || `Error ${response.status}`, true);
         return;
       }
+      const { startedAt } = (await response.json()) as { startedAt: string };
+      setSyncRequestedAt(startedAt);
       showToast(t("sources.toast.syncTriggered"));
-      // Polling léger : on relit l'overview après 8s pour voir le nouveau lastSyncAt
-      window.setTimeout(() => {
-        void refetch();
-      }, 8000);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Erreur réseau", true);
     } finally {
@@ -223,7 +236,7 @@ export default function EmbeddedSourcesPage() {
         <button
           variant="primary"
           onClick={handleSync}
-          loading={syncing ? "" : undefined}
+          loading={syncing || syncRequestedAt ? "" : undefined}
         >
           {t("sources.syncNow")}
         </button>
@@ -249,12 +262,20 @@ export default function EmbeddedSourcesPage() {
               <InlineStack gap="600" wrap>
                 <BlockStack gap="100">
                   <Text variant="bodySm" as="p" tone="subdued">
-                    {t("sources.productsSynced")}
+                    {t(overview.catalogQuota ? "sources.variantsSynced" : "sources.productsSynced")}
                   </Text>
                   <Text variant="headingLg" as="p">
                     {overview.totalItems.toLocaleString(intlLocale)}
                   </Text>
                 </BlockStack>
+                {overview.catalogQuota ? (
+                  <BlockStack gap="100">
+                    <Text variant="bodySm" as="p" tone="subdued">{t("sources.planProducts")}</Text>
+                    <Text variant="bodyMd" as="p">
+                      {overview.catalogQuota.products.toLocaleString(intlLocale)} / {overview.catalogQuota.maxProducts.toLocaleString(intlLocale)}
+                    </Text>
+                  </BlockStack>
+                ) : null}
                 <BlockStack gap="100">
                   <Text variant="bodySm" as="p" tone="subdued">
                     {t("sources.lastSync")}
@@ -264,6 +285,9 @@ export default function EmbeddedSourcesPage() {
                   </Text>
                 </BlockStack>
               </InlineStack>
+              {overview.catalogQuota && overview.catalogQuota.products >= overview.catalogQuota.maxProducts ? (
+                <Banner tone="warning">{t("sources.planProductsFull")}</Banner>
+              ) : null}
             </BlockStack>
           </Card>
         </Layout.Section>

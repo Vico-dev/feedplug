@@ -1,15 +1,8 @@
 /**
- * Routes du domaine "billing Shopify" (4 routes /api/v1/billing/shopify/*) :
- * Managed Pricing — création de l'URL d'abonnement (subscribe), retour post-approbation
- * (return), lecture de l'abonnement courant (current) et annulation (cancel).
- *
- * Extrait de server-minimal.js (même pattern que routes/ingestion.js et
- * routes/platforms.js) : corps de handlers copiés À L'IDENTIQUE. Seul ajout en tête
- * des handlers utilisant Prisma : `const prisma = getPrisma(); const prismaReady = getPrismaReady();`.
- * Le helper partagé findShopifyCredentialForAccount et les modules shopifyBilling /
- * shopifyManagedPricing restent dans server-minimal.js et sont injectés via `deps`.
- * AUCUN changement de comportement.
+ * Sélection du forfait, retour, statut et annulation de la facturation Shopify.
  */
+const { MANAGED_SUBSCRIPTION_PREFIX } = require('../domains/shopify/app-pricing');
+
 function registerShopifyBillingRoutes(app, {
   getPrisma,
   getPrismaReady,
@@ -19,6 +12,8 @@ function registerShopifyBillingRoutes(app, {
   findShopifyCredentialForAccount,
   shopifyBilling,
   shopifyManagedPricing,
+  isShopifyAppPricingConfigured,
+  syncShopifyPricing,
 }) {
 app.post('/api/v1/billing/shopify/subscribe', authenticateJwtOrShopifySession, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
@@ -40,7 +35,7 @@ app.post('/api/v1/billing/shopify/subscribe', authenticateJwtOrShopifySession, a
       });
     }
 
-    const credential = await findShopifyCredentialForAccount(accountId);
+    const credential = await findShopifyCredentialForAccount(accountId, req.user.shopifyShop);
     if (!credential) {
       return res.status(409).json({
         message: 'Boutique Shopify non connectée.',
@@ -55,7 +50,7 @@ app.post('/api/v1/billing/shopify/subscribe', authenticateJwtOrShopifySession, a
     // Trace la tentative en DB (status PENDING) uniquement si un plan précis a
     // été cliqué. Le subscription_id réel est attribué par Shopify lors de
     // l'approbation et nous arrive via webhook app_subscriptions/update.
-    if (plan) {
+    if (plan && !isShopifyAppPricingConfigured()) {
       await shopifyBilling.upsertShopifySubscription({
         prisma,
         row: {
@@ -63,8 +58,8 @@ app.post('/api/v1/billing/shopify/subscribe', authenticateJwtOrShopifySession, a
           shopDomain: credential.shop,
           shopifySubscriptionId: `pending_${accountId}_${plan.handle}_${Date.now()}`,
           planKey: plan.handle.toUpperCase(),
-          priceAmount: plan.priceEur,
-          currency: 'EUR',
+          priceAmount: plan.priceAmount,
+          currency: shopifyManagedPricing.SHOPIFY_PLAN_CURRENCY,
           interval: 'EVERY_30_DAYS',
           status: 'PENDING',
           trialDays: plan.trialDays || 0,
@@ -78,7 +73,8 @@ app.post('/api/v1/billing/shopify/subscribe', authenticateJwtOrShopifySession, a
     return res.json({
       confirmationUrl,
       plan: plan ? plan.handle : null,
-      priceEur: plan ? plan.priceEur : null,
+      priceAmount: plan ? plan.priceAmount : null,
+      currency: plan ? shopifyManagedPricing.SHOPIFY_PLAN_CURRENCY : null,
     });
   } catch (err) {
     console.error('Shopify managed pricing subscribe error:', err);
@@ -104,7 +100,8 @@ app.get('/api/v1/billing/shopify/return', async (req, res) => {
       return res.status(404).send('Aucune subscription en attente');
     }
 
-    const credential = await findShopifyCredentialForAccount(accountId);
+    const credential = !isShopifyAppPricingConfigured()
+      && await findShopifyCredentialForAccount(accountId, subRow.shop_domain);
     if (credential) {
       try {
         const fresh = await shopifyBilling.getAppSubscription({
@@ -159,13 +156,16 @@ app.get('/api/v1/billing/shopify/current', authenticateJwtOrShopifySession, asyn
     if (!prismaReady || !prisma) {
       return res.status(503).json({ message: 'Service indisponible' });
     }
-    const sub = await shopifyBilling.findActiveSubscriptionForAccount({
-      prisma,
-      accountId: req.user.accountId,
-    });
+    const accountId = req.user.accountId;
+    const shop = req.user.shopifyShop;
+    const synced = await syncShopifyPricing({ prisma, accountId, shop });
+    const sub = synced === undefined
+      ? await shopifyBilling.findActiveSubscriptionForAccount({ prisma, accountId, shopDomain: shop })
+      : synced;
     if (!sub) {
       return res.json({ active: false });
     }
+    const cancelAtEndOfCycle = sub.cancel_at_end_of_cycle === true;
     return res.json({
       active: sub.status === 'ACTIVE' || sub.status === 'PENDING',
       subscriptionId: sub.shopify_subscription_id,
@@ -176,6 +176,8 @@ app.get('/api/v1/billing/shopify/current', authenticateJwtOrShopifySession, asyn
       status: sub.status,
       trialEndsAt: sub.trial_ends_at,
       currentPeriodEnd: sub.current_period_end,
+      cancelAtEndOfCycle,
+      cancellationEndsAt: cancelAtEndOfCycle ? (sub.current_period_end || sub.trial_ends_at || null) : null,
       testMode: sub.test_mode === true,
     });
   } catch (err) {
@@ -191,19 +193,19 @@ app.post('/api/v1/billing/shopify/cancel', authenticateJwtOrShopifySession, asyn
       return res.status(503).json({ message: 'Service indisponible' });
     }
     const accountId = req.user.accountId;
-    const subRow = await shopifyBilling.findActiveSubscriptionForAccount({ prisma, accountId });
+    const subRow = await shopifyBilling.findActiveSubscriptionForAccount({ prisma, accountId, shopDomain: req.user.shopifyShop });
     if (!subRow) {
       return res.status(404).json({ message: 'Aucune subscription Shopify active' });
     }
-    const credential = await findShopifyCredentialForAccount(accountId);
     const subId = subRow.shopify_subscription_id || '';
+    if (subId.startsWith(MANAGED_SUBSCRIPTION_PREFIX)) {
+      return res.status(409).json({ message: 'Gérez cet abonnement dans l’administration Shopify.' });
+    }
+    const credential = await findShopifyCredentialForAccount(accountId, subRow.shop_domain);
     const isPendingPlaceholder = subId.startsWith('pending_');
 
-    // Cas 1 : sub PENDING (placeholder, jamais approuvée) ou pas de credential valide
-    //         → on annule juste localement, pas de call Shopify (qui échouerait
-    //         de toutes façons : pas de subscription Shopify à annuler).
-    // Cas 2 : sub ACTIVE avec credential valide → on call Shopify pour annuler.
-    if (!isPendingPlaceholder && credential) {
+    if (!isPendingPlaceholder) {
+      if (!credential) return res.status(409).json({ message: 'Reconnectez la boutique Shopify pour vérifier l’annulation.' });
       try {
         await shopifyBilling.cancelAppSubscription({
           shop: credential.shop,
@@ -212,19 +214,19 @@ app.post('/api/v1/billing/shopify/cancel', authenticateJwtOrShopifySession, asyn
           prorate: Boolean(req.body?.prorate),
         });
       } catch (cancelErr) {
-        // Si le token est invalide (merchant a désinstallé puis revenu) ou la
-        // sub n'existe plus côté Shopify, on tombe quand même en CANCELLED
-        // localement plutôt que de bloquer le merchant.
-        console.warn('Shopify cancel API failed, marking cancelled locally only:', cancelErr?.message || cancelErr);
+        console.warn('Shopify cancel API failed:', cancelErr?.message || cancelErr);
+        return res.status(502).json({ message: 'Shopify n’a pas confirmé l’annulation. Réessayez dans Shopify ou contactez le support.' });
       }
     }
 
-    await shopifyBilling.markShopifySubscriptionStatus({
-      prisma,
-      shopifySubscriptionId: subId,
-      status: 'CANCELLED',
-      cancelled: true,
-    });
+    if (!isShopifyAppPricingConfigured() || isPendingPlaceholder) {
+      await shopifyBilling.markShopifySubscriptionStatus({
+        prisma,
+        shopifySubscriptionId: subId,
+        status: 'CANCELLED',
+        cancelled: true,
+      });
+    }
     return res.json({ ok: true });
   } catch (err) {
     console.error('Shopify billing cancel error:', err);

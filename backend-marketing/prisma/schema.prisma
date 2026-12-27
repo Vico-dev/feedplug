@@ -187,6 +187,8 @@ model FeedItem {
 
   revisions       FeedItemRevision[]
 
+  sourceActive    Boolean    @default(true) @map("sourceactive")
+  sourceAbsentAt  DateTime?  @map("sourceabsentat")
   @@unique([feedId, originId])
   @@index([feedId])
   @@index([sku])

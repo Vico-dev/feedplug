@@ -1,3 +1,5 @@
+const { getImportNotificationPreference, saveImportNotificationPreference } = require('../lib/import-notifications');
+
 /**
  * Routes du centre de notifications in-app (4 routes /api/v1/notifications/*) :
  * liste + compteur non lus, marquage lu (un/tous), suppression.
@@ -19,6 +21,34 @@ function registerNotificationsRoutes(app, {
 }) {
 // ===== Centre de notifications in-app =====
 app.use('/api/v1/notifications', requireAuth);
+
+app.get('/api/v1/notifications/preferences', async (req, res) => {
+  const prisma = getPrisma();
+  if (!getPrismaReady() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
+  try {
+    const preference = await getImportNotificationPreference(prisma, req.accountId, req.user.id);
+    if (!preference) return res.status(404).json({ message: 'Utilisateur introuvable' });
+    return res.json(preference);
+  } catch {
+    return res.status(500).json({ message: 'Impossible de charger les préférences' });
+  }
+});
+
+app.put('/api/v1/notifications/preferences', async (req, res) => {
+  const { emailOnFailure } = req.body || {};
+  if (typeof emailOnFailure !== 'boolean') {
+    return res.status(400).json({ message: 'Le choix de notification est invalide' });
+  }
+  const prisma = getPrisma();
+  if (!getPrismaReady() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
+  try {
+    const preference = await saveImportNotificationPreference(prisma, req.accountId, req.user.id, emailOnFailure);
+    if (!preference) return res.status(404).json({ message: 'Utilisateur introuvable' });
+    return res.json(preference);
+  } catch {
+    return res.status(500).json({ message: 'Impossible d’enregistrer les préférences' });
+  }
+});
 
 app.get('/api/v1/notifications', async (req, res) => {
   const prisma = getPrisma(); const prismaReady = getPrismaReady();

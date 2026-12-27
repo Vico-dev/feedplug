@@ -13,7 +13,7 @@ function createPrismaStub({ addonia }) {
       if (sql.includes('SELECT COALESCE(addonia, false) AS addonia')) {
         return [{ addonia, billingstatus: 'active', paymentgraceuntil: null }];
       }
-      if (sql.includes('SELECT plan, billingstatus, paymentgraceuntil FROM "Account"')) {
+      if (sql.includes('SELECT plan, billingstatus, paymentgraceuntil, billing_provider FROM "Account"')) {
         return [{ plan: 'TIER_500', billingstatus: 'active', paymentgraceuntil: null }];
       }
       throw new Error(`Unexpected SQL in test: ${sql}`);

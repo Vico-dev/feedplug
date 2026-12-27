@@ -22,7 +22,7 @@ function registerAccountSettingsRoutes(app, {
   ensureCompanyInfoSchema,
   getAccountAddonIA,
   getAccountMaxChannels,
-  getAccountPlan,
+  getAccountPlanContext,
   getPlanCapabilitiesForApi,
   requirePrismaForRequest,
 }) {
@@ -36,15 +36,15 @@ app.get('/api/v1/account/capabilities', authenticateToken, async (req, res) => {
     if (!accountId) {
       return res.status(403).json({ message: 'Compte non associé' });
     }
-    const [plan, addonIA, maxChannelsFromAccount, sourcesRows, feedsRows, productCount, channelsCount] = await Promise.all([
-      getAccountPlan(prisma, accountId),
+    const [{ plan, shopifyPlan }, addonIA, maxChannelsFromAccount, sourcesRows, feedsRows, productCount] = await Promise.all([
+      getAccountPlanContext(prisma, accountId),
       getAccountAddonIA(prisma, accountId),
       getAccountMaxChannels(prisma, accountId),
       prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "FeedSource" WHERE accountid = $1::text`, accountId),
       prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "Feed" WHERE accountid = $1::text`, accountId),
       countProductsForAccount(prisma, accountId),
-      countChannelsForAccount(prisma, accountId),
     ]);
+    const channelsCount = await countChannelsForAccount(prisma, accountId, Boolean(shopifyPlan));
     const usage = {
       sourcesCount: sourcesRows?.[0]?.c ?? 0,
       feedsCount: feedsRows?.[0]?.c ?? 0,
@@ -52,7 +52,7 @@ app.get('/api/v1/account/capabilities', authenticateToken, async (req, res) => {
       channelsCount,
     };
     res.json({
-      ...getPlanCapabilitiesForApi(plan, addonIA, maxChannelsFromAccount),
+      ...getPlanCapabilitiesForApi(plan, addonIA, maxChannelsFromAccount, shopifyPlan),
       usage,
     });
   } catch (e) {

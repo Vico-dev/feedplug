@@ -14,6 +14,7 @@
  * AUCUN changement de comportement.
  */
 const { translateProductForMarket } = require('../optimization/market-translation');
+const { checkShopifyChannelGrowth, getAccountPlanContext } = require('../lib/plan-limits');
 
 function registerMarketsRoutes(app, {
   getPrisma,
@@ -101,7 +102,7 @@ app.post('/api/v1/markets', authenticateToken, async (req, res) => {
       ? body.countryCodes.map((entry) => normalizeMarketCode(entry)).filter(Boolean)
       : [code];
     const defaultCurrencyCode = String(body.defaultCurrencyCode || sourceMarket?.defaultCurrencyCode || getMarketCurrency(code)).trim().toUpperCase();
-    const marketId = await createMarket(accountId, {
+    const marketInput = {
       code,
       name,
       sourceMarketId,
@@ -113,19 +114,10 @@ app.post('/api/v1/markets', authenticateToken, async (req, res) => {
       taxPolicyJson: body.taxPolicy || body.taxPolicyJson || sourceMarket?.taxPolicy || {},
       contentStrategyJson: body.contentStrategy || body.contentStrategyJson || sourceMarket?.contentStrategy || {},
       publicationDefaultsJson: body.publicationDefaults || body.publicationDefaultsJson || sourceMarket?.publicationDefaults || {},
-    });
-
-    const marketRows = await prisma.$queryRawUnsafe(
-      `SELECT * FROM "Market" WHERE id = $1::text AND accountid = $2::text LIMIT 1`,
-      marketId,
-      accountId
-    );
-    const marketRow = marketRows?.[0];
+    };
     const localesInput = Array.isArray(body.locales) && body.locales.length > 0
       ? body.locales
       : (sourceMarket?.locales || []);
-    await ensureMarketLocales(marketId, code, localesInput);
-
     const platformAccounts = await listPlatformAccountsForAccount(accountId);
     const channelsInput = Array.isArray(body.channels) && body.channels.length > 0
       ? body.channels
@@ -136,15 +128,21 @@ app.post('/api/v1/markets', authenticateToken, async (req, res) => {
         isEnabled: channel.isEnabled,
         settingsJson: channel.settings,
       }));
-    if (channelsInput.length > 0) {
-      await upsertMarketChannels(marketRow, channelsInput, platformAccounts);
-    }
+    const marketId = await prisma.$transaction(async tx => {
+      const id = await createMarket(accountId, marketInput, tx);
+      await ensureMarketLocales(id, code, localesInput, tx);
+      if (channelsInput.length) {
+        await upsertMarketChannels({ id, code, accountid: accountId }, channelsInput, platformAccounts, tx);
+      }
+      return id;
+    });
     await syncDestinationsForMarket(accountId, marketId);
 
     const markets = await getHydratedMarketsForAccount(accountId);
     const market = markets.find((entry) => entry.id === marketId);
     res.status(201).json({ market });
   } catch (error) {
+    if (error.code === 'PLAN_LIMIT') return res.status(403).json({ code: error.code, message: error.message });
     console.error('POST /markets error:', error);
     const unavailable = getMarketsUnavailableResponse(res, error);
     if (unavailable) return unavailable;
@@ -454,7 +452,7 @@ app.post('/api/v1/markets/:marketId/channels', authenticateToken, async (req, re
       candidate.platformKey
     );
     const isNewChannel = !existingChannelRows?.[0];
-    if (isNewChannel) {
+    if (isNewChannel && !(await getAccountPlanContext(prisma, accountId)).shopifyPlan) {
       const currentChannels = await countChannelsForAccount(prisma, accountId);
       const channelLimit = await checkChannelLimit(prisma, accountId, currentChannels);
       if (!channelLimit.allowed) {
@@ -463,13 +461,14 @@ app.post('/api/v1/markets/:marketId/channels', authenticateToken, async (req, re
     }
 
     const platformAccounts = await listPlatformAccountsForAccount(accountId);
-    await upsertMarketChannels(marketRow, [candidate], platformAccounts);
+    await prisma.$transaction(tx => upsertMarketChannels(marketRow, [candidate], platformAccounts, tx));
     await syncDestinationsForMarket(accountId, marketId);
     const markets = await getHydratedMarketsForAccount(accountId);
     const market = markets.find((entry) => entry.id === marketId);
     const channel = market?.channels?.find((entry) => entry.platformKey === candidate.platformKey) || null;
     res.status(201).json({ market, channel });
   } catch (error) {
+    if (error.code === 'PLAN_LIMIT') return res.status(403).json({ code: error.code, message: error.message });
     console.error('POST /markets/:marketId/channels error:', error);
     const unavailable = getMarketsUnavailableResponse(res, error);
     if (unavailable) return unavailable;
@@ -540,14 +539,21 @@ app.patch('/api/v1/markets/:marketId/channels/:channelId', authenticateToken, as
 
     updates.push('updatedat = NOW()');
     params.push(channelId);
-    await prisma.$executeRawUnsafe(
-      `UPDATE "MarketChannel" SET ${updates.join(', ')} WHERE id = $${index}::text`,
-      ...params
-    );
+    await prisma.$transaction(async tx => {
+      if (req.body?.isEnabled !== undefined && req.body.isEnabled !== false) {
+        await checkShopifyChannelGrowth(tx, accountId, async ({ implicitGmc }) => {
+          const [current] = await tx.$queryRawUnsafe(`SELECT isenabled FROM "MarketChannel" WHERE id = $1`, channelId);
+          if (implicitGmc && channelRow.platformkey === 'gmc') return 0;
+          return Number(current?.isenabled === false);
+        });
+      }
+      await tx.$executeRawUnsafe(`UPDATE "MarketChannel" SET ${updates.join(', ')} WHERE id = $${index}::text`, ...params);
+    });
     await syncDestinationsForMarket(accountId, marketId);
     const markets = await getHydratedMarketsForAccount(accountId);
     res.json({ market: markets.find((entry) => entry.id === marketId) || null });
   } catch (error) {
+    if (error.code === 'PLAN_LIMIT') return res.status(403).json({ code: error.code, message: error.message });
     console.error('PATCH /markets/:marketId/channels/:channelId error:', error);
     const unavailable = getMarketsUnavailableResponse(res, error);
     if (unavailable) return unavailable;

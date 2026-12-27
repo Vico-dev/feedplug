@@ -10,16 +10,20 @@
  * autres symboles du scope de run() sont injectés via `deps` ; leurs définitions
  * RESTENT dans server-minimal.js. AUCUN changement de comportement.
  */
+const { normalizeShopifyShop } = require('../domains/shopify/config');
+const { resolveShopifySourceCredential } = require('../lib/shopify-source-credential');
+const { countProductsForAccount, getAccountPlanContext } = require('../lib/plan-limits');
+
 function registerEmbeddedRoutes(app, {
   getPrisma,
   getPrismaReady,
   authenticateJwtOrShopifySession,
   canUseFeature,
   checkAiQuota,
-  decryptObjectSecrets,
   findShopifyFeedForAccount,
   getOptimizedContentForPlatform,
   ingestShopifyFromApi,
+  queueManagedShopifySync,
   optimizeDescriptionWithAI,
   optimizeTitleWithAI,
   quotaMessage,
@@ -35,7 +39,7 @@ app.get('/api/v1/embedded/sources/overview', authenticateJwtOrShopifySession, as
       return res.status(503).json({ message: 'Service indisponible' });
     }
     const accountId = req.user.accountId;
-    const feed = await findShopifyFeedForAccount(accountId);
+    const feed = await findShopifyFeedForAccount(accountId, req.user?.shopifyShop);
 
     if (!feed) {
       return res.json({
@@ -53,6 +57,11 @@ app.get('/api/v1/embedded/sources/overview', authenticateJwtOrShopifySession, as
       feed.feedId
     );
     const totalItems = countRows?.[0]?.c ?? 0;
+    const { shopifyPlan } = await getAccountPlanContext(prisma, accountId);
+    const catalogQuota = shopifyPlan ? {
+      maxProducts: shopifyPlan.productsLimit,
+      products: await countProductsForAccount(prisma, accountId),
+    } : undefined;
 
     const itemRows = await prisma.$queryRawUnsafe(
       `
@@ -88,6 +97,7 @@ app.get('/api/v1/embedded/sources/overview', authenticateJwtOrShopifySession, as
       lastSyncAt: feed.lastRunAt,
       connectedAt: feed.connectedAt,
       totalItems,
+      catalogQuota,
       items,
     });
   } catch (err) {
@@ -104,7 +114,7 @@ app.post('/api/v1/embedded/sources/sync', authenticateJwtOrShopifySession, async
       return res.status(503).json({ message: 'Service indisponible' });
     }
     const accountId = req.user.accountId;
-    const feed = await findShopifyFeedForAccount(accountId);
+    const feed = await findShopifyFeedForAccount(accountId, req.user?.shopifyShop);
     if (!feed) {
       return res.status(404).json({ message: 'Aucune source Shopify connectée' });
     }
@@ -112,27 +122,21 @@ app.post('/api/v1/embedded/sources/sync', authenticateJwtOrShopifySession, async
       return res.status(409).json({ message: 'Domaine boutique manquant dans la credential' });
     }
 
-    // Récupère le credential déchiffré
-    const credRows = await prisma.$queryRawUnsafe(
-      `SELECT secretjson FROM "Credential" WHERE id = $1::text LIMIT 1`,
-      feed.credentialId
-    );
-    if (!credRows?.length) {
-      return res.status(404).json({ message: 'Credential introuvable' });
-    }
-    const secret = decryptObjectSecrets(
-      typeof credRows[0].secretjson === 'string' ? JSON.parse(credRows[0].secretjson) : credRows[0].secretjson
-    );
-    const accessToken = secret.accessToken || secret.access_token;
-    if (!accessToken) {
+    const startedAt = new Date().toISOString();
+    const connection = await resolveShopifySourceCredential({
+      prisma, accountId, credentialId: feed.credentialId, shop: feed.shop, normalizeShopifyShop,
+    });
+    if (!connection) {
       return res.status(409).json({ message: 'Token Shopify expiré, reconnectez la boutique' });
+    }
+    if (await queueManagedShopifySync?.(feed.feedId, accountId)) {
+      return res.status(202).json({ accepted: true, startedAt, feedId: feed.feedId });
     }
 
     // Lance la re-sync de manière asynchrone : on répond 202 immédiatement
     // pour que le bouton "Synchroniser" ne bloque pas l'UI plus de quelques
     // secondes. Le polling de /overview affichera la nouvelle valeur de
     // lastSyncAt quand la run sera terminée.
-    const startedAt = new Date().toISOString();
     (async () => {
       try {
         await ingestShopifyFromApi({
@@ -144,7 +148,7 @@ app.post('/api/v1/embedded/sources/sync', authenticateJwtOrShopifySession, async
             mappingJson: {},
           },
           shop: feed.shop,
-          accessToken,
+          accessToken: connection.accessToken,
         });
         await prisma.$executeRawUnsafe(
           `UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text`,
@@ -177,7 +181,7 @@ app.get('/api/v1/embedded/diagnostic/overview', authenticateJwtOrShopifySession,
       return res.status(503).json({ message: 'Service indisponible' });
     }
     const accountId = req.user.accountId;
-    const feed = await findShopifyFeedForAccount(accountId);
+    const feed = await findShopifyFeedForAccount(accountId, req.user?.shopifyShop);
     if (!feed) {
       return res.json({
         connected: false,
@@ -331,7 +335,7 @@ app.post('/api/v1/embedded/products/optimize', authenticateJwtOrShopifySession, 
       return res.status(400).json({ message: 'Sélectionnez au moins un canal cible (gmc, meta, amazon, tiktok, pinterest).' });
     }
 
-    const feed = await findShopifyFeedForAccount(accountId);
+    const feed = await findShopifyFeedForAccount(accountId, req.user?.shopifyShop);
     if (!feed) {
       return res.status(404).json({ message: 'Aucun catalogue Shopify connecté.' });
     }
@@ -420,6 +424,7 @@ app.post('/api/v1/embedded/products/optimize', authenticateJwtOrShopifySession, 
               title: optimizedTitle,
               description: optimizedDescription,
               optimizedAt: new Date().toISOString(),
+              generated: { title: Boolean(titleRes?.optimizedTitle && !titleRes.skipped), description: Boolean(descRes?.optimizedDescription && !descRes.skipped) },
             };
             await prisma.$executeRawUnsafe(
               `UPDATE "FeedItem"

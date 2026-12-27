@@ -7,20 +7,18 @@
  * (montant, période, conditions). On ne crée plus de subscription via l'API
  * Billing — Shopify gère tout.
  *
- * Format URL : https://admin.shopify.com/store/{shop_handle}/charges/{app_handle}/pricing_plans/{plan_handle}
- *
- * Source de vérité des plans : ce fichier doit MATCHER exactement Partners.
- * À chaque modification dans Partners → mettre à jour ce fichier + frontend
+ * À chaque modification dans Partners, mettre à jour ce fichier et le frontend
  * (frontend/src/app/embedded/billing/_shopify-plans.ts).
  */
 
 const SHOPIFY_APP_HANDLE = process.env.SHOPIFY_APP_HANDLE || 'feedplug';
+const SHOPIFY_PLAN_CURRENCY = 'USD';
 
 const SHOPIFY_PLANS = Object.freeze({
   starter: {
     handle: 'starter',
     name: 'Starter',
-    priceEur: 29,
+    priceAmount: 29,
     trialDays: 14,
     productsLimit: 100,
     channelsLimit: 1,
@@ -29,7 +27,7 @@ const SHOPIFY_PLANS = Object.freeze({
   pro: {
     handle: 'pro',
     name: 'Pro',
-    priceEur: 79,
+    priceAmount: 79,
     trialDays: 14,
     productsLimit: 1000,
     channelsLimit: 2,
@@ -38,7 +36,7 @@ const SHOPIFY_PLANS = Object.freeze({
   business: {
     handle: 'business',
     name: 'Business',
-    priceEur: 199,
+    priceAmount: 199,
     trialDays: 14,
     productsLimit: 10000,
     channelsLimit: 3,
@@ -47,8 +45,8 @@ const SHOPIFY_PLANS = Object.freeze({
   premium: {
     handle: 'premium',
     name: 'Premium',
-    priceEur: 499,
-    trialDays: 14,
+    priceAmount: 499,
+    trialDays: 0,
     productsLimit: 50000,
     channelsLimit: 5,
     includesAI: true,
@@ -57,7 +55,7 @@ const SHOPIFY_PLANS = Object.freeze({
 
 function getPlan(handle) {
   const key = String(handle || '').trim().toLowerCase();
-  return SHOPIFY_PLANS[key] || null;
+  return Object.hasOwn(SHOPIFY_PLANS, key) ? SHOPIFY_PLANS[key] : null;
 }
 
 function shopHandleFromDomain(shop) {
@@ -101,6 +99,7 @@ function buildManagedPricingUrl({ shop, planHandle, appHandle = SHOPIFY_APP_HAND
 module.exports = {
   SHOPIFY_PLANS,
   SHOPIFY_APP_HANDLE,
+  SHOPIFY_PLAN_CURRENCY,
   getPlan,
   buildManagedPricingUrl,
   // exposés pour tests

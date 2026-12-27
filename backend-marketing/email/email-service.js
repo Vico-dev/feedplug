@@ -5,10 +5,12 @@
  */
 
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const nodemailer = require('nodemailer');
 const { Resend } = require('resend');
 const { getMarketingAuditChannelLabel } = require('../domains/audit/localization');
 
+const scheduledImportEmailAudit = new AsyncLocalStorage();
 let transporter = null;
 let resendClient = null;
 
@@ -65,6 +67,13 @@ const EMAIL_TEMPLATES = {
       subject: (feedName, total) => `Sync terminée — ${feedName} (${total} produits)`,
       cta: 'Voir les flux',
     },
+    importFailure: {
+      subject: (feedName) => `Échec de l’import — ${feedName}`,
+      title: 'Échec de l’import',
+      body: (feedName) => `L’import du flux <strong>${feedName}</strong> a rencontré une erreur.`,
+      cta: 'Vérifier la source',
+      preferences: 'Modifier mes préférences de notification',
+    },
     exportComplete: {
       subject: (succeeded, total) => `Export GMC — ${succeeded}/${total} produits envoyés`,
       cta: 'Voir les exports',
@@ -99,6 +108,13 @@ const EMAIL_TEMPLATES = {
     syncComplete: {
       subject: (feedName, total) => `Sync complete — ${feedName} (${total} products)`,
       cta: 'View feeds',
+    },
+    importFailure: {
+      subject: (feedName) => `Import failed — ${feedName}`,
+      title: 'Import failed',
+      body: (feedName) => `An error occurred while importing <strong>${feedName}</strong>.`,
+      cta: 'Check the source',
+      preferences: 'Manage my notification preferences',
     },
     exportComplete: {
       subject: (succeeded, total) => `GMC export — ${succeeded}/${total} products sent`,
@@ -492,7 +508,23 @@ function baseTemplate(content, options = {}) {
 </body></html>`;
 }
 
+async function auditScheduledImportEmails(ingestionRunId, run) {
+  const audit = { emailAttempts: 0 };
+  return scheduledImportEmailAudit.run(audit, async () => {
+    const result = await run();
+    console.info(JSON.stringify({
+      event: 'feedplug.scheduled_import.completed',
+      ingestionRunId,
+      status: 'SUCCESS',
+      emailAttempts: audit.emailAttempts,
+    }));
+    return result;
+  });
+}
+
 async function dispatchEmail({ to, subject, html, text, replyTo, headers, tags, marketing = false }) {
+  const audit = scheduledImportEmailAudit.getStore();
+  if (audit) audit.emailAttempts += 1;
   const resend = getResendClient();
   if (resend) {
     try {
@@ -655,6 +687,26 @@ async function sendSyncCompleteEmail(email, feedName, stats, locale = DEFAULT_EM
     subject: template.syncComplete.subject(feedName, stats.totalFetched || 0),
     html,
     tags: [{ name: 'category', value: 'sync_complete' }],
+  });
+}
+
+async function sendImportFailureEmail(email, feedName, locale = DEFAULT_EMAIL_LOCALE) {
+  const loc = getEmailLocale(locale);
+  const template = (EMAIL_TEMPLATES[loc] || EMAIL_TEMPLATES[DEFAULT_EMAIL_LOCALE]).importFailure;
+  const html = baseTemplate(`
+    <h1 class="error">${template.title}</h1>
+    <p>${template.body(escapeHtml(feedName))}</p>
+    <p style="margin-top: 24px;">
+      <a href="${escapeHtml(`${APP_URL}/sources`)}" class="btn">${template.cta}</a>
+    </p>
+    <p><a href="${escapeHtml(`${APP_URL}/notifications`)}">${template.preferences}</a></p>
+  `, { locale: loc, previewText: template.title });
+
+  return dispatchEmail({
+    to: email,
+    subject: template.subject(feedName),
+    html,
+    tags: [{ name: 'category', value: 'import_failure' }],
   });
 }
 
@@ -1677,6 +1729,8 @@ async function notifyInternalAlert({ subject, body }) {
 module.exports = {
   sendWelcomeEmail,
   sendSyncCompleteEmail,
+  sendImportFailureEmail,
+  auditScheduledImportEmails,
   sendExportCompleteEmail,
   sendErrorEmail,
   sendPasswordResetEmail,

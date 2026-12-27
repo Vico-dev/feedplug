@@ -1,3 +1,5 @@
+const { lockShopifyInstallation } = require('./provisioning');
+
 /**
  * Shopify app lifecycle handlers — uninstall + webhook subscription matching.
  *
@@ -29,7 +31,7 @@
  *                                              shop que pour une app facturée.
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
-async function handleAppUninstalled({ prisma, shopDomain, appId, cancelSubscriptions = true }) {
+async function handleAppUninstalled({ prisma, shopDomain, appId, cancelSubscriptions = true, webhookId, triggeredAt }) {
   if (!shopDomain) {
     return { ok: false, error: 'shopDomain manquant' };
   }
@@ -38,6 +40,44 @@ async function handleAppUninstalled({ prisma, shopDomain, appId, cancelSubscript
   }
 
   try {
+    if (appId === 'listed') {
+      await prisma.$transaction(async tx => {
+        await lockShopifyInstallation(tx, 'SHOPIFY', shopDomain);
+        if (webhookId) {
+          const inserted = await tx.$executeRawUnsafe(
+            `INSERT INTO shopify_processed_webhooks (webhook_id, topic, shop_domain)
+             VALUES ($1, 'app/uninstalled', $2) ON CONFLICT (webhook_id) DO NOTHING`,
+            webhookId, shopDomain,
+          );
+          if (!inserted) return;
+        }
+        const eventTimestamp = Date.parse(triggeredAt);
+        const eventTime = new Date(Number.isFinite(eventTimestamp) ? eventTimestamp : Date.now()).toISOString();
+        const [newerInstallation] = await tx.$queryRawUnsafe(
+          `SELECT 1 FROM "Credential" c
+           JOIN "Account" a ON a.id = c.accountid AND a.billing_provider = 'SHOPIFY'
+           WHERE c.connector = 'SHOPIFY' AND c.secretjson->>'shop' = $1
+             AND COALESCE(c.secretjson->>'appId', 'listed') = 'listed'
+             AND c.secretjson->>'auditId' IS NULL
+             AND c.secretjson->>'shopifyReinstalledAt' >= $2 LIMIT 1`,
+          shopDomain, eventTime,
+        );
+        if (newerInstallation) return;
+        await tx.$executeRawUnsafe(
+          `UPDATE "FeedSource" s
+           SET status = 'PAUSED', updatedat = NOW(),
+               configjson = jsonb_set(s.configjson, '{shopifyUninstalledAt}', to_jsonb($2::text))
+           FROM "Credential" c
+           WHERE s.connector = 'SHOPIFY' AND s.status = 'ACTIVE'
+             AND c.id = s.credentialid AND c.accountid = s.accountid AND c.connector = 'SHOPIFY'
+             AND c.secretjson->>'shop' = $1 AND c.secretjson->>'auditId' IS NULL
+             AND COALESCE(c.secretjson->>'appId', 'listed') = 'listed'`,
+          shopDomain, eventTime,
+        );
+        if (cancelSubscriptions) await cancelShopifySubscriptions(tx, shopDomain);
+      });
+      return { ok: true };
+    }
     // Scope par appId si fourni : on ne met en PAUSE que les sources liées aux
     // Credentials de l'app qui se désinstalle (tag secretjson->>'appId').
     // Les credentials legacy sans appId sont traités comme 'listed'.
@@ -77,22 +117,21 @@ async function handleAppUninstalled({ prisma, shopDomain, appId, cancelSubscript
       );
     }
     if (cancelSubscriptions) {
-      await prisma.$executeRawUnsafe(
-        `
-          UPDATE shopify_subscriptions
-          SET status = 'CANCELLED'::text,
-              cancelled_at = NOW(),
-              updatedat = NOW()
-          WHERE shop_domain = $1::text
-            AND status IN ('PENDING', 'ACTIVE')
-        `,
-        shopDomain,
-      );
+      await cancelShopifySubscriptions(prisma, shopDomain);
     }
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error?.message || String(error) };
   }
+}
+
+function cancelShopifySubscriptions(db, shopDomain) {
+  return db.$executeRawUnsafe(
+    `UPDATE shopify_subscriptions
+     SET status = 'CANCELLED', cancelled_at = NOW(), updatedat = NOW()
+     WHERE shop_domain = $1 AND status IN ('PENDING', 'ACTIVE')`,
+    shopDomain,
+  );
 }
 
 /**

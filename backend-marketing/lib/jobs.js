@@ -197,6 +197,12 @@ async function enqueueCloudTask(type, payload, opts, cfg) {
     name: cfg.queue + '/tasks/' + taskName,
     httpRequest: httpRequest,
   };
+  if (type === 'ingestion_run') {
+    // Une réimportation Shopify volumineuse peut dépasser la limite de 10 min
+    // par défaut. Éviter une nouvelle livraison pendant la tentative active.
+    const configuredDeadline = Number(process.env.JOBS_DISPATCH_DEADLINE_S) || 1800;
+    task.dispatchDeadline = { seconds: Math.min(1800, Math.max(15, configuredDeadline)) };
+  }
   const scheduleDelayMs = opts.scheduleDelayMs || 0;
   if (scheduleDelayMs > 0) {
     task.scheduleTime = { seconds: Math.floor((Date.now() + scheduleDelayMs) / 1000) };

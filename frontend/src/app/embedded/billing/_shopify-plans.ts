@@ -1,24 +1,17 @@
 /**
- * Plans Shopify Managed Pricing — miroir EXACT de ce qui est défini dans
- * Shopify Partners Dashboard → app FeedPlug → Distribution → Pricing.
- *
- * Important :
- *  - Le `handle` doit MATCHER exactement le handle créé dans Partners. C'est ce
- *    handle qui est utilisé dans l'URL de souscription Shopify.
- *  - Le `priceEur` est uniquement affiché côté frontend ; le vrai prix facturé
- *    au merchant vient de Partners. Toute modification de prix doit se faire
- *    dans Partners ET ici.
- *  - Les `quotas` ne sont pas envoyés à Shopify ; ils sont utilisés côté
- *    FeedPlug pour bloquer les usages au-delà du plan choisi.
+ * Les prix ci-dessous sont les prix de référence configurés dans Shopify
+ * Partners. Shopify affiche la conversion éventuelle et confirme le montant
+ * facturé sur sa page de sélection.
  */
 
+export const SHOPIFY_PLAN_CURRENCY = "USD";
 export type ShopifyPlanHandle = "starter" | "pro" | "business" | "premium";
 
 export type ShopifyPlan = {
   handle: ShopifyPlanHandle;
   name: string;
   tagline: string;
-  priceEur: number;
+  priceAmount: number;
   trialDays: number;
   productsLimit: number;
   channelsLimit: number;
@@ -32,7 +25,7 @@ export const SHOPIFY_PLANS: readonly ShopifyPlan[] = [
     handle: "starter",
     name: "Starter",
     tagline: "Pour commencer Google Shopping",
-    priceEur: 29,
+    priceAmount: 29,
     trialDays: 14,
     productsLimit: 100,
     channelsLimit: 1,
@@ -48,7 +41,7 @@ export const SHOPIFY_PLANS: readonly ShopifyPlan[] = [
     handle: "pro",
     name: "Pro",
     tagline: "La majorité des boutiques",
-    priceEur: 79,
+    priceAmount: 79,
     trialDays: 14,
     productsLimit: 1000,
     channelsLimit: 2,
@@ -66,7 +59,7 @@ export const SHOPIFY_PLANS: readonly ShopifyPlan[] = [
     handle: "business",
     name: "Business",
     tagline: "Catalogues larges + IA",
-    priceEur: 199,
+    priceAmount: 199,
     trialDays: 14,
     productsLimit: 10000,
     channelsLimit: 3,
@@ -83,8 +76,8 @@ export const SHOPIFY_PLANS: readonly ShopifyPlan[] = [
     handle: "premium",
     name: "Premium",
     tagline: "Catalogues massifs, marketplaces multiples",
-    priceEur: 499,
-    trialDays: 14,
+    priceAmount: 499,
+    trialDays: 0,
     productsLimit: 50000,
     channelsLimit: 5,
     includesAI: true,

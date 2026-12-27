@@ -15,6 +15,7 @@
  * définitions RESTENT dans server-minimal.js. AUCUN changement de comportement.
  */
 const { decryptObjectSecrets } = require('../lib/secret-crypto');
+const { checkShopifyChannelGrowth } = require('../lib/plan-limits');
 const { parseGmcMerchantOptions } = require('../domains/gmc/push');
 
 function registerPlatformsRoutes(app, {
@@ -517,6 +518,7 @@ app.post('/api/v1/platforms/gmc/select-merchant', authenticateJwtOrShopifySessio
       email: payload.email || '',
     });
   } catch (error) {
+    if (error.code === 'PLAN_LIMIT') return res.status(403).json({ code: error.code, message: error.message });
     res.status(500).json({ message: error.message || 'Impossible de finaliser la connexion GMC.' });
   }
 });
@@ -744,14 +746,20 @@ app.post('/api/v1/platforms/amazon/channels', authenticateJwtOrShopifySession, a
     if (!prismaReady || !prisma) {
       return res.status(503).json({ message: 'Service non disponible' });
     }
-    const currentChannels = await countChannelsForAccount(prisma, req.accountId);
-    const channelLimit = await checkChannelLimit(prisma, req.accountId, currentChannels);
-    if (!channelLimit.allowed) {
-      return res.status(403).json({ code: 'PLAN_LIMIT', message: channelLimit.message });
-    }
     const config = AMAZON_CHANNEL_CONFIG[key];
     const channelId = crypto.randomUUID();
-    await prisma.$executeRawUnsafe(`
+    await prisma.$transaction(async tx => {
+      const managed = await checkShopifyChannelGrowth(tx, req.accountId, async () => {
+        const [channel] = await tx.$queryRawUnsafe(`SELECT isactive FROM "ExportChannel"
+          WHERE accountid = $1 AND platform = 'amazon' AND channelkey = $2`, req.accountId, key);
+        return channel?.isactive === true ? 0 : 1;
+      });
+      if (!managed) {
+        const currentChannels = await countChannelsForAccount(tx, req.accountId);
+        const limit = await checkChannelLimit(tx, req.accountId, currentChannels);
+        if (!limit.allowed) throw Object.assign(new Error(limit.message), { code: 'PLAN_LIMIT' });
+      }
+      await tx.$executeRawUnsafe(`
       INSERT INTO "ExportChannel" (id, accountid, platform, channelkey, label, config, isactive, createdat, updatedat)
       VALUES ($1::text, $2::text, 'amazon', $3::text, $4::text, $5::jsonb, true, NOW(), NOW())
       ON CONFLICT (accountid, platform, channelkey) DO UPDATE SET
@@ -759,7 +767,8 @@ app.post('/api/v1/platforms/amazon/channels', authenticateJwtOrShopifySession, a
         config = $5::jsonb,
         isactive = true,
         updatedat = NOW()
-    `, channelId, req.accountId, key, config.label, JSON.stringify(config));
+      `, channelId, req.accountId, key, config.label, JSON.stringify(config));
+    });
     const [created] = await prisma.$queryRawUnsafe(`
       SELECT id, platform, channelkey, label, config, isactive, createdat
       FROM "ExportChannel"
@@ -767,6 +776,7 @@ app.post('/api/v1/platforms/amazon/channels', authenticateJwtOrShopifySession, a
     `, req.accountId, key);
     res.status(201).json(created || { channelKey: key, label: config.label });
   } catch (error) {
+    if (error.code === 'PLAN_LIMIT') return res.status(403).json({ code: error.code, message: error.message });
     console.error('Amazon channel create error:', error);
     res.status(500).json({ message: error.message });
   }

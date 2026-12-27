@@ -28,6 +28,8 @@ type CurrentSub = {
   status?: string;
   trialEndsAt?: string | null;
   currentPeriodEnd?: string | null;
+  cancelAtEndOfCycle?: boolean;
+  cancellationEndsAt?: string | null;
   testMode?: boolean;
 };
 
@@ -158,14 +160,23 @@ export default function EmbeddedHomePage() {
                     <Text variant="headingMd" as="h2">
                       {t("home.sub.activePlan", { planKey })}
                     </Text>
-                    <Text variant="bodySm" as="p" tone="subdued">
-                      {currentSub?.trialEndsAt
-                        ? t("home.sub.trialEnds", { date: formatDateLabel(currentSub.trialEndsAt, locale) })
-                        : ""}
-                      {t("home.sub.nextRenewal", {
-                        date: formatDateLabel(currentSub?.currentPeriodEnd, locale),
-                      })}
-                    </Text>
+                    {currentSub?.cancelAtEndOfCycle ? (
+                      <Text variant="bodySm" as="p" tone="subdued">
+                        {t("billing.active.cancellationScheduled")}
+                        {currentSub.cancellationEndsAt ? (
+                          <> · {t("billing.active.cancellationDate", { date: formatDateLabel(currentSub.cancellationEndsAt, locale) })}</>
+                        ) : null}
+                      </Text>
+                    ) : (
+                      <Text variant="bodySm" as="p" tone="subdued">
+                        {currentSub?.trialEndsAt
+                          ? t("home.sub.trialEnds", { date: formatDateLabel(currentSub.trialEndsAt, locale) })
+                          : ""}
+                        {t("home.sub.nextRenewal", {
+                          date: formatDateLabel(currentSub?.currentPeriodEnd, locale),
+                        })}
+                      </Text>
+                    )}
                   </BlockStack>
                 </InlineStack>
                 <Button onClick={() => router.push("/embedded/billing")}>

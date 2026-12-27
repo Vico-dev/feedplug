@@ -22,16 +22,16 @@ function createPrismaMock({
 
   function $queryRawUnsafe(query, ...args) {
     calls.push({ kind: 'query', query, args });
-    // FeedSource lookup pour vérifier si Credential déjà liée
-    // (match avec ou sans alias `s`)
-    if (/FROM\s+"FeedSource"[\s\S]*credentialid/i.test(query)) {
-      if (credentialAlreadyLinked) {
-        return Promise.resolve([{ accountid: credentialAlreadyLinked, id: 'src-existing' }]);
-      }
-      if (existingFeedSourceForCredential) {
-        return Promise.resolve([{ id: existingFeedSourceForCredential }]);
-      }
-      return Promise.resolve([]);
+    if (/SELECT id FROM "Account".*FOR UPDATE/i.test(query)) {
+      return Promise.resolve([{ id: args[0] }]);
+    }
+    if (/SELECT s.accountid\s+FROM "FeedSource"/i.test(query)) {
+      return Promise.resolve(credentialAlreadyLinked ? [{ accountid: credentialAlreadyLinked }] : []);
+    }
+    if (/SELECT s.id, s.credentialid/i.test(query)) {
+      return Promise.resolve(existingFeedSourceForCredential
+        ? [{ id: existingFeedSourceForCredential, credentialid: args[0], feedid: 'feed-existing' }]
+        : []);
     }
     if (/FROM "User"/i.test(query)) {
       return Promise.resolve(existingUser ? [existingUser] : []);
@@ -40,7 +40,11 @@ function createPrismaMock({
   }
 
   return {
-    prisma: { $executeRawUnsafe, $queryRawUnsafe },
+    prisma: {
+      $executeRawUnsafe,
+      $queryRawUnsafe,
+      $transaction: operation => operation({ $executeRawUnsafe, $queryRawUnsafe }),
+    },
     calls,
   };
 }
@@ -164,7 +168,7 @@ test('provisionAccountFromShopify crée Account orphelin si user local existe (p
 
 test('provisionAccountFromShopify link sur Account existant si User Shopify pré-existant', async () => {
   const { prisma, calls } = createPrismaMock({
-    existingUser: { id: 'u-existing', accountid: 'acc-existing', provider: 'shopify' },
+    existingUser: { id: 'u-existing', accountid: 'acc-existing', provider: 'shopify', providerid: 'demo.myshopify.com' },
   });
   const fetchImpl = shopFetchOk(SAMPLE_SHOP);
 

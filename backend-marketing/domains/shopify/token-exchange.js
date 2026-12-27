@@ -1,91 +1,80 @@
-/**
- * Shopify Token Exchange — récupération d'un access_token depuis un session
- * token App Bridge (id_token JWT signé par Shopify).
- *
- * Pourquoi : depuis 2024 Shopify pousse la Managed Installation
- * (use_legacy_install_flow=false). Dans ce mode, Shopify gère lui-même l'OAuth
- * lors de l'install et n'appelle jamais notre callback. La seule manière de
- * récupérer un access_token côté serveur est de faire un Token Exchange :
- *
- *   POST https://{shop}/admin/oauth/access_token
- *   grant_type = urn:ietf:params:oauth:grant-type:token-exchange
- *   subject_token = <session_token reçu via App Bridge>
- *   subject_token_type = urn:ietf:params:oauth:token-type:id_token
- *   requested_token_type = urn:shopify:params:oauth:token-type:offline-access-token
- *
- * Le token retourné est utilisable pour les calls Admin GraphQL/REST tant que
- * l'app reste installée. On stocke ce token comme une Credential classique.
- *
- * Doc : https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/token-exchange
- */
+const { normalizeShopifyShop } = require('./config');
 
 const SHOPIFY_TOKEN_EXCHANGE_GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const SHOPIFY_SUBJECT_TOKEN_TYPE_ID_TOKEN = 'urn:ietf:params:oauth:token-type:id_token';
 const SHOPIFY_REQUESTED_TOKEN_TYPE_OFFLINE = 'urn:shopify:params:oauth:token-type:offline-access-token';
 const SHOPIFY_REQUESTED_TOKEN_TYPE_ONLINE = 'urn:shopify:params:oauth:token-type:online-access-token';
 
-/**
- * Échange un session token App Bridge contre un access_token Admin API.
- *
- * @param {object} opts
- * @param {string} opts.shop                ex: "demo.myshopify.com"
- * @param {string} opts.sessionToken        JWT signé par Shopify (id_token App Bridge)
- * @param {string} opts.clientId            SHOPIFY_API_KEY
- * @param {string} opts.clientSecret        SHOPIFY_API_SECRET
- * @param {'offline'|'online'} [opts.tokenType='offline']  Offline = persistant ; online = lié à l'user
- * @param {Function} [opts.fetchImpl]       Pour les tests
- * @returns {Promise<{ accessToken: string, scope: string, expiresIn?: number,
- *                     associatedUserScope?: string, associatedUser?: object }>}
- */
-async function exchangeSessionTokenForAccessToken({
-  shop,
-  sessionToken,
-  clientId,
-  clientSecret,
-  tokenType = 'offline',
-  fetchImpl = fetch,
-}) {
-  if (!shop || !/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/i.test(String(shop))) {
-    throw new Error(`exchangeSessionTokenForAccessToken: shop invalide (${shop})`);
-  }
-  if (!sessionToken) {
-    throw new Error('exchangeSessionTokenForAccessToken: sessionToken requis');
+async function requestShopifyToken({ shop, clientId, clientSecret, params, fetchImpl }) {
+  const normalizedShop = normalizeShopifyShop(shop);
+  if (!normalizedShop || normalizedShop !== String(shop).toLowerCase()) {
+    throw new Error('Échange de jeton Shopify : shop invalide');
   }
   if (!clientId || !clientSecret) {
-    throw new Error('exchangeSessionTokenForAccessToken: clientId/clientSecret requis');
+    throw new Error('Échange de jeton Shopify : clientId/clientSecret requis');
   }
 
-  const requestedTokenType = tokenType === 'online'
-    ? SHOPIFY_REQUESTED_TOKEN_TYPE_ONLINE
-    : SHOPIFY_REQUESTED_TOKEN_TYPE_OFFLINE;
-
-  const endpoint = `https://${shop}/admin/oauth/access_token`;
-  const response = await fetchImpl(endpoint, {
+  const response = await fetchImpl('https://' + normalizedShop + '/admin/oauth/access_token', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
     },
-    body: JSON.stringify({
-      client_id: clientId,
-      client_secret: clientSecret,
-      grant_type: SHOPIFY_TOKEN_EXCHANGE_GRANT,
-      subject_token: sessionToken,
-      subject_token_type: SHOPIFY_SUBJECT_TOKEN_TYPE_ID_TOKEN,
-      requested_token_type: requestedTokenType,
-    }),
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, ...params }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(8_000),
   });
-
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`Shopify Token Exchange HTTP ${response.status}: ${text || 'unknown error'}`);
+    const error = new Error('Échange de jeton Shopify HTTP ' + response.status);
+    const body = await response.json().catch(() => null);
+    if (params.grant_type === 'refresh_token' && response.status === 401 && body?.error === 'invalid_request') {
+      error.code = 'SHOPIFY_RECONNECT_REQUIRED';
+    }
+    throw error;
   }
 
   const data = await response.json();
-  if (!data || typeof data.access_token !== 'string' || !data.access_token) {
-    throw new Error('Shopify Token Exchange: access_token manquant dans la réponse');
+  if (typeof data?.access_token !== 'string' || !data.access_token) {
+    throw new Error('Shopify : access_token manquant dans la réponse');
   }
+  return data;
+}
 
+function offlineTokenPair(data) {
+  const { access_token, refresh_token, expires_in, refresh_token_expires_in, scope } = data;
+  if (typeof refresh_token !== 'string' || !refresh_token ||
+      !Number.isFinite(expires_in) || expires_in <= 0 ||
+      !Number.isFinite(refresh_token_expires_in) || refresh_token_expires_in <= 0) {
+    throw new Error('Shopify : paire de jetons avec expiration incomplète');
+  }
+  const now = Date.now();
+  return {
+    accessToken: access_token,
+    refreshToken: refresh_token,
+    accessExpiresAt: now + expires_in * 1000,
+    refreshExpiresAt: now + refresh_token_expires_in * 1000,
+    scope: typeof scope === 'string' ? scope : '',
+  };
+}
+
+// Managed Installation fournit un ID token App Bridge vérifié par l'appelant.
+async function exchangeSessionTokenForAccessToken({
+  shop, sessionToken, clientId, clientSecret, tokenType = 'offline', fetchImpl = fetch,
+}) {
+  if (!sessionToken) throw new Error('Échange de jeton Shopify : sessionToken requis');
+  const online = tokenType === 'online';
+  const data = await requestShopifyToken({
+    shop, clientId, clientSecret, fetchImpl,
+    params: {
+      grant_type: SHOPIFY_TOKEN_EXCHANGE_GRANT,
+      subject_token: sessionToken,
+      subject_token_type: SHOPIFY_SUBJECT_TOKEN_TYPE_ID_TOKEN,
+      requested_token_type: online ? SHOPIFY_REQUESTED_TOKEN_TYPE_ONLINE : SHOPIFY_REQUESTED_TOKEN_TYPE_OFFLINE,
+      ...(!online && { expiring: 1 }),
+    },
+  });
+
+  if (!online) return offlineTokenPair(data);
   return {
     accessToken: data.access_token,
     scope: typeof data.scope === 'string' ? data.scope : '',
@@ -95,9 +84,25 @@ async function exchangeSessionTokenForAccessToken({
   };
 }
 
+async function exchangeShopifyAuthorizationCode({ shop, code, clientId, clientSecret, fetchImpl = fetch }) {
+  const data = await requestShopifyToken({
+    shop, clientId, clientSecret, fetchImpl, params: { code, expiring: 1 },
+  });
+  return offlineTokenPair(data);
+}
+
+async function refreshShopifyOfflineToken({ shop, refreshToken, clientId, clientSecret, fetchImpl = fetch }) {
+  const data = await requestShopifyToken({
+    shop, clientId, clientSecret, fetchImpl,
+    params: { grant_type: 'refresh_token', refresh_token: refreshToken },
+  });
+  return offlineTokenPair(data);
+}
+
 module.exports = {
   exchangeSessionTokenForAccessToken,
-  // exposés pour tests
+  exchangeShopifyAuthorizationCode,
+  refreshShopifyOfflineToken,
   _constants: {
     SHOPIFY_TOKEN_EXCHANGE_GRANT,
     SHOPIFY_SUBJECT_TOKEN_TYPE_ID_TOKEN,

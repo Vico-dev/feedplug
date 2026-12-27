@@ -16,6 +16,7 @@ const { checkPlanLimit, canUseFeature, countProductsForAccount } = require('../l
 const { checkSchedulerAuth } = require('../lib/scheduler-auth');
 const { isFeedDueForScheduledRun } = require('../lib/schedule-eligibility');
 const { downloadText, PREVIEW_LIMITS } = require('../lib/remote-download');
+const { CsvUploadError, saveCsvUpload, prepareCsvConfig, csvUploadStoragePath } = require('../lib/csv-upload');
 const {
   createRevision,
   getRevisionById,
@@ -25,6 +26,8 @@ const {
 } = require('../lib/revisions');
 const { decryptObjectSecrets } = require('../lib/secret-crypto');
 const { ingestShopifyFromApi } = require('../ingestion/shopify');
+const { resolveShopifySourceCredential } = require('../lib/shopify-source-credential');
+const { notifyImportFailure } = require('../lib/import-notifications');
 const { sendSyncCompleteEmail, sendErrorEmail } = require('../email/email-service');
 const {
   normalizePlatformKey,
@@ -104,14 +107,24 @@ function registerIngestionRoutes(app, {
   app.post('/api/v1/ingestion/sources', async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
-      const { name, connector, configJson, defaultFreq, credentialId, status, feedMappingJson, mappingJson } = req.body || {};
+      const { name, connector, defaultFreq, credentialId, status, feedMappingJson, mappingJson } = req.body || {};
+      let { configJson } = req.body || {};
       if (!name || !connector || !configJson) {
         return res.status(400).json({ message: 'name, connector et configJson sont requis' });
+      }
+      if (connector === 'CSV') {
+        configJson = await prepareCsvConfig({ storage, bucketName, accountId: req.accountId, config: configJson });
       }
       const initialFeedMapping = feedMappingJson || mappingJson || null;
 
       const acctId = req.accountId;
       if (prismaReady && prisma) {
+        if (connector === 'SHOPIFY') {
+          const connection = await resolveShopifySourceCredential({
+            prisma, accountId: acctId, credentialId, shop: configJson.shop || configJson.Shop, normalizeShopifyShop,
+          });
+          if (!connection) return res.status(403).json({ message: 'Connectez cette boutique Shopify depuis la page Sources.' });
+        }
         const [sourcesRows, feedsRows] = await Promise.all([
           prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "FeedSource" WHERE accountid = $1::text`, acctId),
           prisma.$queryRawUnsafe(`SELECT COUNT(*)::int AS c FROM "Feed" WHERE accountid = $1::text`, acctId),
@@ -281,6 +294,7 @@ function registerIngestionRoutes(app, {
 
       res.status(201).json(created);
     } catch (e) {
+      if (e instanceof CsvUploadError) return res.status(400).json({ code: e.code, message: e.message });
       console.error('Create FeedSource error:', e);
       console.error('Error details:', {
         message: e.message,
@@ -425,7 +439,8 @@ function registerIngestionRoutes(app, {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       const { id } = req.params;
-      const { name, configJson, defaultFreq, status, scheduleTime } = req.body || {};
+      const { name, defaultFreq, status, scheduleTime } = req.body || {};
+      let { configJson } = req.body || {};
     
       if (!prismaReady || !prisma) {
         return res.status(503).json({ message: 'Prisma non disponible' });
@@ -449,7 +464,18 @@ function registerIngestionRoutes(app, {
     
       const updates = {};
       if (name !== undefined) updates.name = name;
-      if (configJson !== undefined) updates.configjson = JSON.stringify(configJson);
+      if (configJson !== undefined) {
+        const [existing] = await prisma.$queryRawUnsafe(
+          'SELECT connector, configjson FROM "FeedSource" WHERE id = $1::text AND accountid = $2::text',
+          id, req.accountId
+        );
+        if (existing?.connector === 'CSV') {
+          configJson = await prepareCsvConfig({
+            storage, bucketName, accountId: req.accountId, config: configJson, existing: existing.configjson,
+          });
+        }
+        updates.configjson = JSON.stringify(configJson);
+      }
       if (defaultFreq !== undefined) updates.defaultfreq = defaultFreq;
       if (status !== undefined) updates.status = status;
       if (scheduleTime !== undefined) updates.scheduletime = scheduleTime || null;
@@ -461,7 +487,19 @@ function registerIngestionRoutes(app, {
         return res.status(400).json({ message: `Colonnes non autorisées: ${invalidKeys.join(', ')}` });
       }
 
-      const setClause = Object.keys(updates).map((key, idx) => `"${key}" = $${idx + 2}`).join(', ');
+      const assignments = Object.keys(updates).map((key, idx) => {
+        const parameter = `$${idx + 2}`;
+        if (key === 'updatedat') return `"updatedat" = ${parameter}::timestamptz`;
+        if (key !== 'configjson') return `"${key}" = ${parameter}`;
+        const newConfig = `(${parameter}::jsonb - 'shopifyUninstalledAt')`;
+        const preserveShopifyPause = `CASE WHEN configjson ? 'shopifyUninstalledAt'
+          THEN jsonb_build_object('shopifyUninstalledAt', configjson->'shopifyUninstalledAt') ELSE '{}'::jsonb END`;
+        return `configjson = ${newConfig}${status === undefined ? ` || (${preserveShopifyPause})` : ''}`;
+      });
+      if (status !== undefined && configJson === undefined) {
+        assignments.push("configjson = configjson - 'shopifyUninstalledAt'");
+      }
+      const setClause = assignments.join(', ');
       const values = [id, ...Object.values(updates)];
 
       await prisma.$executeRawUnsafe(`
@@ -480,6 +518,7 @@ function registerIngestionRoutes(app, {
 
       res.json(updated[0]);
     } catch (e) {
+      if (e instanceof CsvUploadError) return res.status(400).json({ code: e.code, message: e.message });
       console.error('Update FeedSource error:', e);
       res.status(500).json({ message: 'Erreur mise à jour source' });
     }
@@ -1028,6 +1067,7 @@ function registerIngestionRoutes(app, {
 
   app.post('/api/v1/ingestion/feeds/:id/runs', async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    let importFeed;
     try {
       const { id } = req.params;
       const runAt = new Date().toISOString();
@@ -1072,6 +1112,7 @@ function registerIngestionRoutes(app, {
     
       if (!feeds || feeds.length === 0) return res.status(404).json({ message: 'Feed non trouvé' });
       const feed = feeds[0];
+      importFeed = feed;
 
       // Sprint 2 (B-PROPER) — ingestion en background derrière un flag (défaut OFF
       // pour ne rien changer au comportement existant). Si activé, on crée un
@@ -1153,7 +1194,7 @@ function registerIngestionRoutes(app, {
 
         // Appliquer les règles Optimiser (runOnIngestion=true) AVANT l'enrichissement
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -1170,18 +1211,6 @@ function registerIngestionRoutes(app, {
           }
         } catch (enrichErr) {
           console.warn('⚠️ Enrichissement sources secondaires non appliqué:', enrichErr.message);
-        }
-
-        // Email "Synchronisation terminée" aux utilisateurs du compte
-        const accountEmails = await getAccountEmails(req.accountId);
-        const feedName = feed.name || `Flux ${id.substring(0, 8)}`;
-        const stats = {
-          totalFetched: result.totalFetched ?? 0,
-          totalInserted: result.totalInserted ?? 0,
-          totalUpdated: result.totalUpdated ?? 0
-        };
-        for (const email of accountEmails.slice(0, 3)) {
-          sendSyncCompleteEmail(email, feedName, stats).catch(err => console.warn('Email sync terminée non envoyé:', err.message));
         }
 
         await prisma.$executeRawUnsafe(`
@@ -1197,43 +1226,13 @@ function registerIngestionRoutes(app, {
       // Ingestion Shopify via API GraphQL
       if (feed.source.connector === 'SHOPIFY') {
         const sourceConfig = feed.source.configJson || feed.source.configjson || {};
-        const credentialId = feed.source.credentialId;
-        const shop = sourceConfig.shop || sourceConfig.Shop;
-
-        if (!credentialId || !shop) {
-          return res.status(400).json({
-            message: 'Source Shopify mal configurée.',
-            detail: 'Credential ou shop manquant. Reconnectez votre boutique Shopify depuis la page Sources.'
-          });
+        const connection = await resolveShopifySourceCredential({
+          prisma, accountId: acctId, credentialId: feed.source.credentialId,
+          shop: sourceConfig.shop || sourceConfig.Shop, normalizeShopifyShop,
+        });
+        if (!connection) {
+          return res.status(409).json({ message: 'Reconnectez votre boutique Shopify depuis la page Sources.' });
         }
-
-        // Récupérer le token d'accès depuis la Credential
-        const creds = await prisma.$queryRawUnsafe(`
-          SELECT secretjson FROM "Credential" WHERE id = $1::text
-        `, credentialId);
-
-        if (!creds || creds.length === 0) {
-          return res.status(400).json({
-            message: 'Credential Shopify introuvable.',
-            detail: 'Reconnectez votre boutique Shopify depuis la page Sources.'
-          });
-        }
-
-        const secret = creds[0].secretjson;
-        const secretData = decryptObjectSecrets(typeof secret === 'string' ? JSON.parse(secret) : secret);
-        const accessToken = secretData.accessToken || secretData.access_token;
-
-        if (!accessToken) {
-          return res.status(400).json({
-            message: 'Token d\'accès Shopify manquant.',
-            detail: 'Reconnectez votre boutique Shopify depuis la page Sources.'
-          });
-        }
-
-        const normalizedShop = normalizeShopifyShop(shop);
-      if (!normalizedShop) {
-        return res.status(400).json({ message: 'Nom de boutique Shopify invalide' });
-      }
 
         const result = await ingestShopifyFromApi({
           prisma,
@@ -1243,13 +1242,13 @@ function registerIngestionRoutes(app, {
             sourceId: feed.sourceid,
             mappingJson: feed.mappingJson || feed.mappingjson || {},
           },
-          shop: normalizedShop,
-          accessToken,
+          shop: connection.shop,
+          accessToken: connection.accessToken,
         });
 
         // Appliquer les règles Optimiser (runOnIngestion=true) AVANT l'enrichissement
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -1266,18 +1265,6 @@ function registerIngestionRoutes(app, {
           }
         } catch (enrichErr) {
           console.warn('⚠️ Enrichissement sources secondaires non appliqué:', enrichErr.message);
-        }
-
-        // Email "Synchronisation terminée" aux utilisateurs du compte
-        const accountEmails = await getAccountEmails(req.accountId);
-        const feedName = feed.name || `Flux ${id.substring(0, 8)}`;
-        const stats = {
-          totalFetched: result.totalFetched ?? 0,
-          totalInserted: result.totalInserted ?? 0,
-          totalUpdated: result.totalUpdated ?? 0
-        };
-        for (const email of accountEmails.slice(0, 3)) {
-          sendSyncCompleteEmail(email, feedName, stats).catch(err => console.warn('Email sync terminée non envoyé:', err.message));
         }
 
         await prisma.$executeRawUnsafe(`
@@ -1316,7 +1303,7 @@ function registerIngestionRoutes(app, {
         });
 
         try {
-          const { applyRulesOnIngestion } = require('./rules/engine');
+          const { applyRulesOnIngestion } = require('../rules/engine');
           const rulesResult = await applyRulesOnIngestion(prisma, feed.id, req.accountId, createRevision);
           if (rulesResult.applied > 0 || rulesResult.excluded > 0) {
             console.log(`✅ Règles Optimiser: ${rulesResult.applied} modifications, ${rulesResult.excluded} exclus (${rulesResult.rulesCount} règles)`);
@@ -1332,17 +1319,6 @@ function registerIngestionRoutes(app, {
           }
         } catch (enrichErr) {
           console.warn('⚠️ Enrichissement sources secondaires non appliqué:', enrichErr.message);
-        }
-
-        const accountEmails = await getAccountEmails(req.accountId);
-        const feedName = feed.name || `Flux ${id.substring(0, 8)}`;
-        const stats = {
-          totalFetched: result.totalFetched ?? 0,
-          totalInserted: result.totalInserted ?? 0,
-          totalUpdated: result.totalUpdated ?? 0
-        };
-        for (const email of accountEmails.slice(0, 3)) {
-          sendSyncCompleteEmail(email, feedName, stats).catch(err => console.warn('Email sync terminée non envoyé:', err.message));
         }
 
         await prisma.$executeRawUnsafe(`
@@ -1364,19 +1340,13 @@ function registerIngestionRoutes(app, {
         try { require('@sentry/node').captureException(e); } catch (_) {}
       }
 
-      // Email "Erreur de sync" aux utilisateurs du compte
-      const accountId = req.accountId;
-      if (accountId) {
-        const accountEmails = await getAccountEmails(accountId);
-        const context = 'Synchronisation du flux';
-        for (const email of accountEmails.slice(0, 3)) {
-          sendErrorEmail(email, context, errMsg.substring(0, 500)).catch(err => console.warn('Email erreur sync non envoyé:', err.message));
-        }
-      }
-
       // B5 — catalogue au-delà du plafond d'ingestion synchrone : 413 explicite.
       if (e?.statusCode === 413 || e?.code === 'INGEST_TOO_LARGE') {
         return res.status(413).json({ code: 'INGEST_TOO_LARGE', message: errMsg });
+      }
+
+      if (importFeed) {
+        await notifyImportFailure(prisma, req.accountId, { feedName: importFeed.name });
       }
 
       // Retourner le message d'erreur réel pour faciliter le debug (sans exposer de secrets)
@@ -1403,7 +1373,11 @@ function registerIngestionRoutes(app, {
         `SELECT id, status, scheduledat AS "scheduledAt", startedat AS "startedAt",
                 finishedat AS "finishedAt", totalfetched AS "totalFetched",
                 totalinserted AS "totalInserted", totalupdated AS "totalUpdated",
-                totalskipped AS "totalSkipped", errormessage AS "errorMessage"
+                totalskipped AS "totalSkipped", totalunchanged AS "totalUnchanged",
+                totalarchived AS "totalArchived", totalreactivated AS "totalReactivated",
+                reconciliationstatus AS "reconciliationStatus",
+                reconciliationmessage AS "reconciliationMessage",
+                errormessage AS "errorMessage"
          FROM "IngestionRun" WHERE feedid = $1::text
          ORDER BY COALESCE(startedat, scheduledat) DESC NULLS LAST
          LIMIT $2::int`,
@@ -1573,7 +1547,8 @@ function registerIngestionRoutes(app, {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       const { id: feedId } = req.params;
-      const { name, configJson, mappingJson } = req.body || {};
+      const { name, mappingJson } = req.body || {};
+      let { configJson } = req.body || {};
       if (!prismaReady || !prisma) return res.status(503).json({ message: 'Prisma non disponible' });
       if (!await verifyFeedAccess(feedId, req.accountId)) return res.status(403).json({ message: 'Accès refusé' });
       const acctId = req.accountId;
@@ -1584,6 +1559,7 @@ function registerIngestionRoutes(app, {
       if (!name || !configJson || !mappingJson) {
         return res.status(400).json({ message: 'name, configJson et mappingJson requis' });
       }
+      configJson = await prepareCsvConfig({ storage, bucketName, accountId: req.accountId, config: configJson });
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       await prisma.$executeRawUnsafe(`
@@ -1597,6 +1573,7 @@ function registerIngestionRoutes(app, {
       `, id);
       res.status(201).json(created);
     } catch (e) {
+      if (e instanceof CsvUploadError) return res.status(400).json({ code: e.code, message: e.message });
       console.error('Create enrichment source error:', e);
       res.status(500).json({ message: 'Erreur création source secondaire' });
     }
@@ -1625,14 +1602,23 @@ function registerIngestionRoutes(app, {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
     try {
       const { id } = req.params;
-      const { name, configJson, mappingJson, status } = req.body || {};
+      const { name, mappingJson, status } = req.body || {};
+      let { configJson } = req.body || {};
       if (!prismaReady || !prisma) return res.status(503).json({ message: 'Prisma non disponible' });
       if (!await verifyEnrichmentSourceAccess(id, req.accountId)) return res.status(403).json({ message: 'Accès refusé' });
       const updates = [];
       const values = [];
       let i = 1;
       if (name !== undefined) { updates.push(`name = $${i++}::text`); values.push(name); }
-      if (configJson !== undefined) { updates.push(`configjson = $${i++}::jsonb`); values.push(JSON.stringify(configJson)); }
+      if (configJson !== undefined) {
+        const [existing] = await prisma.$queryRawUnsafe(
+          'SELECT configjson FROM "EnrichmentSource" WHERE id = $1::text AND accountid = $2::text',
+          id, req.accountId
+        );
+        configJson = await prepareCsvConfig({ storage, bucketName, accountId: req.accountId, config: configJson, existing: existing?.configjson });
+        updates.push(`configjson = $${i++}::jsonb`);
+        values.push(JSON.stringify(configJson));
+      }
       if (mappingJson !== undefined) { updates.push(`mappingjson = $${i++}::jsonb`); values.push(JSON.stringify(mappingJson)); }
       if (status !== undefined) { updates.push(`status = $${i++}::text`); values.push(status); }
       if (updates.length === 0) return res.status(400).json({ message: 'Aucune modification' });
@@ -1649,6 +1635,7 @@ function registerIngestionRoutes(app, {
       `, id);
       res.json(updated);
     } catch (e) {
+      if (e instanceof CsvUploadError) return res.status(400).json({ code: e.code, message: e.message });
       console.error('Update enrichment source error:', e);
       res.status(500).json({ message: 'Erreur mise à jour source secondaire' });
     }
@@ -1704,6 +1691,7 @@ function registerIngestionRoutes(app, {
           FROM "Feed" f
           JOIN "FeedSource" s ON f.sourceid = s.id
           WHERE f.status = 'ACTIVE' AND s.status = 'ACTIVE'
+          ORDER BY s.lastrunat ASC NULLS FIRST
         `);
       } catch (scheduleTimeError) {
         if (scheduleTimeError?.code === 'P2010' || scheduleTimeError?.message?.includes('scheduletime')) {
@@ -1726,6 +1714,7 @@ function registerIngestionRoutes(app, {
             FROM "Feed" f
             JOIN "FeedSource" s ON f.sourceid = s.id
             WHERE f.status = 'ACTIVE' AND s.status = 'ACTIVE'
+            ORDER BY s.lastrunat ASC NULLS FIRST
           `);
         } else {
           throw scheduleTimeError;
@@ -1736,10 +1725,29 @@ function registerIngestionRoutes(app, {
         checked: feeds.length,
         executed: 0,
         skipped: 0,
+        deferred: 0,
         errors: []
       };
 
+      // Garde-fous de la boucle : Cloud Run coupe la requête à 300s. Sans eux,
+      // UNE source injoignable (fetch qui pend) bloque toute la file et le 504
+      // laisse les feeds suivants jamais exécutés (constaté en prod le 08/07).
+      // - budget global : on s'arrête proprement avant la coupure, le reste de
+      //   la file part au prochain tick horaire (ordre lastrunat ASC = les plus
+      //   périmés d'abord) ;
+      // - timeout par feed : une source lente ne consomme pas tout le budget ;
+      // - un feed en échec voit son lastrunat avancé (tentative comptée) pour
+      //   passer en fin de file jusqu'au lendemain, sinon il monopoliserait la
+      //   tête de file à chaque tick.
+      const loopStartedAt = Date.now();
+      const FEED_TIMEOUT_MS = Number(process.env.SCHEDULED_FEED_TIMEOUT_MS) || 90000;
+      const LOOP_BUDGET_MS = Number(process.env.SCHEDULED_RUNS_BUDGET_MS) || 240000;
+
       for (const feed of feeds) {
+        if (Date.now() - loopStartedAt > LOOP_BUDGET_MS) {
+          results.deferred++;
+          continue;
+        }
         try {
           // Vérifier si le feed doit être exécuté (fenêtre horaire si scheduleTime,
           // sinon cadence quotidienne imposée par lastrunat)
@@ -1752,51 +1760,50 @@ function registerIngestionRoutes(app, {
 
           // Exécuter l'ingestion
           console.log(`🔄 Exécution automatique du feed ${feed.feed_name} (${feed.feed_id}) à ${scheduleTime || 'sans horaire (quotidien)'}`);
-        
+
+          // Ingestion externalisée (flux >10k, cf. PLAN_REMEDIATION_BLOQUANTS.md) :
+          // avec INGESTION_BACKGROUND=1, le scheduler n'ingère plus en ligne — il
+          // crée un IngestionRun PENDING et enfile un job INGESTION_RUN (Cloud
+          // Tasks en prod : retries + plein CPU côté worker). lastrunat est avancé
+          // dès l'enqueue (tentative comptée) pour ne pas ré-enfiler au tick
+          // suivant ; runIngestionJob le re-bump à la fin du run réussi.
+          if (String(process.env.INGESTION_BACKGROUND || '').trim() === '1') {
+            const ingestionRunId = require('crypto').randomUUID();
+            await prisma.$executeRawUnsafe(
+              `INSERT INTO "IngestionRun" (id, feedid, status, scheduledat) VALUES ($1::text, $2::text, 'PENDING', NOW())`,
+              ingestionRunId, feed.feed_id
+            );
+            await enqueueBackgroundJob(
+              JOB_TYPES.INGESTION_RUN,
+              { feedId: feed.feed_id, accountId: feed.accountid, ingestionRunId, trigger: 'scheduled' },
+              { dedupKey: `ingest:${feed.feed_id}`, dedupWindowMs: 60000 }
+            );
+            await prisma.$executeRawUnsafe(
+              `UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text`,
+              now.toISOString(), feed.source_id
+            );
+            results.executed++;
+            results.enqueued = (results.enqueued || 0) + 1;
+            console.log(`📤 Feed ${feed.feed_name} (${feed.feed_id}) enfilé en background (run ${ingestionRunId})`);
+            continue;
+          }
+
           const sourceConfig = feed.configjson || {};
           const connector = feed.connector;
 
+          // Corps d'exécution isolé pour pouvoir le racer contre un timeout.
+          // NB : un run qui dépasse le timeout n'est pas annulé (pas d'abort),
+          // ses écritures idempotentes peuvent encore aboutir — on passe juste
+          // au feed suivant sans le laisser bloquer la file.
+          const runFeed = async () => {
+
           // Ingestion Shopify (scheduled)
           if (connector === 'SHOPIFY') {
-            const shop = sourceConfig.shop || sourceConfig.Shop;
-            const credentialId = feed.credentialid;
-            if (!credentialId || !shop) {
-              results.errors.push({
-                feedId: feed.feed_id,
-                feedName: feed.feed_name,
-                error: 'Source Shopify mal configurée (credential ou shop manquant)'
-              });
-              continue;
-            }
-            const creds = await prisma.$queryRawUnsafe(`SELECT secretjson FROM "Credential" WHERE id = $1::text`, credentialId);
-            if (!creds || creds.length === 0) {
-              results.errors.push({
-                feedId: feed.feed_id,
-                feedName: feed.feed_name,
-                error: 'Credential Shopify introuvable'
-              });
-              continue;
-            }
-            const secret = creds[0].secretjson;
-            const secretData = decryptObjectSecrets(typeof secret === 'string' ? JSON.parse(secret) : secret);
-            const accessToken = secretData.accessToken || secretData.access_token;
-            if (!accessToken) {
-              results.errors.push({
-                feedId: feed.feed_id,
-                feedName: feed.feed_name,
-                error: 'Token d\'accès Shopify manquant'
-              });
-              continue;
-            }
-            const normalizedShop = normalizeShopifyShop(shop);
-            if (!normalizedShop) {
-              results.errors.push({
-                feedId: feed.feed_id,
-                feedName: feed.feed_name,
-                error: 'Nom de boutique Shopify invalide'
-              });
-              continue;
-            }
+            const connection = await resolveShopifySourceCredential({
+              prisma, accountId: feed.accountid, credentialId: feed.credentialid,
+              shop: sourceConfig.shop || sourceConfig.Shop, normalizeShopifyShop,
+            });
+            if (!connection) throw new Error('Reconnectez cette boutique Shopify depuis la page Sources.');
             const feedObj = {
               id: feed.feed_id,
               name: feed.feed_name,
@@ -1804,32 +1811,24 @@ function registerIngestionRoutes(app, {
               mappingJson: feed.mappingjson || {},
               mappingjson: feed.mappingjson || {}
             };
-            const result = await ingestShopifyFromApi({ prisma, feed: feedObj, shop: normalizedShop, accessToken });
+            await ingestShopifyFromApi({
+              prisma, feed: feedObj, shop: connection.shop, accessToken: connection.accessToken,
+            });
             await prisma.$executeRawUnsafe(`
               UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text
             `, now.toISOString(), feed.source_id);
-            const accountEmails = await getAccountEmails(feed.accountid);
-            const stats = { totalFetched: result?.totalFetched ?? 0, totalInserted: result?.totalInserted ?? 0, totalUpdated: result?.totalUpdated ?? 0 };
-            for (const email of accountEmails.slice(0, 3)) {
-              sendSyncCompleteEmail(email, feed.feed_name || feedObj.name, stats).catch(err => console.warn('Email sync terminée (scheduler) non envoyé:', err.message));
-            }
             results.executed++;
             scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié Shopify');
             scheduleAutoLiaSync(feed.accountid, 'run planifié Shopify');
             console.log(`✅ Feed Shopify ${feed.feed_name} exécuté avec succès`);
-            continue;
+            return;
           }
 
           if (connector === 'PRESTASHOP') {
             const shopUrl = sourceConfig.shopUrl || sourceConfig.shopurl || sourceConfig.baseUrl || sourceConfig.baseurl;
             const apiKey = sourceConfig.apiKey || sourceConfig.apikey;
             if (!shopUrl || !apiKey) {
-              results.errors.push({
-                feedId: feed.feed_id,
-                feedName: feed.feed_name,
-                error: 'Source PrestaShop mal configurée (URL boutique ou clé API manquante)'
-              });
-              continue;
+              throw new Error('Source PrestaShop mal configurée (URL boutique ou clé API manquante)');
             }
             const feedObj = {
               id: feed.feed_id,
@@ -1838,7 +1837,7 @@ function registerIngestionRoutes(app, {
               mappingJson: feed.mappingjson || {},
               mappingjson: feed.mappingjson || {}
             };
-            const result = await ingestPrestashopFromApi({
+            await ingestPrestashopFromApi({
               prisma,
               feed: feedObj,
               shopUrl: String(shopUrl).trim().replace(/\/+$/, ''),
@@ -1847,15 +1846,10 @@ function registerIngestionRoutes(app, {
             await prisma.$executeRawUnsafe(`
               UPDATE "FeedSource" SET lastrunat = $1::timestamptz, updatedat = $1::timestamptz WHERE id = $2::text
             `, now.toISOString(), feed.source_id);
-            const accountEmails = await getAccountEmails(feed.accountid);
-            const stats = { totalFetched: result?.totalFetched ?? 0, totalInserted: result?.totalInserted ?? 0, totalUpdated: result?.totalUpdated ?? 0 };
-            for (const email of accountEmails.slice(0, 3)) {
-              sendSyncCompleteEmail(email, feed.feed_name || feedObj.name, stats).catch(err => console.warn('Email sync terminée (scheduler) non envoyé:', err.message));
-            }
             results.executed++;
             scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié PrestaShop');
             console.log(`✅ Feed Prestashop ${feed.feed_name} exécuté avec succès`);
-            continue;
+            return;
           }
 
           // Ingestion CSV
@@ -1880,12 +1874,7 @@ function registerIngestionRoutes(app, {
           }
         
           if (!csvUrl && !csvText) {
-            results.errors.push({
-              feedId: feed.feed_id,
-              feedName: feed.feed_name,
-              error: 'csvUrl/gcsPath manquant. Veuillez re-uploader le fichier.'
-            });
-            continue;
+            throw new Error('csvUrl/gcsPath manquant. Veuillez re-uploader le fichier.');
           }
 
           // Construire l'objet feed pour ingestCsvFromUrl
@@ -1916,7 +1905,7 @@ function registerIngestionRoutes(app, {
           }
 
           // Exécuter l'ingestion
-          const result = await ingestCsvFromUrl({ prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText });
+          await ingestCsvFromUrl({ prisma, feed: feedObj, csvUrl: csvText ? undefined : csvUrl, csvText });
 
           // Mettre à jour lastRunAt de la source
           await prisma.$executeRawUnsafe(`
@@ -1925,21 +1914,20 @@ function registerIngestionRoutes(app, {
             WHERE id = $2::text
           `, now.toISOString(), feed.source_id);
 
-          // Email "Synchronisation terminée" (run planifié)
-          const accountEmails = await getAccountEmails(feed.accountid);
-          const feedName = feed.feed_name || feedObj.name;
-          const stats = {
-            totalFetched: result?.totalFetched ?? 0,
-            totalInserted: result?.totalInserted ?? 0,
-            totalUpdated: result?.totalUpdated ?? 0
-          };
-          for (const email of accountEmails.slice(0, 3)) {
-            sendSyncCompleteEmail(email, feedName, stats).catch(err => console.warn('Email sync terminée (scheduler) non envoyé:', err.message));
-          }
-        
           results.executed++;
           scheduleAutoGmcPush(feed.accountid, feed.feed_id, 'run planifié CSV');
           console.log(`✅ Feed ${feed.feed_name} exécuté avec succès`);
+          };
+
+          let timeoutHandle;
+          const TIMED_OUT = Symbol('timeout');
+          const raced = await Promise.race([
+            runFeed(),
+            new Promise((resolve) => { timeoutHandle = setTimeout(() => resolve(TIMED_OUT), FEED_TIMEOUT_MS); }),
+          ]).finally(() => clearTimeout(timeoutHandle));
+          if (raced === TIMED_OUT) {
+            throw new Error(`Timeout après ${Math.round(FEED_TIMEOUT_MS / 1000)}s (source lente ou injoignable)`);
+          }
         } catch (error) {
           console.error(`❌ Erreur lors de l'exécution du feed ${feed.feed_name}:`, error.message);
           results.errors.push({
@@ -1947,20 +1935,10 @@ function registerIngestionRoutes(app, {
             feedName: feed.feed_name,
             error: error.message
           });
-          // Notification in-app "Échec d'import planifié"
-          createNotification(prisma, feed.accountid, {
-            type: 'error',
-            priority: 'high',
-            title: `Échec de la synchronisation — ${feed.feed_name || 'flux'}`,
-            message: `L'import automatique du flux a échoué : ${error?.message || 'erreur inconnue'}.`,
-            actionUrl: '/sources',
-          }).catch(() => {});
-          // Email "Erreur de sync" pour le run planifié
-          const accountEmails = await getAccountEmails(feed.accountid);
-          const context = `Synchronisation planifiée — ${feed.feed_name || feed.feed_id}`;
-          for (const email of accountEmails.slice(0, 3)) {
-            sendErrorEmail(email, context, error?.message || String(error)).catch(err => console.warn('Email erreur sync (scheduler) non envoyé:', err.message));
-          }
+          await notifyImportFailure(prisma, feed.accountid, {
+            feedName: feed.feed_name,
+            eventKey: ['scheduled', feed.feed_id, now.toDateString()],
+          });
         }
       }
 
@@ -3976,48 +3954,42 @@ function registerIngestionRoutes(app, {
         return mapped;
       });
 
-      // Sauvegarder le fichier dans Cloud Storage (on lit directement depuis GCS à la sync, pas besoin d'URL signée)
-      let gcsPath = null;
+      let uploadId;
       try {
-        const fileName = `uploads/${Date.now()}-${req.file.originalname}`;
-        const bucket = storage.bucket(bucketName);
-        const file = bucket.file(fileName);
-      
-        await file.save(req.file.buffer, {
-          metadata: {
-            contentType: req.file.mimetype,
-          },
+        uploadId = await saveCsvUpload({
+          storage, bucketName, accountId: req.accountId, buffer: req.file.buffer, contentType: req.file.mimetype,
         });
-      
-        gcsPath = `gs://${bucketName}/${fileName}`;
       } catch (storageError) {
         console.error('Erreur sauvegarde Cloud Storage:', storageError.message);
-        return res.status(500).json({
-          message: 'Impossible de sauvegarder le fichier pour la synchronisation.',
-          detail: storageError.message || 'Vérifiez la configuration Google Cloud Storage (bucket, credentials).'
-        });
-      }
-
-      if (!gcsPath) {
-        return res.status(500).json({
-          message: 'Configuration Storage manquante.',
-          detail: 'Le fichier n\'a pas pu être stocké. Vérifiez GOOGLE_CLOUD_STORAGE_BUCKET et les credentials GCP.'
-        });
+        return res.status(500).json({ message: 'Impossible de sauvegarder le fichier pour la synchronisation.' });
       }
 
       res.json({
         columns: columns,
         suggestedMapping: suggestedMapping,
         preview: preview,
+        rawPreview: records.slice(0, 20),
         totalRows: records.length,
         delimiter: delimiter === '\t' ? 'TSV' : (delimiter === '|' ? 'PIPE' : 'CSV'),
         fileName: req.file.originalname,
-        csvUrl: null, // Non utilisé : la sync lit directement depuis gcsPath
-        gcsPath: gcsPath
+        csvUrl: null,
+        uploadId,
+        gcsPath: csvUploadStoragePath(bucketName, req.accountId, uploadId)
       });
     } catch (e) {
+      // Invalid CSV is actionable input, not a server outage. Never expose row contents.
+      const { CsvError } = require('csv-parse/sync');
+      if (e instanceof CsvError) {
+        const line = Number.isSafeInteger(e.lines) && e.lines > 0 ? e.lines : null;
+        const quoteError = ['CSV_NON_TRIMABLE_CHAR_AFTER_CLOSING_QUOTE', 'CSV_INVALID_CLOSING_QUOTE', 'CSV_QUOTE_NOT_CLOSED'].includes(e.code);
+        return res.status(400).json({
+          code: 'INVALID_CSV',
+          line,
+          message: `Le fichier CSV contient une erreur de format${line ? ` à la ligne ${line}` : ''}. ${quoteError ? 'Vérifiez les guillemets : dans un champ entre guillemets, un guillemet doit être doublé ("").' : 'Vérifiez les séparateurs et le nombre de colonnes.'} Corrigez le fichier ou réexportez-le depuis votre outil, puis réessayez.`,
+        });
+      }
       console.error('Upload CSV error:', e);
-      res.status(500).json({ message: 'Erreur lors de l\'analyse du fichier: ' + e.message });
+      res.status(500).json({ message: 'Impossible d’analyser le fichier pour le moment. Réessayez plus tard.' });
     }
   });
 

@@ -24,7 +24,7 @@ function createPrismaStub(rowsBySql) {
 
 test('getAccountPlan falls back to STARTER when pending grace is expired', async () => {
   const prisma = createPrismaStub([
-    ['SELECT plan, billingstatus, paymentgraceuntil FROM "Account"', [
+    ['SELECT plan, billingstatus, paymentgraceuntil, billing_provider FROM "Account"', [
       { plan: 'PROFESSIONAL', billingstatus: 'pending', paymentgraceuntil: '2020-01-01T00:00:00.000Z' },
     ]],
   ]);
@@ -35,7 +35,7 @@ test('getAccountPlan falls back to STARTER when pending grace is expired', async
 
 test('checkPlanLimit enforces product caps for tier plans', async () => {
   const prisma = createPrismaStub([
-    ['SELECT plan, billingstatus, paymentgraceuntil FROM "Account"', [{ plan: 'TIER_1000', billingstatus: 'active', paymentgraceuntil: null }]],
+    ['SELECT plan, billingstatus, paymentgraceuntil, billing_provider FROM "Account"', [{ plan: 'TIER_1000', billingstatus: 'active', paymentgraceuntil: null }]],
   ]);
 
   const allowed = await checkPlanLimit(prisma, 'acc_1', 'maxProducts', 999);
@@ -48,7 +48,7 @@ test('checkPlanLimit enforces product caps for tier plans', async () => {
 
 test('checkChannelLimit respects account-specific caps', async () => {
   const prisma = createPrismaStub([
-    ['SELECT max_channels, billingstatus, paymentgraceuntil FROM "Account"', [{ max_channels: 3, billingstatus: 'active', paymentgraceuntil: null }]],
+    ['SELECT max_channels, billingstatus, paymentgraceuntil, plan, billing_provider FROM "Account"', [{ max_channels: 3, billingstatus: 'active', paymentgraceuntil: null }]],
   ]);
 
   const result = await checkChannelLimit(prisma, 'acc_1', 3);
@@ -62,7 +62,7 @@ test('canUseFeature exposes addon IA and plan capabilities consistently', async 
       if (sql.includes('SELECT COALESCE(addonia, false) AS addonia')) {
         return [{ addonia: true, billingstatus: 'active', paymentgraceuntil: null }];
       }
-      if (sql.includes('SELECT plan, billingstatus, paymentgraceuntil FROM "Account"')) {
+      if (sql.includes('SELECT plan, billingstatus, paymentgraceuntil, billing_provider FROM "Account"')) {
         return [{ plan: 'TIER_500', billingstatus: 'active', paymentgraceuntil: null }];
       }
       throw new Error(`Unexpected SQL in test: ${sql}`);

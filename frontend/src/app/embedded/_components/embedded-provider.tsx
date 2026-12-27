@@ -4,22 +4,15 @@ import { AppProvider } from "@shopify/polaris";
 import enTranslations from "@shopify/polaris/locales/en.json";
 import frTranslations from "@shopify/polaris/locales/fr.json";
 import esTranslations from "@shopify/polaris/locales/es.json";
-import { useEffect, useMemo } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import * as Sentry from "@sentry/nextjs";
 import type { LinkLikeComponentProps } from "@shopify/polaris/build/ts/src/utilities/link";
 import { EmbeddedWebVitals } from "./embedded-web-vitals";
+import { EmbeddedLocaleContext, pickLocale } from "../_locale";
 
-/**
- * Détecte la locale Shopify Admin via le query param `locale` (envoyé par
- * Shopify Admin lors du chargement de l'iframe), avec fallback FR par défaut.
- */
-function pickLocale(rawLocale: string | null): "fr" | "en" | "es" {
-  const lower = (rawLocale || "").toLowerCase().split("-")[0];
-  if (lower === "fr" || lower === "en" || lower === "es") return lower;
-  return "fr";
-}
+const translations = { en: enTranslations, fr: frTranslations, es: esTranslations };
 
 /**
  * Adapter pour que les composants Polaris (Link, Button as a link) utilisent
@@ -30,19 +23,20 @@ function PolarisLink({
   children,
   url,
   external,
+  target,
   ref: _ref,
   ...rest
 }: LinkLikeComponentProps) {
   void _ref;
   if (external || /^https?:\/\//.test(url)) {
     return (
-      <a href={url} target={external ? "_blank" : undefined} rel={external ? "noopener noreferrer" : undefined} {...rest}>
+      <a {...rest} href={url} target={external ? "_blank" : target} rel={external ? "noopener noreferrer" : rest.rel}>
         {children}
       </a>
     );
   }
   return (
-    <Link href={url} {...rest}>
+    <Link href={url} target={target} {...rest}>
       {children}
     </Link>
   );
@@ -50,12 +44,11 @@ function PolarisLink({
 
 export function EmbeddedProvider({ children }: { children: React.ReactNode }) {
   const searchParams = useSearchParams();
-  const locale = pickLocale(searchParams.get("locale"));
-  const i18n = useMemo(() => {
-    if (locale === "en") return enTranslations;
-    if (locale === "es") return esTranslations;
-    return frTranslations;
-  }, [locale]);
+  const requestedLocale = searchParams.get("locale");
+  const [lastLocale, setLastLocale] = useState(() => pickLocale(requestedLocale));
+  const locale = requestedLocale ? pickLocale(requestedLocale) : lastLocale;
+  // The embedded layout stays mounted when an in-app link drops the query.
+  if (locale !== lastLocale) setLastLocale(locale);
 
   // Enrichit le scope Sentry avec le shop Shopify pour faciliter le debug
   // des erreurs embedded ("quel merchant a vu ce crash ?").
@@ -70,9 +63,11 @@ export function EmbeddedProvider({ children }: { children: React.ReactNode }) {
   }, [shop, locale]);
 
   return (
-    <AppProvider i18n={i18n} linkComponent={PolarisLink}>
-      <EmbeddedWebVitals />
-      {children}
-    </AppProvider>
+    <EmbeddedLocaleContext.Provider value={locale}>
+      <AppProvider i18n={translations[locale]} linkComponent={PolarisLink}>
+        <EmbeddedWebVitals />
+        {children}
+      </AppProvider>
+    </EmbeddedLocaleContext.Provider>
   );
 }

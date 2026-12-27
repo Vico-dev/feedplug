@@ -2,7 +2,7 @@
 
 import { NavMenu } from "@shopify/app-bridge-react";
 import Link from "next/link";
-import { useEmbeddedT } from "../_locale";
+import { useEmbeddedLocale, useEmbeddedT } from "../_locale";
 
 /**
  * Menu de navigation App Bridge — affiché dans la barre latérale gauche de
@@ -17,18 +17,21 @@ import { useEmbeddedT } from "../_locale";
  * les Web Vitals BFS).
  */
 export function EmbeddedNavMenu() {
+  const locale = useEmbeddedLocale();
   const t = useEmbeddedT();
+  // Shopify can open these links in a fresh iframe.
+  const href = (path: string) => `/embedded${path}?locale=${locale}`;
   return (
     <NavMenu>
-      <Link href="/embedded" rel="home">
+      <Link href={href("")} rel="home">
         {t("nav.home")}
       </Link>
-      <Link href="/embedded/billing">{t("nav.billing")}</Link>
-      <Link href="/embedded/channels">{t("nav.channels")}</Link>
-      <Link href="/embedded/sources">{t("nav.catalog")}</Link>
-      <Link href="/embedded/diagnostic">{t("nav.diagnostic")}</Link>
-      <Link href="/embedded/lia">{t("nav.lia")}</Link>
-      <Link href="/embedded/performance">{t("nav.performance")}</Link>
+      <Link href={href("/billing")}>{t("nav.billing")}</Link>
+      <Link href={href("/channels")}>{t("nav.channels")}</Link>
+      <Link href={href("/sources")}>{t("nav.catalog")}</Link>
+      <Link href={href("/diagnostic")}>{t("nav.diagnostic")}</Link>
+      <Link href={href("/lia")}>{t("nav.lia")}</Link>
+      <Link href={href("/performance")}>{t("nav.performance")}</Link>
     </NavMenu>
   );
 }

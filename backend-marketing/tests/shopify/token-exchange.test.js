@@ -21,7 +21,10 @@ test('exchangeSessionTokenForAccessToken POST sur le bon endpoint avec les bons 
   let captured;
   const fetchImpl = makeFetchMock({
     status: 200,
-    body: { access_token: 'shpat_abc', scope: 'read_products' },
+    body: {
+      access_token: 'shpat_abc', refresh_token: 'shprt_abc',
+      expires_in: 3600, refresh_token_expires_in: 86400, scope: 'read_products',
+    },
     captureRequest: (r) => { captured = r; },
   });
 
@@ -35,9 +38,9 @@ test('exchangeSessionTokenForAccessToken POST sur le bon endpoint avec les bons 
 
   assert.equal(captured.url, 'https://demo.myshopify.com/admin/oauth/access_token');
   assert.equal(captured.init.method, 'POST');
-  assert.equal(captured.init.headers['Content-Type'], 'application/json');
+  assert.equal(captured.init.headers['Content-Type'], 'application/x-www-form-urlencoded');
 
-  const body = JSON.parse(captured.init.body);
+  const body = Object.fromEntries(new URLSearchParams(captured.init.body));
   assert.equal(body.client_id, 'client-123');
   assert.equal(body.client_secret, 'secret-456');
   assert.equal(body.grant_type, _constants.SHOPIFY_TOKEN_EXCHANGE_GRANT);
@@ -45,7 +48,11 @@ test('exchangeSessionTokenForAccessToken POST sur le bon endpoint avec les bons 
   assert.equal(body.subject_token_type, _constants.SHOPIFY_SUBJECT_TOKEN_TYPE_ID_TOKEN);
   assert.equal(body.requested_token_type, _constants.SHOPIFY_REQUESTED_TOKEN_TYPE_OFFLINE);
 
+  assert.equal(body.expiring, '1');
   assert.equal(result.accessToken, 'shpat_abc');
+  assert.equal(result.refreshToken, 'shprt_abc');
+  assert.ok(result.accessExpiresAt > Date.now());
+  assert.ok(result.refreshExpiresAt > result.accessExpiresAt);
   assert.equal(result.scope, 'read_products');
 });
 
@@ -72,7 +79,7 @@ test('exchangeSessionTokenForAccessToken supporte le mode online', async () => {
     fetchImpl,
   });
 
-  const body = JSON.parse(captured.init.body);
+  const body = Object.fromEntries(new URLSearchParams(captured.init.body));
   assert.equal(body.requested_token_type, _constants.SHOPIFY_REQUESTED_TOKEN_TYPE_ONLINE);
   assert.equal(result.expiresIn, 86400);
   assert.equal(result.associatedUser.email, 'merchant@demo.com');

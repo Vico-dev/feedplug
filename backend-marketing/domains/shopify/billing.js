@@ -360,17 +360,18 @@ async function markShopifySubscriptionStatus({ prisma, shopifySubscriptionId, st
   );
 }
 
-async function findActiveSubscriptionForAccount({ prisma, accountId }) {
+async function findActiveSubscriptionForAccount({ prisma, accountId, shopDomain = null }) {
   const rows = await prisma.$queryRawUnsafe(
     `
       SELECT *
       FROM shopify_subscriptions
       WHERE accountid = $1::text
+        AND ($2::text IS NULL OR shop_domain = $2::text)
         AND status IN ('ACTIVE', 'PENDING')
       ORDER BY createdat DESC
       LIMIT 1
     `,
-    accountId,
+    accountId, shopDomain,
   );
   return rows?.[0] || null;
 }

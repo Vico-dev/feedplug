@@ -5,6 +5,7 @@
 const {
   isPendingGraceExpired,
 } = require('../domains/billing/access-state');
+const { getPlan: getShopifyPlan } = require('../domains/shopify/managed-pricing');
 
 const PLAN_IDS = ['STARTER', 'PROFESSIONAL', 'ENTERPRISE'];
 const TIER_IDS = ['TIER_100', 'TIER_500', 'TIER_1000', 'TIER_2500', 'TIER_10000', 'TIER_50000'];
@@ -69,33 +70,45 @@ const PLAN_FEATURES = {
  * @param {string} accountId
  * @returns {Promise<string>} - 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE'
  */
-async function getAccountPlan(prisma, accountId) {
-  if (!prisma || !accountId) return 'STARTER';
+function shopifyPlanForAccount(account, options = {}) {
+  if (account?.billing_provider !== 'SHOPIFY') return null;
+  if (!options.ignoreBillingStatus && isPendingGraceExpired(account)) return getShopifyPlan('starter');
+  return getShopifyPlan(account.plan) || getShopifyPlan('starter');
+}
+
+async function getAccountPlanContext(prisma, accountId, options = {}) {
+  const fallback = { plan: 'STARTER', shopifyPlan: null };
+  if (!prisma || !accountId) return fallback;
   try {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT plan, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
+      `SELECT plan, billingstatus, paymentgraceuntil, billing_provider FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
-    if (isPendingGraceExpired(rows?.[0])) return 'STARTER';
+    const shopifyPlan = shopifyPlanForAccount(rows?.[0], options);
+    if (shopifyPlan) return { plan: shopifyPlan.handle.toUpperCase(), shopifyPlan };
+    if (!options.ignoreBillingStatus && isPendingGraceExpired(rows?.[0])) return fallback;
     const plan = rows?.[0]?.plan;
-    if (PLAN_IDS.includes(plan) || TIER_IDS.includes(plan)) return plan;
-    return 'STARTER';
+    return PLAN_IDS.includes(plan) || TIER_IDS.includes(plan) ? { plan, shopifyPlan: null } : fallback;
   } catch (e) {
-    if (e?.code === '42703' || /billingstatus|paymentgraceuntil/i.test(e?.message || '')) {
+    if (e?.code === '42703' || /billingstatus|paymentgraceuntil|billing_provider/i.test(e?.message || '')) {
       try {
         const rows = await prisma.$queryRawUnsafe(
           `SELECT plan FROM "Account" WHERE id = $1::text LIMIT 1`,
           accountId
         );
         const plan = rows?.[0]?.plan;
-        if (PLAN_IDS.includes(plan) || TIER_IDS.includes(plan)) return plan;
+        if (PLAN_IDS.includes(plan) || TIER_IDS.includes(plan)) return { plan, shopifyPlan: null };
       } catch (fallbackError) {
         console.warn('getAccountPlan fallback error:', fallbackError?.message);
       }
     }
     console.warn('getAccountPlan error:', e?.message);
-    return 'STARTER';
+    return fallback;
   }
+}
+
+async function getAccountPlan(prisma, accountId, options = {}) {
+  return (await getAccountPlanContext(prisma, accountId, options)).plan;
 }
 
 /**
@@ -138,14 +151,16 @@ async function getAccountAddonIA(prisma, accountId) {
  * @param {string} accountId
  * @returns {Promise<number|null>} - nombre max ou null = illimité (sur devis)
  */
-async function getAccountMaxChannels(prisma, accountId) {
+async function getAccountMaxChannels(prisma, accountId, options = {}) {
   if (!prisma || !accountId) return MAX_CHANNELS_DEFAULT;
   try {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT max_channels, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
+      `SELECT max_channels, billingstatus, paymentgraceuntil, plan, billing_provider FROM "Account" WHERE id = $1::text LIMIT 1`,
       accountId
     );
-    if (isPendingGraceExpired(rows?.[0])) return MAX_CHANNELS_DEFAULT;
+    const shopifyPlan = shopifyPlanForAccount(rows?.[0], options);
+    if (shopifyPlan) return shopifyPlan.channelsLimit;
+    if (!options.ignoreBillingStatus && isPendingGraceExpired(rows?.[0])) return MAX_CHANNELS_DEFAULT;
     const val = rows?.[0]?.max_channels;
     if (rows?.[0] === undefined) return MAX_CHANNELS_DEFAULT;
     if (val == null) return null; // NULL en BDD = illimité (sur devis)
@@ -177,8 +192,9 @@ async function getAccountMaxChannels(prisma, accountId) {
  * @param {string} accountId
  * @returns {Promise<number>}
  */
-async function countChannelsForAccount(prisma, accountId) {
+async function countChannelsForAccount(prisma, accountId, shopify = false) {
   if (!prisma || !accountId) return 0;
+  if (shopify) return (await getShopifyChannelUsage(prisma, accountId)).count;
   // Compteur unifié : canaux d'export (ExportChannel, ex. Amazon) + canaux de
   // marché actifs (MarketChannel, ex. GMC par marché). Les deux comptent dans
   // le même quota max_channels.
@@ -208,6 +224,40 @@ async function countChannelsForAccount(prisma, accountId) {
   return exportChannels + marketChannels;
 }
 
+async function getShopifyChannelUsage(db, accountId) {
+  const [usage] = await db.$queryRawUnsafe(`WITH explicit_channels(platform) AS (
+      SELECT platform FROM "ExportChannel" WHERE accountid = $1 AND isactive = true
+      UNION ALL
+      SELECT c.platformkey FROM "MarketChannel" c JOIN "Market" m ON m.id = c.marketid
+       WHERE m.accountid = $1 AND c.isenabled = true
+    ), usage AS (
+      SELECT COUNT(*)::int AS explicit_count, COALESCE(BOOL_OR(platform = 'gmc'), false) AS explicit_gmc,
+        EXISTS(SELECT 1 FROM "PlatformConnection" WHERE accountid = $1 AND platform = 'gmc'
+          AND status = 'active' AND NULLIF(merchantid, '') IS NOT NULL) AS connected_gmc
+      FROM explicit_channels
+    )
+    SELECT explicit_count + (connected_gmc AND NOT explicit_gmc)::int AS count,
+      connected_gmc AND NOT explicit_gmc AS "implicitGmc", connected_gmc OR explicit_gmc AS "hasGmc"
+    FROM usage`, accountId);
+  return usage;
+}
+
+async function checkShopifyChannelGrowth(tx, accountId, getGrowth) {
+  const [account] = await tx.$queryRawUnsafe(`SELECT plan, billing_provider, billingstatus, paymentgraceuntil
+    FROM "Account" WHERE id = $1 AND billing_provider = 'SHOPIFY' FOR NO KEY UPDATE`, accountId);
+  const plan = shopifyPlanForAccount(account);
+  if (!plan) return false;
+  const usage = await getShopifyChannelUsage(tx, accountId);
+  const growth = await getGrowth(usage);
+  if (growth > 0 && usage.count + growth > plan.channelsLimit) {
+    const unit = plan.channelsLimit === 1 ? 'canal actif' : 'canaux actifs';
+    throw Object.assign(new Error(`Votre forfait Shopify autorise ${plan.channelsLimit} ${unit}.`), {
+      code: 'PLAN_LIMIT',
+    });
+  }
+  return true;
+}
+
 /**
  * Vérifie si le compte peut ajouter une ressource (sources, feeds, ou produits).
  * @param {object} prisma - client Prisma
@@ -231,9 +281,9 @@ async function checkPlanLimit(prisma, accountId, limitKey, currentCount) {
     const plan = await getAccountPlan(prisma, accountId);
     return { allowed, plan, limit: limit ?? MAX_CHANNELS_DEFAULT, message };
   }
-  const plan = await getAccountPlan(prisma, accountId);
+  const { plan, shopifyPlan } = await getAccountPlanContext(prisma, accountId);
   const limits = PLAN_LIMITS[plan] || (TIER_MAX_PRODUCTS[plan] != null ? { maxFeedSources: null, maxFeeds: null, maxProducts: TIER_MAX_PRODUCTS[plan] } : PLAN_LIMITS.STARTER);
-  const limit = limits[limitKey];
+  const limit = limitKey === 'maxProducts' && shopifyPlan ? shopifyPlan.productsLimit : limits[limitKey];
 
   if (limit == null) {
     return { allowed: true, plan, limit: null };
@@ -268,9 +318,13 @@ async function canUseFeature(prisma, accountId, featureKey) {
       message: allowed ? undefined : 'Le pack IA (génération titres + images) est disponible en add-on (+49 € HT/mois).',
     };
   }
-  const plan = await getAccountPlan(prisma, accountId);
+  const { plan, shopifyPlan } = await getAccountPlanContext(prisma, accountId);
   const features = PLAN_FEATURES[plan] || PLAN_FEATURES.STARTER;
-  const allowed = features[featureKey] === true;
+  const shopifyIncludesFeature = !!shopifyPlan && (
+    featureKey === 'qualityScore' ||
+    (featureKey === 'aiEnrichment' && await getAccountAddonIA(prisma, accountId))
+  );
+  const allowed = features[featureKey] === true || shopifyIncludesFeature;
   let message;
   if (!allowed && (featureKey === 'aiEnrichment' || featureKey === 'qualityScore')) {
     message = 'Cette fonctionnalité est disponible à partir du plan Professional.';
@@ -304,7 +358,9 @@ async function countProductsForAccount(prisma, accountId) {
   if (!prisma || !accountId) return 0;
   try {
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT COUNT(*)::int AS c FROM "FeedItem" i JOIN "Feed" f ON f.id = i.feedid WHERE f.accountid = $1::text`,
+      `SELECT CASE WHEN (SELECT billing_provider FROM "Account" WHERE id = $1::text) = 'SHOPIFY'
+                   THEN COUNT(DISTINCT COALESCE(NULLIF(i.url, ''), i.id))::int ELSE COUNT(*)::int END AS c
+       FROM "FeedItem" i JOIN "Feed" f ON f.id = i.feedid WHERE f.accountid = $1::text AND i.sourceactive = true`,
       accountId
     );
     return rows?.[0]?.c ?? 0;
@@ -322,13 +378,18 @@ async function countProductsForAccount(prisma, accountId) {
  * @param {number|null} [maxChannelsFromAccount] - max_channels du compte ; null = défaut 5
  * @returns {object}
  */
-function getPlanCapabilitiesForApi(plan, addonIA = false, maxChannelsFromAccount = undefined) {
-  const p = PLAN_IDS.includes(plan) || TIER_IDS.includes(plan) ? plan : 'STARTER';
+function getPlanCapabilitiesForApi(plan, addonIA = false, maxChannelsFromAccount = undefined, shopifyPlan = null) {
+  const p = shopifyPlan || PLAN_IDS.includes(plan) || TIER_IDS.includes(plan) ? plan : 'STARTER';
   const limits = PLAN_LIMITS[p] || (TIER_MAX_PRODUCTS[p] != null ? { maxProducts: TIER_MAX_PRODUCTS[p], maxFeedSources: null, maxFeeds: null } : PLAN_LIMITS.STARTER);
   const maxChannels = maxChannelsFromAccount === undefined ? MAX_CHANNELS_DEFAULT : maxChannelsFromAccount; // null = illimité (sur devis)
-  const limitsWithChannels = { ...limits, maxChannels };
+  const limitsWithChannels = { ...limits, maxProducts: shopifyPlan?.productsLimit ?? limits.maxProducts, maxChannels };
   const features = PLAN_FEATURES[p] || PLAN_FEATURES.STARTER;
-  const featuresWithAddon = { ...features, addonIA: !!addonIA };
+  const featuresWithAddon = {
+    ...features,
+    addonIA: !!addonIA,
+    aiEnrichment: features.aiEnrichment || Boolean(shopifyPlan && addonIA),
+    qualityScore: features.qualityScore || Boolean(shopifyPlan),
+  };
   return {
     plan: p,
     limits: limitsWithChannels,
@@ -344,9 +405,12 @@ module.exports = {
   MAX_CHANNELS,
   MAX_CHANNELS_DEFAULT,
   getAccountPlan,
+  getAccountPlanContext,
+  shopifyPlanForAccount,
   getAccountAddonIA,
   getAccountMaxChannels,
   countChannelsForAccount,
+  checkShopifyChannelGrowth,
   getMaxProductsForPlan,
   checkPlanLimit,
   checkChannelLimit,

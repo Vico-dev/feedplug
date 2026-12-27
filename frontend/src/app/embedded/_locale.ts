@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 
 /**
  * Locale du contexte embedded Shopify Admin.
@@ -15,6 +15,8 @@ import { useMemo } from "react";
  */
 export type EmbeddedLocale = "fr" | "en" | "es";
 
+export const EmbeddedLocaleContext = createContext<EmbeddedLocale | null>(null);
+
 export function pickLocale(rawLocale: string | null): EmbeddedLocale {
   const lower = (rawLocale || "").toLowerCase().split("-")[0];
   if (lower === "fr" || lower === "en" || lower === "es") return lower;
@@ -23,7 +25,9 @@ export function pickLocale(rawLocale: string | null): EmbeddedLocale {
 
 export function useEmbeddedLocale(): EmbeddedLocale {
   const searchParams = useSearchParams();
-  return pickLocale(searchParams.get("locale"));
+  const inheritedLocale = useContext(EmbeddedLocaleContext);
+  const requestedLocale = searchParams.get("locale");
+  return requestedLocale ? pickLocale(requestedLocale) : inheritedLocale ?? "en";
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -45,6 +49,18 @@ function tpl(strings: TemplateStringsArray, ...keys: (keyof Vars)[]): (vars: Var
 
 const translations: Translations = {
   en: {
+    "link.loading": "Checking your FeedPlug connection",
+    "link.error": "FeedPlug could not verify the connection. Open the app from Shopify Admin and try again.",
+    "link.heading": "Connect a FeedPlug account",
+    "link.instructions": "If you started in FeedPlug Sources, enter the connection code here.",
+    "link.code": "FeedPlug connection code",
+    "link.attach": "Connect my store",
+    "link.startShopify": "Get started in Shopify",
+    "link.connected": "Store connected",
+    "link.connectedBody": "Manage your store and import products from Sources in your FeedPlug account.",
+    "link.openSources": "Open FeedPlug Sources",
+    "link.enterNewCode": "Enter a new connection code",
+    "link.cancel": "Cancel",
     // === NavMenu ===
     "nav.home": "Home",
     "nav.billing": "Billing",
@@ -101,23 +117,28 @@ const translations: Translations = {
     "billing.subtitle.active": "Manage your Shopify subscription",
     "billing.backToHome": "Home",
     "billing.loading": "Loading subscription…",
-    "billing.intro":
-      "14-day free trial on every plan. No commitment, change or cancel anytime from this screen.",
+    "billing.intro": "Choose and manage your plan through Shopify.",
     "billing.compareCta": "Choose my plan on Shopify",
     "billing.compareHint":
-      "Compare the plans below, then pick and confirm your subscription on Shopify's secure page — in a single step.",
-    "billing.trialFooter": tpl`${"trialDays" as keyof Vars} days free trial · cancel anytime`,
+      "Prices are in USD. Shopify shows the estimated price in your billing currency where available.",
+    "billing.trialFooter": tpl`${"trialDays" as keyof Vars} days free trial`,
+    "billing.noTrial": "No trial period",
     "billing.recommended": "Recommended",
     "billing.pricePerMonth": "/ month",
     "billing.choose": tpl`Choose ${"plan" as keyof Vars}`,
     "billing.active.planLabel": tpl`${"planKey" as keyof Vars} plan`,
     "billing.active.testMode": "Test mode",
     "billing.active.monthlyAmount": "Monthly amount",
+    "billing.active.annualAmount": "Annual amount",
     "billing.active.trialEnd": "Trial end date",
     "billing.active.nextRenewal": "Next renewal",
+    "billing.active.cancellationScheduled": "Cancellation scheduled",
+    "billing.active.cancellationEnd": "Plan ends",
+    "billing.active.cancellationDate": tpl`Access ends on ${"date" as keyof Vars}.`,
     "billing.active.cancelNotice":
       "Cancellation takes effect at the end of the current period.",
     "billing.active.cancelButton": "Cancel subscription",
+    "billing.active.changePlan": "Change plan on Shopify",
     "billing.toast.cancelOk": "Subscription cancelled. You keep access until the end of the period.",
     "billing.toast.noAccount":
       "No FeedPlug account is linked to your store yet. Reload the app in a few seconds.",
@@ -130,6 +151,9 @@ const translations: Translations = {
     "sources.syncNow": "Sync now",
     "sources.connectedSince": tpl`Connected since ${"date" as keyof Vars}`,
     "sources.productsSynced": "Products synced",
+    "sources.variantsSynced": "Variants synced",
+    "sources.planProducts": "Products on your plan",
+    "sources.planProductsFull": "Your plan’s product limit has been reached. Existing products stay in your catalog. New products are skipped until there is room.",
     "sources.lastSync": "Last sync",
     "sources.topProducts": "20 most recently updated products",
     "sources.tableLabel.product": "Product",
@@ -267,6 +291,18 @@ const translations: Translations = {
     "channels.subtitle": "Connect the marketing destinations where your catalog is pushed.",
   },
   fr: {
+    "link.loading": "Vérification de la connexion FeedPlug",
+    "link.error": "Impossible de vérifier la connexion. Ouvrez FeedPlug depuis l’administration Shopify et réessayez.",
+    "link.heading": "Connecter un compte FeedPlug",
+    "link.instructions": "Si vous avez commencé depuis Sources dans FeedPlug, saisissez le code de connexion ici.",
+    "link.code": "Code de connexion FeedPlug",
+    "link.attach": "Rattacher ma boutique",
+    "link.startShopify": "Démarrer depuis Shopify",
+    "link.connected": "Boutique rattachée",
+    "link.connectedBody": "Retrouvez votre boutique dans Sources, depuis votre compte FeedPlug, pour importer vos produits.",
+    "link.openSources": "Ouvrir les sources dans FeedPlug",
+    "link.enterNewCode": "Saisir un nouveau code de connexion",
+    "link.cancel": "Annuler",
     "nav.home": "Accueil",
     "nav.billing": "Facturation",
     "nav.channels": "Canaux",
@@ -323,23 +359,28 @@ const translations: Translations = {
     "billing.subtitle.active": "Gestion de votre abonnement Shopify",
     "billing.backToHome": "Accueil",
     "billing.loading": "Chargement de l'abonnement…",
-    "billing.intro":
-      "14 jours d'essai gratuit sur tous les plans. Aucun engagement, changement ou annulation à tout moment.",
+    "billing.intro": "Choisissez et gérez votre forfait dans Shopify.",
     "billing.compareCta": "Choisir mon plan sur Shopify",
     "billing.compareHint":
-      "Comparez les plans ci-dessous, puis choisissez et confirmez votre abonnement sur la page sécurisée Shopify — en une seule étape.",
-    "billing.trialFooter": tpl`${"trialDays" as keyof Vars} jours d'essai · annulation à tout moment`,
+      "Les prix sont en USD. Shopify affiche une estimation dans votre devise de facturation lorsqu’elle est disponible.",
+    "billing.trialFooter": tpl`${"trialDays" as keyof Vars} jours d'essai gratuit`,
+    "billing.noTrial": "Sans période d’essai",
     "billing.recommended": "Recommandé",
     "billing.pricePerMonth": "/ mois",
     "billing.choose": tpl`Choisir ${"plan" as keyof Vars}`,
     "billing.active.planLabel": tpl`Plan ${"planKey" as keyof Vars}`,
     "billing.active.testMode": "Test mode",
     "billing.active.monthlyAmount": "Montant mensuel",
+    "billing.active.annualAmount": "Montant annuel",
     "billing.active.trialEnd": "Fin de la période d'essai",
     "billing.active.nextRenewal": "Prochain renouvellement",
+    "billing.active.cancellationScheduled": "Annulation programmée",
+    "billing.active.cancellationEnd": "Fin du forfait",
+    "billing.active.cancellationDate": tpl`Votre accès prend fin le ${"date" as keyof Vars}.`,
     "billing.active.cancelNotice":
       "L'annulation prend effet à la fin de la période en cours.",
     "billing.active.cancelButton": "Annuler l'abonnement",
+    "billing.active.changePlan": "Modifier le forfait sur Shopify",
     "billing.toast.cancelOk":
       "Abonnement annulé. Vous gardez l'accès jusqu'à la fin de la période.",
     "billing.toast.noAccount":
@@ -353,6 +394,9 @@ const translations: Translations = {
     "sources.syncNow": "Synchroniser maintenant",
     "sources.connectedSince": tpl`Connectée depuis le ${"date" as keyof Vars}`,
     "sources.productsSynced": "Produits synchronisés",
+    "sources.variantsSynced": "Variantes synchronisées",
+    "sources.planProducts": "Produits du forfait",
+    "sources.planProductsFull": "La limite de produits de votre forfait est atteinte. Les produits existants restent dans le catalogue. Les nouveaux produits sont ignorés jusqu’à ce qu’une place se libère.",
     "sources.lastSync": "Dernière synchronisation",
     "sources.topProducts": "20 produits les plus récemment mis à jour",
     "sources.tableLabel.product": "Produit",
@@ -490,6 +534,29 @@ const translations: Translations = {
     "channels.subtitle": "Connectez les destinations marketing vers lesquelles votre catalogue est poussé.",
   },
   es: {
+    "billing.compareHint": "Los precios están en USD. Shopify muestra una estimación en tu moneda de facturación cuando está disponible.",
+    "billing.trialFooter": tpl`${"trialDays" as keyof Vars} días de prueba gratis`,
+    "billing.noTrial": "Sin período de prueba",
+    "billing.active.annualAmount": "Importe anual",
+    "billing.active.cancellationScheduled": "Cancelación programada",
+    "billing.active.cancellationEnd": "Fin del plan",
+    "billing.active.cancellationDate": tpl`Tu acceso termina el ${"date" as keyof Vars}.`,
+    "sources.variantsSynced": "Variantes sincronizadas",
+    "sources.planProducts": "Productos de tu plan",
+    "sources.planProductsFull": "Has alcanzado el límite de productos de tu plan. Los productos existentes se conservan. Los nuevos productos se omiten hasta que haya espacio.",
+    "billing.active.changePlan": "Cambiar de plan en Shopify",
+    "link.loading": "Comprobando tu conexión con FeedPlug",
+    "link.error": "No se pudo comprobar la conexión. Abre FeedPlug en el panel de Shopify y vuelve a intentarlo.",
+    "link.heading": "Conecta una cuenta de FeedPlug",
+    "link.instructions": "Si comenzaste en Fuentes de FeedPlug, introduce aquí el código de conexión.",
+    "link.code": "Código de conexión de FeedPlug",
+    "link.attach": "Conectar mi tienda",
+    "link.startShopify": "Empezar desde Shopify",
+    "link.connected": "Tienda conectada",
+    "link.connectedBody": "Gestiona tu tienda e importa tus productos en Fuentes de tu cuenta de FeedPlug.",
+    "link.openSources": "Abrir Fuentes de FeedPlug",
+    "link.enterNewCode": "Introducir un nuevo código de conexión",
+    "link.cancel": "Cancelar",
     // ES not yet fully translated — falls back to EN at runtime via the t() helper below.
   },
 };
@@ -507,8 +574,9 @@ const translations: Translations = {
  *   2. Si EN n'a pas la clé non plus, on retourne la clé (signal visible pour
  *      le développeur, plus utile qu'une chaîne vide en prod).
  */
-export function useEmbeddedT() {
-  const locale = useEmbeddedLocale();
+export function useEmbeddedT(localeOverride?: EmbeddedLocale) {
+  const shopifyLocale = useEmbeddedLocale();
+  const locale = localeOverride ?? shopifyLocale;
   return useMemo(() => {
     const localeDict = translations[locale] || {};
     const fallbackDict = translations.en;

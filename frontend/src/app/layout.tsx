@@ -63,31 +63,17 @@ export default async function RootLayout({
   } catch {
     // Fallback pour les routes sans contexte i18n (ex: /login)
   }
-  // App Bridge exige d'être le PREMIER <script> du <head>, sans async/defer.
-  // Contraintes Next.js 15 / React 19 :
-  //  - <script src="..."> JSX dans un server component nested est hoist avec async
-  //  - next/script strategy="beforeInteractive" n'injecte PAS dans le HTML SSR (App Router)
-  //  - <script> inline avec dangerouslySetInnerHTML EST préservé tel quel
-  //
-  // Solution : un <script> inline (jamais async) qui injecte synchroniquement
-  // le <script src="...app-bridge.js"> via document.write pendant le parsing
-  // HTML, MAIS uniquement sur les routes /embedded/*. App Bridge embarque
-  // son CSS Shopify Admin qui override --ink/--paper s'il est chargé sur les
-  // pages publiques (audit lead magnet, marketing, docs, login) — d'où le
-  // bug "texte noir sur fond noir" historique sur /audit-flux.
-  //
-  // Le check pathname.indexOf('/embedded')===0 tourne pendant le parsing du
-  // head donc document.write reste safe (pas d'effacement du body).
-
   return (
     <html lang={locale} suppressHydrationWarning className="light">
       <head>
-        {SHOPIFY_API_KEY ? (
+        {/* En production, start.cjs insère la balise avant le bootstrap Next.js.
+            Ce chargement reste disponible quand on utilise directement next dev. */}
+        {process.env.NODE_ENV === "development" && SHOPIFY_API_KEY ? (
           <>
             <meta name="shopify-api-key" content={SHOPIFY_API_KEY} />
             <script
               dangerouslySetInnerHTML={{
-                __html: `if(location.pathname.indexOf('/embedded')===0){document.write('<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"><\\/script>');}`,
+                __html: `if(/^\\/embedded(?:\\/|$)/.test(location.pathname)){document.write('<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"><\\/script>');}`,
               }}
             />
           </>

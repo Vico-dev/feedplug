@@ -75,7 +75,7 @@ const {
 } = require('./domains/billing/access-state');
 const {
   sendWelcomeEmail,
-  sendSyncCompleteEmail,
+  auditScheduledImportEmails,
   sendExportCompleteEmail,
   sendErrorEmail,
   sendPasswordResetEmail,
@@ -100,7 +100,9 @@ const {
   buildShopifyAdminGraphqlUrl,
 } = require('./domains/shopify/config');
 const shopifyBilling = require('./domains/shopify/billing');
+const shopifyAppPricing = require('./domains/shopify/app-pricing');
 const shopifyProvisioning = require('./domains/shopify/provisioning');
+const { resolveShopifySourceCredential, resumeReinstalledShopifySource } = require('./lib/shopify-source-credential');
 const {
   exchangeSessionTokenForAccessToken: exchangeShopifySessionToken,
 } = require('./domains/shopify/token-exchange');
@@ -304,7 +306,8 @@ const {
 const { applyEnrichmentSources } = require('./enrichment/enrichment-sources');
 const { registerRulesRoutes } = require('./rules/routes');
 const {
-  getAccountPlan,
+  getAccountPlanContext,
+  checkShopifyChannelGrowth,
   getAccountAddonIA,
   getAccountMaxChannels,
   checkPlanLimit,
@@ -319,6 +322,7 @@ const { assertColumnsExist, assertTableExists } = require('./lib/schema-guards')
 const { recordAiUsage, getAiUsage, AI_SOFT_CAP_MONTHLY } = require('./lib/ai-quota');
 const { checkAiQuota, quotaMessage } = require('./lib/ai-caps');
 const { createNotification } = require('./lib/notifications');
+const { notifyImportFailure } = require('./lib/import-notifications');
 const { enqueueJob: enqueueBackgroundJob, configureJobs } = require('./lib/jobs');
 const { createJobHandlers } = require('./domains/jobs/handlers');
 // Fonctions de sync perf régies (injectées dans createJobHandlers pour la sync auto).
@@ -707,7 +711,17 @@ const SHOPIFY_API_SECRET = process.env.SHOPIFY_API_SECRET || '';
 // Scopes alignés sur shopify.app.toml (source de vérité pour Shopify Partners).
 // Toute divergence déclenche un re-consent lors de l'install ou un warning App Store.
 const SHOPIFY_SCOPES = process.env.SHOPIFY_SCOPES || DEFAULT_SHOPIFY_SCOPES;
-const SHOPIFY_CALLBACK_URL = process.env.SHOPIFY_CALLBACK_URL || 'https://api.feedplug.com/api/v1/connectors/shopify/callback';
+const SHOPIFY_CALLBACK_URL = (() => {
+  const explicit = String(process.env.SHOPIFY_CALLBACK_URL || '').trim();
+  if (explicit) return explicit;
+  const publicBase = String(
+    process.env.API_PUBLIC_URL || process.env.PUBLIC_BACKEND_URL || process.env.API_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api\/v1$/i, '');
+  return publicBase ? `${publicBase}/api/v1/connectors/shopify/callback` : '';
+})();
 const SHOPIFY_WEBHOOK_PATH = '/api/v1/webhooks/shopify';
 
 // Registre multi-app Shopify. `listed` = app App Store embedded (creds
@@ -716,11 +730,13 @@ const SHOPIFY_WEBHOOK_PATH = '/api/v1/webhooks/shopify';
 // sinon l'app connecteur est désactivée et l'app listée reste inchangée.
 // Voir domains/shopify/app-registry.js.
 const SHOPIFY_APPS = buildShopifyApps(process.env, { defaultScopes: DEFAULT_SHOPIFY_SCOPES });
+const syncShopifyPricing = ({ prisma, accountId, shop }) => shopifyAppPricing.syncSubscription({
+  prisma, accountId, shop,
+  resolveCredential: ({ accountid, credentialid, shop: domain }) => resolveShopifySourceCredential({
+    prisma, accountId: accountid, credentialId: credentialid, shop: domain, normalizeShopifyShop, shopifyApps: SHOPIFY_APPS,
+  }),
+});
 const resolveShopifyApp = (appId) => resolveShopifyAppEntry(SHOPIFY_APPS, appId);
-const SHOPIFY_TOKEN_EXCHANGE_MIN_INTERVAL_MS = Math.max(
-  0,
-  Number(process.env.SHOPIFY_TOKEN_EXCHANGE_MIN_INTERVAL_MS || 5 * 60 * 1000)
-);
 const SHOPIFY_WEBHOOK_SYNC_DEBOUNCE_MS = Math.max(
   0,
   Number(process.env.SHOPIFY_WEBHOOK_SYNC_DEBOUNCE_MS || 30 * 1000)
@@ -942,42 +958,13 @@ function verifyShopifyWebhookHmac(rawBody, hmacHeader, secret) {
 // Les session tokens App Bridge proviennent UNIQUEMENT de l'app embedded
 // (listée). La clé/secret sont passés explicitement pour rester app-aware ;
 // l'appelant fournit les creds de l'app `listed`.
-function verifyShopifySessionToken(token, { apiKey, apiSecret } = {}) {
-  if (!token || !apiSecret || !apiKey) {
-    throw new Error('Shopify session token verification unavailable');
+const { verifyShopifySessionToken } = require('./domains/shopify/admin-session');
+
+async function handleShopifyAppUninstalled(shopDomain, appEntry, webhookId, triggeredAt) {
+  if (!prismaReady || !prisma) {
+    if (appEntry.appId === 'listed') throw new Error('Database unavailable, will retry');
+    return;
   }
-
-  const payload = jwt.verify(token, apiSecret, {
-    algorithms: ['HS256'],
-    audience: apiKey,
-    clockTolerance: 10,
-  });
-
-  const destination = typeof payload?.dest === 'string' ? payload.dest : '';
-  const normalizedShop = normalizeShopifyShop(destination);
-  if (!normalizedShop) {
-    throw new Error('Invalid Shopify session token destination');
-  }
-
-  return {
-    payload,
-    shop: normalizedShop,
-  };
-}
-
-function shouldRefreshShopifyTokenExchange(row) {
-  if (!row || SHOPIFY_TOKEN_EXCHANGE_MIN_INTERVAL_MS <= 0) {
-    return true;
-  }
-  const updatedAt = new Date(row.updatedat || 0).getTime();
-  if (!Number.isFinite(updatedAt) || updatedAt <= 0) {
-    return true;
-  }
-  return (Date.now() - updatedAt) >= SHOPIFY_TOKEN_EXCHANGE_MIN_INTERVAL_MS;
-}
-
-async function handleShopifyAppUninstalled(shopDomain, appEntry = SHOPIFY_APPS.listed) {
-  if (!prismaReady || !prisma) return;
   const result = await shopifyHandleAppUninstalled({
     prisma,
     shopDomain,
@@ -986,8 +973,11 @@ async function handleShopifyAppUninstalled(shopDomain, appEntry = SHOPIFY_APPS.l
     // ça, désinstaller le connecteur annulerait l'abonnement Managed Pricing de
     // l'app listée sur une boutique qui aurait les deux apps.
     cancelSubscriptions: appEntry.billing === true,
+    webhookId,
+    triggeredAt,
   });
-  if (!result.ok && result.error) {
+  if (!result.ok) {
+    if (appEntry.appId === 'listed') throw new Error(result.error);
     console.warn('Shopify uninstall cleanup skipped:', result.error);
   }
 }
@@ -1007,11 +997,10 @@ async function listShopifyFeedsForShop(shopDomain, appId) {
         f.mappingjson,
         s.id AS source_id,
         s.lastrunat,
-        c.id AS credential_id,
-        c.secretjson
+        c.id AS credential_id
       FROM "Feed" f
-      JOIN "FeedSource" s ON s.id = f.sourceid
-      JOIN "Credential" c ON c.id = s.credentialid
+      JOIN "FeedSource" s ON s.id = f.sourceid AND s.accountid = f.accountid
+      JOIN "Credential" c ON c.id = s.credentialid AND c.accountid = s.accountid
       WHERE f.status = 'ACTIVE'::text
         AND s.status = 'ACTIVE'::text
         AND s.connector = 'SHOPIFY'::text
@@ -1050,6 +1039,15 @@ async function hasRunningIngestion(feedId) {
     feedId
   );
   return Array.isArray(rows) && rows.length > 0;
+}
+
+async function queueManagedShopifySync(feedId, accountId) {
+  if (process.env.INGESTION_BACKGROUND !== '1') return false;
+  if (!(await getAccountPlanContext(prisma, accountId)).shopifyPlan) return false;
+  await enqueueBackgroundJob(JOB_TYPES.INGESTION_RUN, { feedId, accountId }, {
+    dedupKey: `ingest:${feedId}`, dedupWindowMs: 5000,
+  });
+  return true;
 }
 
 function hasRecentShopifyWebhookSync(lastRunAt) {
@@ -1101,22 +1099,6 @@ async function triggerShopifyCatalogWebhookSync({ topic, shopDomain, payload, ap
       continue;
     }
 
-    let secretData;
-    try {
-      secretData = decryptObjectSecrets(
-        typeof feed.secretjson === 'string' ? JSON.parse(feed.secretjson) : feed.secretjson
-      );
-    } catch (error) {
-      console.warn(`⚠️ Shopify webhook ${topic}: secretjson invalide pour feed ${feed.feed_id}:`, error?.message || error);
-      continue;
-    }
-
-    const accessToken = secretData?.accessToken || secretData?.access_token || '';
-    if (!accessToken) {
-      console.warn(`⚠️ Shopify webhook ${topic}: token manquant pour feed ${feed.feed_id}`);
-      continue;
-    }
-
     const feedContext = {
       id: feed.feed_id,
       name: feed.feed_name,
@@ -1130,11 +1112,17 @@ async function triggerShopifyCatalogWebhookSync({ topic, shopDomain, payload, ap
         || shouldUseFullSyncForWebhookPayload(payload);
 
       if (prefersFullSync) {
+        if (await queueManagedShopifySync(feed.feed_id, feed.accountid)) continue;
+        const connection = await resolveShopifySourceCredential({
+          prisma, accountId: feed.accountid, credentialId: feed.credential_id,
+          shop: shopDomain, normalizeShopifyShop, shopifyApps: SHOPIFY_APPS,
+        });
+        if (!connection) throw new Error('Reconnectez cette boutique Shopify.');
         result = await ingestShopifyFromApi({
           prisma,
           feed: feedContext,
-          shop: shopDomain,
-          accessToken,
+          shop: connection.shop,
+          accessToken: connection.accessToken,
         });
       } else if (SHOPIFY_INCREMENTAL_WEBHOOK_TOPICS.has(topic)) {
         result = await ingestShopifyProductFromWebhook({
@@ -1336,6 +1324,8 @@ function makeShopifyWebhookHandler(appEntry) {
   const topic = String(req.get('x-shopify-topic') || '').trim().toLowerCase();
   const shopDomain = normalizeShopifyShop(req.get('x-shopify-shop-domain') || '');
   const webhookId = String(req.get('x-shopify-webhook-id') || '').trim();
+  const reconcileAppPricing = topic === 'app_subscriptions/update' && appEntry.billing && shopifyAppPricing.isConfigured();
+  const transactionalUninstall = topic === 'app/uninstalled' && appEntry.appId === 'listed';
   const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
   let payload = null;
   try {
@@ -1347,7 +1337,9 @@ function makeShopifyWebhookHandler(appEntry) {
   // Idempotency : Shopify rejoue les webhooks en cas de 5xx/timeout. Sans dedup,
   // app_subscriptions/update UPDATE Account plusieurs fois et customers/redact
   // tente de re-supprimer. On insère l'id ; conflit = déjà traité, on répond 200.
-  if (webhookId && prismaReady && prisma) {
+  // App Pricing rapproche le dernier état à chaque livraison. Shopify peut
+  // réessayer après une erreur Partner API sans perdre la notification.
+  if (!reconcileAppPricing && !transactionalUninstall && webhookId && prismaReady && prisma) {
     try {
       const inserted = await prisma.$executeRawUnsafe(
         `INSERT INTO shopify_processed_webhooks (webhook_id, topic, shop_domain)
@@ -1372,7 +1364,7 @@ function makeShopifyWebhookHandler(appEntry) {
 
   try {
     if (topic === 'app/uninstalled') {
-      await handleShopifyAppUninstalled(shopDomain, appEntry);
+      await handleShopifyAppUninstalled(shopDomain, appEntry, webhookId, req.get('x-shopify-triggered-at'));
     } else if (SHOPIFY_INCREMENTAL_WEBHOOK_TOPICS.has(topic) || SHOPIFY_FULL_SYNC_WEBHOOK_TOPICS.has(topic)) {
       if (shopDomain) {
         setImmediate(() => {
@@ -1381,6 +1373,9 @@ function makeShopifyWebhookHandler(appEntry) {
           });
         });
       }
+    } else if (reconcileAppPricing) {
+      if (!prismaReady || !prisma) return res.status(503).send('Service indisponible');
+      await syncShopifyPricing({ prisma, shop: shopDomain });
     } else if (topic === 'app_subscriptions/update' && appEntry.billing) {
       // Sync l'état de l'abonnement Shopify (ACTIVE/CANCELLED/EXPIRED/FROZEN/DECLINED)
       // déclenché à chaque transition côté Shopify. Réservé aux apps facturées
@@ -1653,155 +1648,81 @@ const authenticateJwtOrShopifySession = async (req, res, next) => {
     return res.status(503).json({ message: 'Service indisponible' });
   }
   try {
-    // On limite le token exchange Shopify à une fois toutes les quelques
-    // minutes par boutique pour éviter un aller-retour Admin OAuth à chaque
-    // requête embedded, tout en gardant un refresh fréquent en cas de
-    // réinstallation ou rotation de token.
-    try {
-      const credRefreshRows = await prisma.$queryRawUnsafe(
-        `SELECT id, updatedat FROM "Credential" WHERE connector = 'SHOPIFY'::text AND secretjson->>'shop' = $1::text ORDER BY createdat DESC LIMIT 1`,
-        shop
-      );
-      if (credRefreshRows && credRefreshRows.length > 0 && shouldRefreshShopifyTokenExchange(credRefreshRows[0])) {
-        const refreshed = await exchangeShopifySessionToken({
-          shop,
-          sessionToken: token,
-          clientId: SHOPIFY_API_KEY,
-          clientSecret: SHOPIFY_API_SECRET,
-        });
-        await prisma.$executeRawUnsafe(
-          `UPDATE "Credential" SET secretjson = $2::jsonb, updatedat = NOW() WHERE id = $1::text`,
-          credRefreshRows[0].id,
-          stringifyEncryptedJson({
-            accessToken: refreshed.accessToken,
-            scope: refreshed.scope,
-            shop,
-          })
-        );
-      }
-    } catch (refreshErr) {
-      // Token Exchange peut échouer transitoirement (réseau Shopify, etc.) ;
-      // on ne bloque pas l'auth, on continue avec le token existant en DB.
-      console.warn(`⚠️ Shopify token refresh skipped for ${shop}: ${refreshErr?.message || refreshErr}`);
-    }
-    const rows = await prisma.$queryRawUnsafe(
+    const lookup = (db) => db.$queryRawUnsafe(
       `
-        SELECT s.accountid, a.plan, a.trialendsat, a.billingstatus, a.paymentgraceuntil
+        SELECT c.id AS credentialid, s.accountid, a.plan, a.trialendsat, a.billingstatus, a.paymentgraceuntil,
+               (c.secretjson->>'webLinked' = 'true') AS web_linked,
+               (s.status = 'PAUSED' AND s.configjson ? 'shopifyUninstalledAt') AS needs_reinstall
         FROM "Credential" c
-        JOIN "FeedSource" s ON s.credentialid = c.id
+        JOIN "FeedSource" s ON s.credentialid = c.id AND s.accountid = c.accountid
         JOIN "Account" a ON a.id = s.accountid
         WHERE c.connector = 'SHOPIFY'::text
           AND c.secretjson->>'shop' = $1::text
+          AND COALESCE(c.secretjson->>'appId', 'listed') = 'listed'
         ORDER BY c.createdat DESC
         LIMIT 1
       `,
-      shop
+      shop,
     );
-    if (!rows || rows.length === 0) {
-      // Fallback : tente l'auto-provisioning à la volée si une Credential
-      // existe pour ce shop (cas merchant installé AVANT le déploiement de
-      // l'eager provisioning, ou échec transitoire au callback OAuth).
-      const credRows = await prisma.$queryRawUnsafe(
-        `
-          SELECT id, secretjson
-          FROM "Credential"
-          WHERE connector = 'SHOPIFY'::text
-            AND secretjson->>'shop' = $1::text
-          ORDER BY createdat DESC
-          LIMIT 1
-        `,
-        shop
-      );
-      const credRow = credRows?.[0];
-      if (credRow) {
-        try {
-          const secret = decryptObjectSecrets(
-            typeof credRow.secretjson === 'string' ? JSON.parse(credRow.secretjson) : credRow.secretjson
-          );
-          const accessToken = secret.accessToken || secret.access_token;
-          if (accessToken) {
-            const provision = await shopifyProvisioning.provisionAccountFromShopify({
-              prisma,
-              shop,
-              accessToken,
-              credentialId: credRow.id,
-            });
-            if (provision.accountId) {
-              // Re-lookup pour récupérer les colonnes Account fraîches
-              const reRows = await prisma.$queryRawUnsafe(
-                `SELECT id AS accountid, plan, trialendsat, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
-                provision.accountId
-              );
-              if (reRows?.length) {
-                rows.push(reRows[0]);
-                console.log('🔁 Shopify lazy provisioning effectué pour ' + shop + ' (account: ' + provision.accountId + ')');
-              }
-            }
-          }
-        } catch (lazyErr) {
-          console.warn('⚠️ Shopify lazy provisioning échoué:', lazyErr?.message || lazyErr);
-        }
-      } else {
-        // Managed Installation : Shopify n'appelle plus notre callback OAuth,
-        // donc aucune Credential n'a été créée à l'install. Le seul moyen
-        // d'obtenir un access_token est le Token Exchange à partir du session
-        // token App Bridge (déjà vérifié plus haut). On crée la Credential
-        // chiffrée puis on provisionne Account/User/Source/Feed.
-        try {
-          const exchanged = await exchangeShopifySessionToken({
-            shop,
-            sessionToken: token,
-            clientId: SHOPIFY_API_KEY,
-            clientSecret: SHOPIFY_API_SECRET,
-          });
-          const credId = crypto.randomUUID();
-          const now = new Date().toISOString();
-          const secretData = stringifyEncryptedJson({
-            accessToken: exchanged.accessToken,
-            scope: exchanged.scope,
-            shop,
-          });
-          await prisma.$executeRawUnsafe(
-            `
-              INSERT INTO "Credential" (id, name, connector, secretjson, createdat, updatedat)
-              VALUES ($1::text, $2::text, 'SHOPIFY'::text, $3::jsonb, $4::timestamptz, $4::timestamptz)
-            `,
-            credId,
-            `Shopify - ${shop}`,
-            secretData,
-            now,
-          );
-          const provision = await shopifyProvisioning.provisionAccountFromShopify({
-            prisma,
-            shop,
-            accessToken: exchanged.accessToken,
-            credentialId: credId,
-          });
-          if (provision.accountId) {
-            const reRows = await prisma.$queryRawUnsafe(
-              `SELECT id AS accountid, plan, trialendsat, billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
-              provision.accountId
-            );
-            if (reRows?.length) {
-              rows.push(reRows[0]);
-              console.log(`🔑 Shopify Token Exchange OK pour ${shop} (account: ${provision.accountId}, reason: ${provision.reason || 'new'})`);
-            }
-          } else {
-            console.warn(`⚠️ Shopify Token Exchange OK mais provisioning incomplet pour ${shop}: ${provision.reason}`);
-          }
-        } catch (exchangeErr) {
-          console.warn(`⚠️ Shopify Token Exchange échoué pour ${shop}:`, exchangeErr?.message || exchangeErr);
-        }
-      }
-      if (rows.length === 0) {
-        return res.status(409).json({
-          code: 'NO_ACCOUNT_FOR_SHOP',
-          message: 'Aucun compte FeedPlug lié à cette boutique Shopify',
+    let rows = await lookup(prisma);
+
+    if (!rows.length) {
+      // Plusieurs appels App Bridge peuvent arriver à la première ouverture.
+      // Shopify n'autorise qu'une paire courante par application et boutique.
+      rows = await prisma.$transaction(async (tx) => {
+        await shopifyProvisioning.lockShopifyInstallation(tx, listedApp.billingProvider, shop);
+        const linked = await lookup(tx);
+        if (linked.length) return linked;
+
+        const exchanged = await exchangeShopifySessionToken({
           shop,
+          sessionToken: token,
+          clientId: listedApp.apiKey,
+          clientSecret: listedApp.apiSecret,
         });
+        const credentialId = crypto.randomUUID();
+        await tx.$executeRawUnsafe(
+          `
+            INSERT INTO "Credential" (id, name, connector, secretjson, createdat, updatedat)
+            VALUES ($1::text, $2::text, 'SHOPIFY'::text, $3::jsonb, NOW(), NOW())
+          `,
+          credentialId, 'Shopify - ' + shop,
+          stringifyEncryptedJson({ ...exchanged, shop, appId: 'listed' }),
+        );
+        await shopifyProvisioning.provisionAccountFromShopify({
+          prisma, transaction: tx, shop, credentialId, accessToken: exchanged.accessToken,
+        });
+        return lookup(tx);
+      }, { maxWait: 5_000, timeout: 25_000 });
+    } else if (!rows[0].web_linked) {
+      // L'ouverture par un marchand peut rétablir une paire héritée ou expirée.
+      // Un problème OAuth ne change pas le compte associé à la session signée.
+      try {
+        const connection = { prisma, accountId: rows[0].accountid, credentialId: rows[0].credentialid, shop, sessionToken: token };
+        if (rows[0].needs_reinstall) {
+          await resumeReinstalledShopifySource({ ...connection, listedApp });
+        } else {
+          await resolveShopifySourceCredential({ ...connection, normalizeShopifyShop, shopifyApps: SHOPIFY_APPS });
+        }
+      } catch (error) {
+        console.warn('Renouvellement Shopify indisponible :', error.message);
       }
     }
+
+    if (!rows.length) {
+      return res.status(409).json({
+        code: 'NO_ACCOUNT_FOR_SHOP',
+        message: 'Aucun compte FeedPlug lié à cette boutique Shopify',
+        shop,
+      });
+    }
     const row = rows[0];
+    if (row.web_linked) {
+      return res.status(403).json({
+        code: 'SHOPIFY_OPEN_FEEDPLUG',
+        message: 'Ouvrez votre compte FeedPlug pour gérer cette source Shopify.',
+      });
+    }
     req.user = {
       accountId: row.accountid,
       shopifyShop: shop,
@@ -2141,9 +2062,9 @@ async function backfillPlatformAccountsForAccount(accountId, legacyContext = nul
   return listPlatformAccountsForAccount(accountId);
 }
 
-async function createMarket(accountId, payload) {
+async function createMarket(accountId, payload, db = prisma) {
   const marketId = crypto.randomUUID();
-  await prisma.$executeRawUnsafe(
+  await db.$executeRawUnsafe(
     `
       INSERT INTO "Market" (
         id, accountid, sourcemarketid, code, name, countrycodesjson, defaultcurrencycode, status,
@@ -2172,8 +2093,8 @@ async function createMarket(accountId, payload) {
   return marketId;
 }
 
-async function ensureMarketLocales(marketId, marketCode, localesInput = []) {
-  const existingLocales = await prisma.$queryRawUnsafe(
+async function ensureMarketLocales(marketId, marketCode, localesInput = [], db = prisma) {
+  const existingLocales = await db.$queryRawUnsafe(
     `SELECT id, localecode FROM "MarketLocale" WHERE marketid = $1::text`,
     marketId
   );
@@ -2185,7 +2106,7 @@ async function ensureMarketLocales(marketId, marketCode, localesInput = []) {
   for (let index = 0; index < desiredLocales.length; index += 1) {
     const locale = desiredLocales[index];
     if (existingByCode.has(locale.localeCode.toLowerCase())) continue;
-    await prisma.$executeRawUnsafe(
+    await db.$executeRawUnsafe(
       `
         INSERT INTO "MarketLocale" (
           id, marketid, localecode, languagecode, countrycode, isdefault,
@@ -2207,7 +2128,7 @@ async function ensureMarketLocales(marketId, marketCode, localesInput = []) {
     );
   }
 
-  return prisma.$queryRawUnsafe(
+  return db.$queryRawUnsafe(
     `SELECT * FROM "MarketLocale" WHERE marketid = $1::text ORDER BY isdefault DESC, localecode ASC`,
     marketId
   );
@@ -2222,23 +2143,33 @@ function pickPlatformAccountId(platformAccounts, platformKey, explicitId = null)
   return (platformAccounts || []).find((row) => normalizePlatformKey(row.platformkey) === normalizedPlatformKey)?.id || null;
 }
 
-async function upsertMarketChannels(marketRow, channelsInput = [], platformAccounts = []) {
+async function upsertMarketChannels(marketRow, channelsInput = [], platformAccounts = [], db = prisma) {
   const marketCode = normalizeMarketCode(marketRow.code);
   const marketId = marketRow.id;
-  const existingChannels = await prisma.$queryRawUnsafe(
-    `SELECT * FROM "MarketChannel" WHERE marketid = $1::text`,
-    marketId
-  );
-  const existingByPlatform = new Map((existingChannels || []).map((row) => [normalizePlatformKey(row.platformkey), row]));
-  const desiredChannels = (channelsInput || [])
+  const candidates = (channelsInput || [])
     .map((entry) => normalizeMarketChannelInput(entry, marketCode))
     .filter((entry) => MARKET_PLATFORM_OPTIONS.includes(entry.platformKey));
+  const desiredChannels = [...new Map(candidates.map(channel => [channel.platformKey, channel])).values()];
+  let existingByPlatform;
+  const loadExisting = async () => {
+    const rows = await db.$queryRawUnsafe(`SELECT * FROM "MarketChannel" WHERE marketid = $1::text`, marketId);
+    existingByPlatform = new Map(rows.map(row => [normalizePlatformKey(row.platformkey), row]));
+  };
+  if (db !== prisma) {
+    await checkShopifyChannelGrowth(db, marketRow.accountid, async ({ implicitGmc }) => {
+      await loadExisting();
+      const growth = desiredChannels.reduce((growth, channel) =>
+        growth + Number(channel.isEnabled) - Number(existingByPlatform.get(channel.platformKey)?.isenabled === true), 0);
+      return implicitGmc && desiredChannels.some(channel => channel.platformKey === 'gmc' && channel.isEnabled) ? growth - 1 : growth;
+    });
+  }
+  if (!existingByPlatform) await loadExisting();
 
   for (const channel of desiredChannels) {
     const platformAccountId = pickPlatformAccountId(platformAccounts, channel.platformKey, channel.platformAccountId);
     const existing = existingByPlatform.get(channel.platformKey);
     if (existing) {
-      await prisma.$executeRawUnsafe(
+      await db.$executeRawUnsafe(
         `
           UPDATE "MarketChannel"
           SET platformaccountid = $1::text,
@@ -2255,7 +2186,7 @@ async function upsertMarketChannels(marketRow, channelsInput = [], platformAccou
         existing.id
       );
     } else {
-      await prisma.$executeRawUnsafe(
+      await db.$executeRawUnsafe(
         `
           INSERT INTO "MarketChannel" (
             id, marketid, platformkey, platformaccountid, status, isenabled, settingsjson, createdat, updatedat
@@ -2275,7 +2206,7 @@ async function upsertMarketChannels(marketRow, channelsInput = [], platformAccou
     }
   }
 
-  return prisma.$queryRawUnsafe(
+  return db.$queryRawUnsafe(
     `SELECT * FROM "MarketChannel" WHERE marketid = $1::text ORDER BY createdat ASC`,
     marketId
   );
@@ -3084,7 +3015,7 @@ function checkSchedulerAuth(req) {
 
 // Construit l'objet feed (avec source) attendu par les modules d'ingestion,
 // à partir du seul feedId. Partagé par runIngestionJob.
-async function loadFeedForIngestion(feedId) {
+async function loadFeedForIngestion(feedId, accountId) {
   const feeds = await prisma.$queryRawUnsafe(`
     SELECT
       f.id, f.name, f.sourceid,
@@ -3095,9 +3026,9 @@ async function loadFeedForIngestion(feedId) {
         'configJson', s.configjson, 'configjson', s.configjson,
         'credentialId', s.credentialid
       ) as source
-    FROM "Feed" f JOIN "FeedSource" s ON f.sourceid = s.id
-    WHERE f.id = $1::text
-  `, feedId);
+    FROM "Feed" f JOIN "FeedSource" s ON f.sourceid = s.id AND f.accountid = s.accountid
+    WHERE f.id = $1::text AND f.accountid = $2::text
+  `, feedId, accountId);
   return feeds && feeds.length > 0 ? feeds[0] : null;
 }
 
@@ -3106,18 +3037,26 @@ async function loadFeedForIngestion(feedId) {
 // le chemin synchrone — pas de logique métier dupliquée côté écriture FeedItem.
 // Idempotence : le run est piloté par `ingestionRunId` ; ré-exécuter ré-importe
 // (upserts par (feedid, originid)), sans doublon produit.
-async function runIngestionJob({ feedId, accountId, ingestionRunId }) {
+async function runIngestionJob(job) {
+  if (job.trigger === 'scheduled' && job.ingestionRunId) {
+    return auditScheduledImportEmails(job.ingestionRunId, () => executeIngestionJob(job));
+  }
+  return executeIngestionJob(job);
+}
+
+async function executeIngestionJob({ feedId, accountId, ingestionRunId }) {
   if (!prismaReady || !prisma) throw new Error('Prisma non disponible (runIngestionJob)');
   if (!feedId) throw new Error('feedId requis (runIngestionJob)');
   const nowIso = new Date().toISOString();
   if (ingestionRunId) {
     await prisma.$executeRawUnsafe(
-      `UPDATE "IngestionRun" SET status = 'RUNNING', startedat = $1::timestamptz WHERE id = $2::text`,
-      nowIso, ingestionRunId
+      `UPDATE "IngestionRun" SET status = 'RUNNING', startedat = $1::timestamptz WHERE id = $2::text AND feedid = $3::text`,
+      nowIso, ingestionRunId, feedId
     ).catch(() => {});
   }
+  let feed;
   try {
-    const feed = await loadFeedForIngestion(feedId);
+    feed = await loadFeedForIngestion(feedId, accountId);
     if (!feed) throw new Error('Feed introuvable: ' + feedId);
     const sourceConfig = feed.source.configJson || feed.source.configjson || {};
     const connector = feed.source.connector;
@@ -3131,17 +3070,12 @@ async function runIngestionJob({ feedId, accountId, ingestionRunId }) {
     let result;
 
     if (connector === 'SHOPIFY') {
-      const shop = sourceConfig.shop || sourceConfig.Shop;
-      const credentialId = feed.source.credentialId;
-      if (!credentialId || !shop) throw new Error('Source Shopify mal configurée');
-      const creds = await prisma.$queryRawUnsafe(`SELECT secretjson FROM "Credential" WHERE id = $1::text`, credentialId);
-      if (!creds || creds.length === 0) throw new Error('Credential Shopify introuvable');
-      const secretData = decryptObjectSecrets(typeof creds[0].secretjson === 'string' ? JSON.parse(creds[0].secretjson) : creds[0].secretjson);
-      const accessToken = secretData.accessToken || secretData.access_token;
-      if (!accessToken) throw new Error('Token Shopify manquant');
-      const normalizedShop = normalizeShopifyShop(shop);
-      if (!normalizedShop) throw new Error('Boutique Shopify invalide');
-      result = await ingestShopifyFromApi({ prisma, feed: feedObj, shop: normalizedShop, accessToken });
+      const credential = await resolveShopifySourceCredential({
+        prisma, accountId, credentialId: feed.source.credentialId,
+        shop: sourceConfig.shop || sourceConfig.Shop, normalizeShopifyShop,
+      });
+      if (!credential) throw new Error('Reconnectez cette source Shopify depuis la page Sources.');
+      result = await ingestShopifyFromApi({ prisma, feed: feedObj, ...credential });
     } else if (connector === 'PRESTASHOP') {
       const shopUrl = sourceConfig.shopUrl || sourceConfig.shopurl || sourceConfig.baseUrl || sourceConfig.baseurl;
       const apiKey = sourceConfig.apiKey || sourceConfig.apikey;
@@ -3187,10 +3121,10 @@ async function runIngestionJob({ feedId, accountId, ingestionRunId }) {
       await prisma.$executeRawUnsafe(
         `UPDATE "IngestionRun" SET status = 'SUCCESS', finishedat = $1::timestamptz,
            totalfetched = $2::int, totalinserted = $3::int, totalupdated = $4::int
-         WHERE id = $5::text`,
+         WHERE id = $5::text AND feedid = $6::text`,
         new Date().toISOString(),
         result?.totalFetched ?? 0, result?.totalInserted ?? 0, result?.totalUpdated ?? 0,
-        ingestionRunId
+        ingestionRunId, feedId
       ).catch(() => {});
     }
 
@@ -3202,22 +3136,19 @@ async function runIngestionJob({ feedId, accountId, ingestionRunId }) {
       scheduleAutoGmcPush(accountId, feed.id, `ingestion ${connector} (job)`);
     }
 
-    // Email best-effort.
-    try {
-      const accountEmails = await getAccountEmails(accountId);
-      const stats = { totalFetched: result?.totalFetched ?? 0, totalInserted: result?.totalInserted ?? 0, totalUpdated: result?.totalUpdated ?? 0 };
-      for (const email of accountEmails.slice(0, 3)) {
-        sendSyncCompleteEmail(email, feed.name || `Flux ${String(feed.id).substring(0, 8)}`, stats).catch(() => {});
-      }
-    } catch (_) {}
-
     return { ok: true, ...(result || {}) };
   } catch (err) {
     if (ingestionRunId) {
       await prisma.$executeRawUnsafe(
-        `UPDATE "IngestionRun" SET status = 'FAILED', finishedat = $1::timestamptz, errormessage = $2::text WHERE id = $3::text`,
-        new Date().toISOString(), String(err?.message || err).substring(0, 500), ingestionRunId
+        `UPDATE "IngestionRun" SET status = 'FAILED', finishedat = $1::timestamptz, errormessage = $2::text WHERE id = $3::text AND feedid = $4::text`,
+        new Date().toISOString(), String(err?.message || err).substring(0, 500), ingestionRunId, feedId
       ).catch(() => {});
+    }
+    if (feed) {
+      await notifyImportFailure(prisma, accountId, {
+        feedName: feed.name,
+        eventKey: ingestionRunId ? ['job', feedId, ingestionRunId] : undefined,
+      });
     }
     throw err;
   }
@@ -3323,21 +3254,16 @@ async function refreshGoogleAccessTokenFromRefreshToken(refreshToken) {
 async function fetchMarketingAuditShopifyItems(audit, input = {}) {
   const connection = input.shopifyConnection || {};
   const secretId = connection.credentialId;
-  const shop = connection.shop || (audit.shopurl ? String(audit.shopurl).replace(/^https?:\/\//, '').replace(/\/+$/, '') : '');
-  if (!secretId || !shop) {
+  const shop = normalizeShopifyShop(connection.shop || audit.shopurl || '');
+  if (!secretId || !shop || !audit.id) {
     throw new Error('Connexion Shopify incomplete');
   }
-  const rows = await prisma.$queryRawUnsafe(`SELECT secretjson FROM "Credential" WHERE id = $1::text LIMIT 1`, secretId);
-  const credential = rows?.[0];
-  if (!credential) {
-    throw new Error('Credential Shopify introuvable');
-  }
-  const secret = decryptObjectSecrets(typeof credential.secretjson === 'string' ? JSON.parse(credential.secretjson || '{}') : (credential.secretjson || {}));
-  const accessToken = secret.accessToken || secret.access_token;
-  if (!accessToken) {
-    throw new Error('Token Shopify introuvable');
-  }
-  const products = await fetchAllShopifyProducts({ shop, accessToken, limit: 100, maxItems: 250 });
+  const credential = await resolveShopifySourceCredential({
+    prisma, auditId: audit.id, credentialId: secretId, shop,
+    normalizeShopifyShop, shopifyApps: SHOPIFY_APPS,
+  });
+  if (!credential) throw new Error('Reconnectez Shopify pour cet audit.');
+  const products = await fetchAllShopifyProducts({ shop, accessToken: credential.accessToken, limit: 100, maxItems: 250 });
   return products.map((product) => ({
     title: product.variantTitle ? `${product.title} - ${product.variantTitle}` : product.title,
     descriptionText: product.description || null,
@@ -3486,16 +3412,16 @@ async function upsertPlatformConnection({
   email = null,
   status = 'active',
   metadata = {},
-}) {
+}, db = prisma) {
   if (!prismaReady || !prisma || !accountId || !platform) return;
 
   const metadataJson = typeof metadata === 'string' ? metadata : JSON.stringify(metadata || {});
-  const existing = await prisma.$queryRawUnsafe(`
+  const existing = await db.$queryRawUnsafe(`
     SELECT id FROM "PlatformConnection" WHERE accountid = $1::text AND platform = $2::text LIMIT 1
   `, accountId, platform);
 
   if (existing && existing.length > 0) {
-    await prisma.$executeRawUnsafe(`
+    await db.$executeRawUnsafe(`
       UPDATE "PlatformConnection"
       SET merchantid = $1::text,
           accesstoken = $2::text,
@@ -3510,7 +3436,7 @@ async function upsertPlatformConnection({
     return;
   }
 
-  await prisma.$executeRawUnsafe(`
+  await db.$executeRawUnsafe(`
     INSERT INTO "PlatformConnection" (id, accountid, platform, merchantid, accesstoken, refreshtoken, tokenexpiry, email, status, metadata, createdat, updatedat)
     VALUES ($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::timestamptz, $8::text, $9::text, $10::jsonb, NOW(), NOW())
   `, crypto.randomUUID(), accountId, platform, merchantId, accessToken, refreshToken, tokenExpiry, email, status, metadataJson);
@@ -3656,20 +3582,23 @@ async function saveGmcConnection({
     throw new Error('Merchant Center indisponible pour cette connexion');
   }
 
-  await upsertPlatformConnection({
-    accountId,
-    platform: 'gmc',
-    merchantId: merchant.merchantId,
-    accessToken: encryptedAccessToken,
-    refreshToken: encryptedRefreshToken,
-    tokenExpiry,
-    email,
-    status: 'active',
-    metadata: {
-      merchantName: merchant.merchantName || '',
-      aggregatorId: merchant.aggregatorId || '',
-      scope: scope || '',
-    },
+  await prisma.$transaction(async tx => {
+    await checkShopifyChannelGrowth(tx, accountId, ({ hasGmc }) => hasGmc ? 0 : 1);
+    await upsertPlatformConnection({
+      accountId,
+      platform: 'gmc',
+      merchantId: merchant.merchantId,
+      accessToken: encryptedAccessToken,
+      refreshToken: encryptedRefreshToken,
+      tokenExpiry,
+      email,
+      status: 'active',
+      metadata: {
+        merchantName: merchant.merchantName || '',
+        aggregatorId: merchant.aggregatorId || '',
+        scope: scope || '',
+      },
+    }, tx);
   });
 }
 
@@ -6430,7 +6359,7 @@ registerAccountSettingsRoutes(app, {
   ensureCompanyInfoSchema,
   getAccountAddonIA,
   getAccountMaxChannels,
-  getAccountPlan,
+  getAccountPlanContext,
   getPlanCapabilitiesForApi,
   requirePrismaForRequest,
 });
@@ -6522,10 +6451,10 @@ registerEmbeddedRoutes(app, {
   authenticateJwtOrShopifySession,
   canUseFeature,
   checkAiQuota,
-  decryptObjectSecrets,
   findShopifyFeedForAccount,
   getOptimizedContentForPlatform,
   ingestShopifyFromApi,
+  queueManagedShopifySync,
   optimizeDescriptionWithAI,
   optimizeTitleWithAI,
   quotaMessage,
@@ -6544,9 +6473,11 @@ registerShopifyBillingRoutes(app, {
   APP_URL,
   SHOPIFY_API_KEY,
   authenticateJwtOrShopifySession,
-  findShopifyCredentialForAccount,
+  findShopifyCredentialForAccount: (accountId, shop) => findShopifyCredentialForAccount(accountId, 'listed', shop),
   shopifyBilling,
   shopifyManagedPricing,
+  isShopifyAppPricingConfigured: shopifyAppPricing.isConfigured,
+  syncShopifyPricing,
 });
 
 // ====== CONNECTEURS SHOPIFY (6 routes extraites dans routes/connectors.js, pattern routes/ingestion.js) ======
@@ -6577,6 +6508,16 @@ registerConnectorsRoutes(app, {
       apiKey: SHOPIFY_APPS.listed.apiKey,
       apiSecret: SHOPIFY_APPS.listed.apiSecret,
     }),
+});
+
+const { registerShopifySourceLinkRoutes } = require('./routes/shopify-source-link');
+registerShopifySourceLinkRoutes(app, {
+  getPrisma: () => prisma,
+  authenticateToken,
+  listedApp: SHOPIFY_APPS.listed,
+  verifyShopifySessionToken: token => verifyShopifySessionToken(token, SHOPIFY_APPS.listed),
+  storeOAuthEphemeralState,
+  stringifyEncryptedJson,
 });
 
 // ====== PLATEFORMES — Google Merchant Center OAuth2 + Push ======
@@ -6638,20 +6579,13 @@ registerMarketingAuditsConnectRoutes(app, {
 // Nécessite les scopes optionnels read_locations + read_inventory.
 
 // Résout l'accès Admin API Shopify du compte (boutique + token déchiffré).
-async function getShopifyAdminAccessForAccount(accountId) {
-  const feed = await findShopifyFeedForAccount(accountId);
+async function getShopifyAdminAccessForAccount(accountId, shop = null) {
+  const feed = await findShopifyFeedForAccount(accountId, shop);
   if (!feed || !feed.shop || !feed.credentialId) return null;
-  const credRows = await prisma.$queryRawUnsafe(
-    `SELECT secretjson FROM "Credential" WHERE id = $1::text LIMIT 1`,
-    feed.credentialId
-  );
-  if (!credRows?.length) return null;
-  const secret = decryptObjectSecrets(
-    typeof credRows[0].secretjson === 'string' ? JSON.parse(credRows[0].secretjson) : credRows[0].secretjson
-  );
-  const accessToken = secret.accessToken || secret.access_token;
-  if (!accessToken) return null;
-  return { shop: feed.shop, accessToken, feedId: feed.feedId };
+  const credential = await resolveShopifySourceCredential({
+    prisma, accountId, credentialId: feed.credentialId, shop: feed.shop, normalizeShopifyShop,
+  });
+  return credential ? { ...credential, feedId: feed.feedId } : null;
 }
 
 async function shopifyAdminGraphql({ shop, accessToken, query, variables }) {
@@ -6692,7 +6626,7 @@ function respondLiaScopeMissing(res) {
 // Récupère le stock "available" par emplacement Shopify et l'upserte dans
 // LocalInventory pour les magasins liés. offerId = FeedItem.originid (GID
 // variant sans le préfixe gid://shopify/), identique au push GMC.
-async function executeLiaShopifySync(accountId) {
+async function executeLiaShopifySync(accountId, shop = null) {
   const mappings = await prisma.$queryRawUnsafe(
     `SELECT storecode, shopifylocationid FROM "StoreLocation" WHERE accountid = $1::text AND isactive = true AND shopifylocationid IS NOT NULL`,
     accountId
@@ -6700,7 +6634,7 @@ async function executeLiaShopifySync(accountId) {
   if (!mappings || mappings.length === 0) {
     return { synced: 0, stores: 0 };
   }
-  const access = await getShopifyAdminAccessForAccount(accountId);
+  const access = await getShopifyAdminAccessForAccount(accountId, shop);
   if (!access) {
     const err = new Error('Aucune boutique Shopify connectée à ce compte.');
     err.statusCode = 404;
@@ -7394,27 +7328,29 @@ async function runAutoOptimization(payload) {
  * Récupère le credential Shopify lié à un account (le plus récent).
  * Retourne { credentialId, shop, accessToken } ou null si absent.
  */
-async function findShopifyCredentialForAccount(accountId) {
+async function findShopifyCredentialForAccount(accountId, appId = null, shopDomain = null) {
   if (!accountId || !prismaReady || !prisma) return null;
   const rows = await prisma.$queryRawUnsafe(
     `
-      SELECT c.id, c.secretjson
+      SELECT c.id, c.secretjson->>'shop' AS shop
       FROM "Credential" c
-      JOIN "FeedSource" s ON s.credentialid = c.id
+      JOIN "FeedSource" s ON s.credentialid = c.id AND s.accountid = c.accountid
       WHERE s.accountid = $1::text
         AND c.connector = 'SHOPIFY'::text
+        AND ($2::text IS NULL OR COALESCE(c.secretjson->>'appId', 'listed') = $2::text)
+        AND ($3::text IS NULL OR c.secretjson->>'shop' = $3::text)
       ORDER BY c.createdat DESC
       LIMIT 1
     `,
-    accountId
+    accountId, appId, shopDomain
   );
   if (!rows || rows.length === 0) return null;
-  const secret = rows[0].secretjson;
-  const data = decryptObjectSecrets(typeof secret === 'string' ? JSON.parse(secret) : secret);
-  const accessToken = data.accessToken || data.access_token;
-  const shop = normalizeShopifyShop(data.shop || '');
-  if (!accessToken || !shop) return null;
-  return { credentialId: rows[0].id, shop, accessToken };
+  const credential = await resolveShopifySourceCredential({
+    prisma, accountId, credentialId: rows[0].id, shop: rows[0].shop,
+    normalizeShopifyShop, shopifyApps: SHOPIFY_APPS,
+  });
+  if (!credential) return null;
+  return { credentialId: rows[0].id, ...credential };
 }
 
 // POST /subscribe — Managed Pricing : retourne l'URL Shopify Admin où le
@@ -7433,7 +7369,7 @@ async function findShopifyCredentialForAccount(accountId) {
  * Retourne le feed Shopify principal d'un account (le plus récemment créé).
  * Convention FeedPlug : un install Shopify crée 1 Credential + 1 Source + 1 Feed.
  */
-async function findShopifyFeedForAccount(accountId) {
+async function findShopifyFeedForAccount(accountId, shopDomain = null) {
   if (!accountId || !prismaReady || !prisma) return null;
   const rows = await prisma.$queryRawUnsafe(
     `
@@ -7442,14 +7378,17 @@ async function findShopifyFeedForAccount(accountId) {
              s.lastrunat AS last_run_at, s.createdat AS connected_at,
              c.secretjson AS secretjson, c.id AS credential_id
       FROM "Feed" f
-      JOIN "FeedSource" s ON s.id = f.sourceid
-      JOIN "Credential" c ON c.id = s.credentialid
+      JOIN "FeedSource" s ON s.id = f.sourceid AND s.accountid = f.accountid
+      JOIN "Credential" c ON c.id = s.credentialid AND c.accountid = s.accountid
       WHERE f.accountid = $1::text
-        AND s.connector = 'SHOPIFY'::text
+        AND s.connector = 'SHOPIFY'
+        AND ($2::text IS NULL OR (
+          c.secretjson->>'shop' = $2::text AND COALESCE(c.secretjson->>'appId', 'listed') = 'listed'
+        ))
       ORDER BY f.createdat DESC
       LIMIT 1
     `,
-    accountId
+    accountId, shopDomain
   );
   if (!rows || rows.length === 0) return null;
   const row = rows[0];

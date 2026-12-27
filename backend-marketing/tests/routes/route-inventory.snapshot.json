@@ -49,6 +49,7 @@
   "GET /api/v1/comparator/visit/:offerId",
   "GET /api/v1/connectors/shopify/callback",
   "GET /api/v1/connectors/shopify/install",
+  "GET /api/v1/connectors/shopify/link/status",
   "GET /api/v1/connectors/shopify/verify",
   "GET /api/v1/dashboard/overview",
   "GET /api/v1/diagnostic",
@@ -90,6 +91,7 @@
   "GET /api/v1/markets/:marketId/preview",
   "GET /api/v1/markets/:marketId/readiness",
   "GET /api/v1/notifications",
+  "GET /api/v1/notifications/preferences",
   "GET /api/v1/onboarding/progress",
   "GET /api/v1/performance/dashboard",
   "GET /api/v1/performance/history",
@@ -166,6 +168,8 @@
   "POST /api/v1/comparator/internal/sources/:id/approval",
   "POST /api/v1/connectors/shopify/claim",
   "POST /api/v1/connectors/shopify/connect",
+  "POST /api/v1/connectors/shopify/link/complete",
+  "POST /api/v1/connectors/shopify/link/start",
   "POST /api/v1/embedded/products/optimize",
   "POST /api/v1/embedded/sources/sync",
   "POST /api/v1/enrichment/batch",
@@ -244,6 +248,7 @@
   "PUT /api/v1/ingestion/items/:id",
   "PUT /api/v1/ingestion/sources/:id",
   "PUT /api/v1/marketing/leads/:id",
+  "PUT /api/v1/notifications/preferences",
   "PUT /api/v1/onboarding/progress",
   "PUT /api/v1/scoring-canaux/:channel"
 ]

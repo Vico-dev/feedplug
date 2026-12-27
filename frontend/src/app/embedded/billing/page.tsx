@@ -28,7 +28,7 @@ const CancelSubscriptionModal = dynamic(
     ),
   { ssr: false }
 );
-import { SHOPIFY_PLANS } from "./_shopify-plans";
+import { SHOPIFY_PLAN_CURRENCY, SHOPIFY_PLANS } from "./_shopify-plans";
 import { useEmbeddedFetch } from "../_components/use-embedded-fetch";
 import { useEmbeddedLocale, useEmbeddedT } from "../_locale";
 
@@ -44,9 +44,12 @@ type CurrentSub = {
   planKey?: string;
   priceAmount?: number;
   currency?: string;
+  interval?: string;
   status?: string;
   trialEndsAt?: string | null;
   currentPeriodEnd?: string | null;
+  cancelAtEndOfCycle?: boolean;
+  cancellationEndsAt?: string | null;
   testMode?: boolean;
 };
 
@@ -59,15 +62,13 @@ const STATUS_TONE: Record<string, "success" | "warning" | "critical" | "info"> =
   DECLINED: "critical",
 };
 
-function formatDateLabel(value?: string | null): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("fr-FR", {
-    day: "2-digit",
-    month: "long",
-    year: "numeric",
-  }).format(d);
+function formatAmount(amount: number | undefined, currency: string | undefined, locale: string) {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || !currency || !/^[A-Z]{3}$/.test(currency)) return "—";
+  return new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency,
+    currencyDisplay: "code",
+  }).format(amount);
 }
 
 /**
@@ -75,10 +76,10 @@ function formatDateLabel(value?: string | null): string {
  *
  * Au mount, on appelle /billing/shopify/current pour savoir si le merchant a
  * déjà une subscription active :
- *  - Sub active → vue gestion (statut, prix, période, bouton Annuler)
+ *  - Sub active → vue gestion (statut, prix, modifier le forfait, annuler)
  *  - Pas de sub → grille de 4 plans (Starter / Pro / Business / Premium)
  *
- * Le clic "Choisir ce plan" appelle /billing/shopify/subscribe qui renvoie
+ * Choisir ou modifier le forfait appelle /billing/shopify/subscribe qui renvoie
  * une URL Shopify Admin Managed Pricing. On ouvre cette URL en top-level
  * (escape iframe) ; Shopify gère la confirmation et nous envoie un webhook
  * app_subscriptions/update à l'approbation.
@@ -251,6 +252,9 @@ export default function EmbeddedBillingPage() {
                       <Badge tone="attention">{t("billing.active.testMode")}</Badge>
                     ) : null}
                     <Badge tone={tone}>{currentSub.status || "—"}</Badge>
+                    {currentSub.cancelAtEndOfCycle ? (
+                      <Badge tone="warning">{t("billing.active.cancellationScheduled")}</Badge>
+                    ) : null}
                   </InlineStack>
                 </InlineStack>
 
@@ -259,10 +263,10 @@ export default function EmbeddedBillingPage() {
                 <BlockStack gap="200">
                   <InlineStack align="space-between">
                     <Text variant="bodyMd" as="p" tone="subdued">
-                      {t("billing.active.monthlyAmount")}
+                      {t(currentSub.interval === "ANNUAL" ? "billing.active.annualAmount" : "billing.active.monthlyAmount")}
                     </Text>
                     <Text variant="bodyMd" as="p">
-                      {currentSub.priceAmount?.toFixed(2)} {currentSub.currency}
+                      {formatAmount(currentSub.priceAmount, currentSub.currency, LOCALE_TO_INTL[locale])}
                     </Text>
                   </InlineStack>
                   {currentSub.trialEndsAt ? (
@@ -277,40 +281,48 @@ export default function EmbeddedBillingPage() {
                   ) : null}
                   <InlineStack align="space-between">
                     <Text variant="bodyMd" as="p" tone="subdued">
-                      {t("billing.active.nextRenewal")}
+                      {t(currentSub.cancelAtEndOfCycle ? "billing.active.cancellationEnd" : "billing.active.nextRenewal")}
                     </Text>
                     <Text variant="bodyMd" as="p">
-                      {formatDateLocale(currentSub.currentPeriodEnd)}
+                      {formatDateLocale(currentSub.cancelAtEndOfCycle ? currentSub.cancellationEndsAt : currentSub.currentPeriodEnd)}
                     </Text>
                   </InlineStack>
                 </BlockStack>
 
                 <Divider />
 
-                <InlineStack align="space-between" blockAlign="center" wrap>
-                  <Text variant="bodySm" as="p" tone="subdued">
-                    {t("billing.active.cancelNotice")}
-                  </Text>
-                  <Button
-                    variant="primary"
-                    tone="critical"
-                    onClick={() => setCancelModalOpen(true)}
-                  >
-                    {t("billing.active.cancelButton")}
+                <InlineStack align="start">
+                  <Button variant="primary" loading={openingPricing} disabled={cancelling} onClick={handleOpenPricing}>
+                    {t("billing.active.changePlan")}
                   </Button>
                 </InlineStack>
+
+                {!currentSub.cancelAtEndOfCycle ? (
+                  <InlineStack align="space-between" blockAlign="center" wrap>
+                    <Text variant="bodySm" as="p" tone="subdued">
+                      {t("billing.active.cancelNotice")}
+                    </Text>
+                    <Button
+                      tone="critical"
+                      disabled={openingPricing}
+                      onClick={() => setCancelModalOpen(true)}
+                    >
+                      {t("billing.active.cancelButton")}
+                    </Button>
+                  </InlineStack>
+                ) : null}
               </BlockStack>
             </Card>
           </Layout.Section>
         </Layout>
 
-        {cancelModalOpen ? (
+        {cancelModalOpen && !currentSub.cancelAtEndOfCycle ? (
           <CancelSubscriptionModal
             open={cancelModalOpen}
             onClose={() => setCancelModalOpen(false)}
             onConfirm={handleCancel}
             planLabel={currentSub.planKey}
-            periodEndLabel={formatDateLocale(currentSub.currentPeriodEnd)}
+            periodEndLabel={formatDateLocale(currentSub.currentPeriodEnd || currentSub.trialEndsAt)}
             cancelling={cancelling}
           />
         ) : null}
@@ -369,7 +381,7 @@ export default function EmbeddedBillingPage() {
 
                 <InlineStack gap="100" blockAlign="end">
                   <Text variant="heading2xl" as="p">
-                    {plan.priceEur} €
+                    {formatAmount(plan.priceAmount, SHOPIFY_PLAN_CURRENCY, LOCALE_TO_INTL[locale])}
                   </Text>
                   <Box paddingBlockEnd="100">
                     <Text variant="bodyMd" as="p" tone="subdued">
@@ -387,7 +399,7 @@ export default function EmbeddedBillingPage() {
                 </List>
 
                 <Text variant="bodySm" as="p" tone="subdued">
-                  {t("billing.trialFooter", { trialDays: plan.trialDays })}
+                  {plan.trialDays > 0 ? t("billing.trialFooter", { trialDays: plan.trialDays }) : t("billing.noTrial")}
                 </Text>
               </BlockStack>
             </Card>

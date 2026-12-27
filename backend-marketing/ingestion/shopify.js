@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { createRevision } = require('../lib/revisions');
 const { buildShopifyAdminGraphqlUrl } = require('../domains/shopify/config');
+const { fetchManagedShopifyCatalog, getManagedCatalogAccount, reconcileManagedShopifyCatalog } = require('./shopify-managed-catalog');
 
 function computeHash(obj) {
   const serialized = JSON.stringify(obj);
@@ -425,6 +426,9 @@ async function ingestShopifyProductFromWebhook({ prisma, feed, shop, payload }) 
   }
 
   const feedId = feed.id;
+  if (await getManagedCatalogAccount(prisma, feedId)) {
+    return reconcileManagedShopifyCatalog({ prisma, feed, items, complete: false, buildSnapshot: buildRevisionSnapshot });
+  }
   const currentOriginIds = items.map((item) => item.originId);
   const currentUrl = items[0]?.url || null;
   const baseRows = await prisma.feedItem.findMany({
@@ -494,7 +498,7 @@ async function ingestShopifyProductFromWebhook({ prisma, feed, shop, payload }) 
 }
 
 // Ingestion principale Shopify
-async function ingestShopifyFromApi({ prisma, feed, shop, accessToken }) {
+async function ingestShopifyFromApi({ prisma, feed, shop, accessToken, fetchImpl }) {
   console.log(`🛍️  Début ingestion Shopify: ${shop}`);
 
   const runId = crypto.randomUUID();
@@ -502,15 +506,32 @@ async function ingestShopifyFromApi({ prisma, feed, shop, accessToken }) {
   await prisma.$executeRawUnsafe(
     `
       INSERT INTO "IngestionRun" (id, feedid, status, startedat)
-      VALUES ($1::text, $2::text, $3::text, $4::timestamptz)
+      VALUES ($1::text, $2::text, 'RUNNING', $3::timestamptz)
     `,
     runId,
     feed.id,
-    'RUNNING',
     startedAtIso
   );
 
   try {
+    if (await getManagedCatalogAccount(prisma, feed.id)) {
+      const items = await fetchManagedShopifyCatalog({
+        shop, accessToken, fetchImpl,
+        toItems: node => expandProductNodeToRecords(node).map(record => shopifyProductToFeedItem(record, shop)),
+      });
+      const result = await reconcileManagedShopifyCatalog({
+        prisma, feed, items, complete: true, startedAt: startedAtIso, buildSnapshot: buildRevisionSnapshot,
+      });
+      await prisma.$executeRawUnsafe(
+        `UPDATE "IngestionRun" SET status = 'SUCCESS', finishedat = NOW(), totalfetched = $1::int,
+           totalinserted = $2::int, totalupdated = $3::int, totalskipped = $4::int,
+           reconciliationmessage = $5::text WHERE id = $6::text`,
+        result.totalFetched, result.totalInserted, result.totalUpdated, result.totalSkipped,
+        result.productsSkippedByPlan ? `${result.productsSkippedByPlan} produits non importés : limite du forfait Shopify.` : null,
+        runId,
+      );
+      return { runId, ...result };
+    }
     const shopifyProducts = await fetchAllShopifyProducts({ shop, accessToken });
     console.log(`📦 ${shopifyProducts.length} produits/variants récupérés de Shopify`);
 
@@ -553,15 +574,14 @@ async function ingestShopifyFromApi({ prisma, feed, shop, accessToken }) {
     await prisma.$executeRawUnsafe(
       `
         UPDATE "IngestionRun"
-        SET status = $1::text,
-            finishedat = $2::timestamptz,
-            totalfetched = $3::int,
-            totalinserted = $4::int,
-            totalupdated = $5::int,
-            totalskipped = $6::int
-        WHERE id = $7::text
+      SET status = 'SUCCESS',
+          finishedat = $1::timestamptz,
+          totalfetched = $2::int,
+          totalinserted = $3::int,
+          totalupdated = $4::int,
+          totalskipped = $5::int
+      WHERE id = $6::text
       `,
-      'SUCCESS',
       finishedAt.toISOString(),
       shopifyProducts.length,
       persistResult.totalInserted,
@@ -591,12 +611,11 @@ async function ingestShopifyFromApi({ prisma, feed, shop, accessToken }) {
     await prisma.$executeRawUnsafe(
       `
         UPDATE "IngestionRun"
-        SET status = $1::text,
-            finishedat = $2::timestamptz,
-            errormessage = $3::text
-        WHERE id = $4::text
+      SET status = 'FAILED',
+          finishedat = $1::timestamptz,
+          errormessage = $2::text
+      WHERE id = $3::text
       `,
-      'FAILED',
       new Date().toISOString(),
       error?.message || String(error),
       runId
