@@ -47,7 +47,32 @@ function isEmbeddedRoute(pathname: string) {
 }
 
 /**
- * Applique les headers d'iframe sur la réponse.
+ * CSP complète (durcissement audit 04/07/2026). Source de vérité UNIQUE : ce
+ * middleware — un header posé ici REMPLACE tout header de même nom déclaré
+ * dans next.config.ts, donc la CSP ne doit vivre qu'à un seul endroit.
+ * Surfaces externes autorisées : GTM/GA (analytics sous consentement),
+ * Turnstile (anti-bot register/login), Google Sign-In, Shopify app-bridge
+ * (/embedded). img-src https: volontairement large : les images produit du
+ * comparateur viennent des domaines arbitraires des marchands.
+ * 'unsafe-inline' requis par les scripts inline Next/GTM (pas de nonce à ce stade).
+ */
+const CSP_DIRECTIVES = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com https://challenges.cloudflare.com https://accounts.google.com https://cdn.shopify.com https://js.stripe.com https://*.js.stripe.com https://checkout.stripe.com",
+  "style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "connect-src 'self' https://feedplug.com https://api.feedplug.com https://feedplug-backend-marketing-771607738477.europe-west1.run.app https://www.google-analytics.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://www.googletagmanager.com https://challenges.cloudflare.com https://accounts.google.com https://api.stripe.com https://checkout.stripe.com",
+  "frame-src https://challenges.cloudflare.com https://accounts.google.com https://www.googletagmanager.com https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com https://checkout.stripe.com",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self' https://accounts.google.com",
+].join('; ');
+
+/**
+ * Applique la CSP complète + les headers d'iframe sur la réponse.
  *  - Routes embedded : autorisent Shopify Admin via CSP frame-ancestors.
  *    On NE PEUT PAS combiner avec X-Frame-Options (qui ne supporte pas
  *    plusieurs origines), donc on l'omet sur ces routes.
@@ -57,13 +82,13 @@ function applyFrameHeaders(response: NextResponse, embedded: boolean) {
   if (embedded) {
     response.headers.set(
       'Content-Security-Policy',
-      "frame-ancestors https://admin.shopify.com https://*.myshopify.com;"
+      `${CSP_DIRECTIVES}; frame-ancestors https://admin.shopify.com https://*.myshopify.com`
     );
   } else {
     response.headers.set('X-Frame-Options', 'DENY');
     response.headers.set(
       'Content-Security-Policy',
-      "frame-ancestors 'none';"
+      `${CSP_DIRECTIVES}; frame-ancestors 'none'`
     );
   }
   return response;
@@ -348,7 +373,7 @@ export function proxy(request: NextRequest) {
       Boolean(request.cookies.get(REFRESH_COOKIE)?.value);
     const url = request.nextUrl.clone();
     url.pathname = `${localePrefix}${hasAuthCookie ? '/dashboard' : '/login'}`;
-    return NextResponse.redirect(url, 307);
+    return applyFrameHeaders(NextResponse.redirect(url, 307), false);
   }
   
   if (isAppDomain && isAppRoute) {

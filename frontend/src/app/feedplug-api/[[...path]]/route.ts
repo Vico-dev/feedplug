@@ -10,14 +10,24 @@ const BACKEND_BASE = getBackendApiBaseUrl();
 const PROXY_PREFIX = FEEDPLUG_PROXY_PATH;
 const ACCESS_COOKIE = "fp_access_token";
 const REFRESH_COOKIE = "fp_refresh_token";
-const AUTH_TOKEN_PATHS = new Set([
+const PUBLIC_AUTH_TOKEN_PATHS = new Set([
   "auth/login",
   "auth/register",
+  "auth/verify-email",
   "auth/google",
   "auth/accept-invitation",
   "auth/refresh",
 ]);
+const AUTH_TOKEN_PATHS = new Set([...PUBLIC_AUTH_TOKEN_PATHS, "auth/me/password"]);
 const LOGOUT_PATH = "auth/logout";
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const API_CONTENT_TYPES = new Set([
+  "application/octet-stream",
+  "application/pdf",
+  "text/csv",
+  "text/plain",
+  "text/tab-separated-values",
+]);
 
 // Méthodes qui modifient l'état → soumises à la protection CSRF.
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -52,7 +62,34 @@ function applyNoStore(headers: Headers): Headers {
   headers.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   headers.set("Pragma", "no-cache");
   headers.set("Expires", "0");
+  headers.set("X-Content-Type-Options", "nosniff");
   return headers;
+}
+
+function upstreamError(message: string): Response {
+  return new Response(JSON.stringify({ message }), {
+    status: 502,
+    headers: applyNoStore(new Headers({ "Content-Type": "application/json" })),
+  });
+}
+
+function discardResponseBody(response: Response): void {
+  void response.body?.cancel().catch(() => undefined);
+}
+
+function getNavigationLocation(path: string, method: string, location: string | null): string | null {
+  if ((method !== "GET" && method !== "HEAD") || !/^comparator\/visit\/[^/]+$/.test(path) || !location) {
+    return null;
+  }
+  try {
+    const destination = new URL(location);
+    if ((destination.protocol === "https:" || destination.protocol === "http:") && !destination.username && !destination.password) {
+      return destination.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function isSecureRequest(request: Request): boolean {
@@ -159,8 +196,9 @@ async function proxyRequest(
   // toujours commencer par le pathname de BACKEND_BASE (+ "/").
   try {
     const resolved = new URL(backendUrl);
-    const basePath = new URL(BACKEND_BASE).pathname.replace(/\/+$/, "");
-    if (!resolved.pathname.startsWith(`${basePath}/`)) {
+    const base = new URL(BACKEND_BASE);
+    const basePath = base.pathname.replace(/\/+$/, "");
+    if (resolved.origin !== base.origin || !resolved.pathname.startsWith(`${basePath}/`)) {
       return new Response(JSON.stringify({ message: "Invalid proxy path" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
@@ -196,22 +234,21 @@ async function proxyRequest(
   // déclencher des mutations (delete feed, change plan…).
   // Règle : sur une mutation où l'auth provient du cookie (pas d'un Bearer
   // explicite), on exige une Origin dans la liste blanche FeedPlug.
-  // Les endpoints d'auth (login/register/refresh) sont publics, pas de cookie
-  // à protéger.
+  const origin = request.headers.get("origin");
+  const requestHost = request.headers.get("host");
+  const refreshToken = getCookieValue(request, REFRESH_COOKIE);
+  const sessionMutation = !PUBLIC_AUTH_TOKEN_PATHS.has(path)
+    && (headers.has("authorization") || (path === LOGOUT_PATH && Boolean(refreshToken)));
   if (
     MUTATING_METHODS.has(method) &&
     !explicitBearer &&
-    !AUTH_TOKEN_PATHS.has(path) &&
-    headers.has("authorization")
+    (sessionMutation || (Boolean(origin) && PUBLIC_AUTH_TOKEN_PATHS.has(path))) &&
+    !isAllowedOrigin(origin, requestHost)
   ) {
-    const origin = request.headers.get("origin");
-    const requestHost = request.headers.get("host");
-    if (!isAllowedOrigin(origin, requestHost)) {
-      return new Response(
-        JSON.stringify({ message: "Origine non autorisée" }),
-        { status: 403, headers: { "Content-Type": "application/json" } }
-      );
-    }
+    return new Response(
+      JSON.stringify({ message: "Origine non autorisée" }),
+      { status: 403, headers: { "Content-Type": "application/json" } },
+    );
   }
 
   let body: string | undefined;
@@ -223,8 +260,7 @@ async function proxyRequest(
     }
   }
 
-  if (path === "auth/refresh") {
-    const refreshToken = getCookieValue(request, REFRESH_COOKIE);
+  if (path === "auth/refresh" || path === LOGOUT_PATH) {
     let parsedBody: Record<string, unknown> = {};
     if (body && body.length > 0) {
       try {
@@ -233,7 +269,7 @@ async function proxyRequest(
         parsedBody = {};
       }
     }
-    if (refreshToken && !parsedBody.refreshToken) {
+    if (refreshToken && !parsedBody?.refreshToken) {
       body = JSON.stringify({ ...parsedBody, refreshToken });
       headers.set("content-type", "application/json");
     }
@@ -244,34 +280,45 @@ async function proxyRequest(
     headers,
     body: body && body.length > 0 ? body : undefined,
     cache: "no-store",
+    redirect: "manual",
   };
 
   try {
     const res = await fetch(backendUrl, init);
+    if (path === LOGOUT_PATH) {
+      discardResponseBody(res);
+      return expireSessionCookies(request);
+    }
+
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = getNavigationLocation(path, method, res.headers.get("location"));
+      discardResponseBody(res);
+      if (!location) return upstreamError("Redirection backend non autorisée");
+      return new Response(null, {
+        status: res.status,
+        headers: applyNoStore(new Headers({ Location: location, "Referrer-Policy": "no-referrer" })),
+      });
+    }
+
     const contentType = res.headers.get("content-type") || "";
+    const mimeType = contentType.split(";", 1)[0].trim().toLowerCase();
+    const isJson = mimeType === "application/json" || /^application\/[\w.+-]+\+json$/.test(mimeType);
+    if ((res.body || contentType) && !isJson && !API_CONTENT_TYPES.has(mimeType)) {
+      discardResponseBody(res);
+      return upstreamError("Type de réponse backend non autorisé");
+    }
     // Lire en arrayBuffer (pas text()) pour préserver les bytes binaires :
     // res.text() décode en UTF-8 et corrompt les PDF / images / CSV avec accents.
     // Bug historique : PDF audit-flux retourné comme texte UTF-8 → bytes massacrés
     // → Chrome affichait une page blanche malgré un content-type application/pdf.
     const responseBuffer = await res.arrayBuffer();
-    const responseHeaders = new Headers();
+    const responseHeaders = applyNoStore(new Headers());
     if (contentType) responseHeaders.set("Content-Type", contentType);
     // Preserve Content-Disposition pour les téléchargements (attachments).
-    const disposition = res.headers.get("content-disposition");
+    const disposition = res.headers.get("content-disposition") || (mimeType === "application/octet-stream" ? "attachment" : null);
     if (disposition) responseHeaders.set("Content-Disposition", disposition);
 
-    if (path === LOGOUT_PATH) {
-      responseHeaders.append("Set-Cookie", buildExpiredCookie(ACCESS_COOKIE, request));
-      responseHeaders.append("Set-Cookie", buildExpiredCookie(REFRESH_COOKIE, request));
-      applyNoStore(responseHeaders);
-      return new Response(null, {
-        status: 204,
-        statusText: res.statusText,
-        headers: responseHeaders,
-      });
-    }
-
-    if (AUTH_TOKEN_PATHS.has(path) && contentType.includes("application/json")) {
+    if (AUTH_TOKEN_PATHS.has(path) && isJson && res.body) {
       const responseText = new TextDecoder().decode(responseBuffer);
       let payload: unknown;
       try {
@@ -291,7 +338,6 @@ async function proxyRequest(
       }
 
       const sanitized = stripTokensFromPayload(payload);
-      applyNoStore(responseHeaders);
       return new Response(JSON.stringify(sanitized), {
         status: res.status,
         statusText: res.statusText,
@@ -299,25 +345,24 @@ async function proxyRequest(
       });
     }
 
-    applyNoStore(responseHeaders);
-    return new Response(responseBuffer, {
+    return new Response(responseBuffer.byteLength > 0 ? responseBuffer : null, {
       status: res.status,
       statusText: res.statusText,
       headers: responseHeaders,
     });
   } catch (err) {
     console.error("[feedplug-proxy] Backend request failed:", err);
-    return new Response(
-      JSON.stringify({
-        message:
-          "Impossible de joindre le serveur. Réessayez dans quelques instants.",
-      }),
-      {
-        status: 502,
-        headers: { "Content-Type": "application/json" },
-      }
-    );
+    if (path === LOGOUT_PATH) return expireSessionCookies(request);
+    return upstreamError("Impossible de joindre le serveur. Réessayez dans quelques instants.");
   }
+}
+
+function expireSessionCookies(request: NextRequest): Response {
+  const headers = new Headers();
+  headers.append("Set-Cookie", buildExpiredCookie(ACCESS_COOKIE, request));
+  headers.append("Set-Cookie", buildExpiredCookie(REFRESH_COOKIE, request));
+  applyNoStore(headers);
+  return new Response(null, { status: 204, headers });
 }
 
 async function getPathSegments(context: RouteContext | undefined): Promise<string[] | undefined> {

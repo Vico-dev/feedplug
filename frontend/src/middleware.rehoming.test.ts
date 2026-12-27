@@ -24,7 +24,7 @@ function run(host: string, path: string, query = "") {
   const status = res.status;
   const location = res.headers.get("location");
   const rewrite = res.headers.get("x-middleware-rewrite");
-  return { status, location, rewrite };
+  return { status, location, rewrite, headers: res.headers };
 }
 
 describe("rehoming host-routing", () => {
@@ -205,5 +205,27 @@ describe("rehoming host-routing", () => {
   it("apex /robots.txt → next()", () => {
     const r = run("feedplug.com", "/robots.txt");
     expect(r.location).toBeFalsy();
+  });
+});
+
+
+describe("frontend browser security policies", () => {
+  it("protects the app root redirect with the same CSP as the pages", () => {
+    const { status, location, headers } = run("app.feedplug.com", "/");
+    expect(status).toBe(307);
+    expect(new URL(location!).pathname).toBe("/login");
+    expect(headers.get("X-Frame-Options")).toBe("DENY");
+    const csp = headers.get("Content-Security-Policy");
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+
+  it("keeps the Shopify Admin framing policy on embedded pages", () => {
+    const { headers } = run("app.feedplug.com", "/embedded");
+    expect(headers.has("X-Frame-Options")).toBe(false);
+    const csp = headers.get("Content-Security-Policy");
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors https://admin.shopify.com https://*.myshopify.com");
   });
 });
