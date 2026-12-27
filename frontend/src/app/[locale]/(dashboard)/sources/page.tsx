@@ -25,6 +25,7 @@ import {
 import { getIngestionSyncToastMessage, type IngestionRunResponse } from '@/lib/ingestion-sync-message';
 import { ALL_MAPPING_FIELDS, CHANNEL_OPTIONS, MAPPING_FIELDS_GROUPS, getMappingFieldsForChannel, type MappingOutputChannel } from '@/lib/mapping-field-groups';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import FeedPublicUrl from '@/components/sources/feed-public-url';
 import { buildLocalizedPath, getLocalePrefixForLocale } from '@/lib/locale-navigation';
 import { trackEvent } from '@/components/analytics/GoogleAnalytics';
 import type { FeedSource, Feed } from '@/lib/shopify/types';
@@ -1447,6 +1448,7 @@ export default function SourcesPage() {
                               </button>
                             </div>
                           </div>
+                          <FeedPublicUrl feedId={feed.id} />
                           {enrichmentList.length > 0 && (
                             <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--line)' }}>
                               <div style={{ fontSize: '12px', fontWeight: '600', color: 'var(--ink-3)', marginBottom: '6px' }}>

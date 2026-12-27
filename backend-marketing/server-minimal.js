@@ -1,5 +1,13 @@
 const corsLib = require('./lib/cors');
 
+// Le même binaire peut tourner comme API publique ou comme worker Cloud Tasks.
+// Dans le second cas, on n'expose volontairement que les probes et le routeur
+// interne : une URL de worker ne doit jamais devenir une seconde API publique.
+function isWorkerOnlyPathAllowed(path) {
+  return path === '/health' || path === '/api/v1/health' || path === '/internal/jobs/run';
+}
+
+
 let app;
 let server = null; // Référence pour graceful shutdown (SIGTERM)
 if (require.main === module) {
@@ -13,6 +21,12 @@ if (require.main === module) {
 
   // Prévolée CORS : gérée au niveau HTTP, AVANT Express (source unique : lib/cors.js).
   server = http.createServer((req, res) => {
+    // Filtrer avant la réponse aux prévolées CORS du serveur HTTP.
+    if (process.env.WORKER_ONLY === '1' && !isWorkerOnlyPathAllowed(req.url.split('?', 1)[0])) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ message: 'Route inconnue' }));
+      return;
+    }
     const isPreflight = (req.method || '').toUpperCase() === 'OPTIONS' || (req.headers['access-control-request-method'] && req.headers.origin);
     if (isPreflight) {
       const origin = (req.headers.origin || '').trim();
@@ -53,8 +67,16 @@ module.exports = function (application) {
   app = application;
   run();
 };
+module.exports.isWorkerOnlyPathAllowed = isWorkerOnlyPathAllowed;
 
 function run() {
+if (process.env.WORKER_ONLY === '1') {
+  app.use((req, res, next) => {
+    if (isWorkerOnlyPathAllowed(req.path)) return next();
+    return res.status(404).json({ message: 'Route inconnue' });
+  });
+}
+
 const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
@@ -6093,37 +6115,11 @@ const { generateLifestyleImage, downloadImageAsBase64, PRESET_SCENES } = require
 // Enregistrees ici (et non a leur position d'origine) car certains helpers injectes
 // sont des const initialisees plus haut dans run(); a ce point tous sont definis.
 // Aucune route ne chevauche les chemins /api/v1/ingestion/* -> ordre de matching preserve.
-const { registerIngestionRoutes } = require('./routes/ingestion');
-registerIngestionRoutes(app, {
-  getPrisma: () => prisma,
-  getPrismaReady: () => prismaReady,
+const feedExportDeps = {
   AMAZON_CHANNEL_CONFIG,
-  JOB_TYPES,
-  analyzeProduct,
-  analyzeProductWithAI,
-  applyEnrichmentSources,
-  bucketName,
-  buildItemDestinationActivations,
-  calculateFeedAuditSummary,
-  createNotification,
-  crypto,
-  enqueueBackgroundJob,
-  enrichProduct,
-  ensurePrismaReady,
   escapeCsvCell,
   filterItemsForDestinationActivation,
-  getAccountEmails,
-  getDestinationPushContext,
-  getMarketsUnavailableResponse,
   getOptimizedContentForPlatform,
-  getPlatformKeyFromOverrideKey,
-  hasStoredOptimizedContent,
-  hasXxePayload,
-  ingestCsvFromUrl,
-  ingestPrestashopFromApi,
-  insertEnrichmentHistoryBatchSafe,
-  isDestinationEffectivelyEnabled,
-  mergeOptimizedContent,
   normalizeAvailabilityForGMC,
   normalizeConditionForGMC,
   normalizeForAmazon,
@@ -6139,6 +6135,36 @@ registerIngestionRoutes(app, {
   normalizeForSnapchat,
   normalizeForTikTok,
   normalizeForYandex,
+};
+
+const { registerIngestionRoutes } = require('./routes/ingestion');
+registerIngestionRoutes(app, {
+  feedExportDeps,
+  getPrisma: () => prisma,
+  getPrismaReady: () => prismaReady,
+  JOB_TYPES,
+  analyzeProduct,
+  analyzeProductWithAI,
+  applyEnrichmentSources,
+  bucketName,
+  buildItemDestinationActivations,
+  calculateFeedAuditSummary,
+  createNotification,
+  crypto,
+  enqueueBackgroundJob,
+  enrichProduct,
+  ensurePrismaReady,
+  getAccountEmails,
+  getDestinationPushContext,
+  getMarketsUnavailableResponse,
+  getPlatformKeyFromOverrideKey,
+  hasStoredOptimizedContent,
+  hasXxePayload,
+  ingestCsvFromUrl,
+  ingestPrestashopFromApi,
+  insertEnrichmentHistoryBatchSafe,
+  isDestinationEffectivelyEnabled,
+  mergeOptimizedContent,
   normalizeRuleCustomFieldKey,
   normalizeShopifyShop,
   parseJsonObject,
@@ -6156,6 +6182,14 @@ registerIngestionRoutes(app, {
   verifyFeedAccess,
   verifyItemAccess,
   verifySourceAccess,
+});
+
+// Les régies téléchargent ces flux via leur jeton, hors du préfixe authentifié.
+const { registerPublicFeedsRoutes } = require('./routes/public-feeds');
+registerPublicFeedsRoutes(app, {
+  getPrisma: () => prisma,
+  getPrismaReady: () => prismaReady,
+  exportDeps: feedExportDeps,
 });
 
 // ====== PLATEFORMES (38 routes /api/v1/platforms/* extraites dans routes/platforms.js, pattern routes/ingestion.js) ======

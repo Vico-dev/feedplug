@@ -87,3 +87,18 @@ test('evaluateAuthenticatedAccess returns a blocking payload for suspended accou
     true
   );
 });
+
+test('un abonnement actif garde accès à la gestion des flux publics après la fin de l’essai', () => {
+  const accessState = computeAccountAccessState({
+    billingStatus: 'active',
+    trialEndsAt: '2026-01-01T10:00:00Z',
+    now: Date.parse('2026-02-01T10:00:00Z'),
+  });
+  const result = evaluateAuthenticatedAccess({
+    accountId: 'fixture-paid-account',
+    path: '/api/v1/ingestion/feeds/fixture-feed/public-token',
+    isStaff: false,
+    accessState,
+  });
+  assert.deepEqual(result, { allowed: true });
+});

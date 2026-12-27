@@ -25,7 +25,7 @@ function computeAccountAccessState({ trialEndsAt, billingStatus, paymentGraceUnt
   const trialActive = !!normalizedTrialEndsAt && normalizedTrialEndsAt.getTime() > now;
   const isBlocked = normalizedBillingStatus === 'pending' || normalizedBillingStatus === 'payment_failed'
     ? !graceActive
-    : (!trialActive && !!normalizedTrialEndsAt);
+    : (normalizedBillingStatus !== 'active' && !trialActive && !!normalizedTrialEndsAt);
 
   return {
     trialEndsAt: normalizedTrialEndsAt,

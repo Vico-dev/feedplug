@@ -225,7 +225,7 @@ function applyRules(items, rules, feedId, channelId, options = {}) {
  * Filtre et trie les règles actives pour un compte/scope donné.
  */
 function getActiveRules(rules, options = {}) {
-  const now = new Date();
+  const now = options.now || new Date();
   return (rules || [])
     .filter(r => r.isActive !== false)
     .filter(r => {
