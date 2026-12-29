@@ -2,6 +2,7 @@ const crypto = require('crypto');
 
 const PASSWORD_POLICY = Object.freeze({
   minLength: 8,
+  maxBytes: 72,
   requiresUppercase: true,
   requiresDigit: true,
 });
@@ -24,6 +25,13 @@ function validatePasswordPolicy(password) {
       valid: false,
       code: 'min_length',
       message: `Le mot de passe doit contenir au moins ${PASSWORD_POLICY.minLength} caractères`,
+    };
+  }
+  if (Buffer.byteLength(value, 'utf8') > PASSWORD_POLICY.maxBytes) {
+    return {
+      valid: false,
+      code: 'max_length',
+      message: 'Le mot de passe dépasse la taille maximale de 72 octets',
     };
   }
   if (PASSWORD_POLICY.requiresUppercase && !/[A-Z]/.test(value)) {

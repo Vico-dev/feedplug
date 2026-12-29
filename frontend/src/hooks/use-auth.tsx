@@ -3,15 +3,16 @@
 import React, { useState, useEffect, createContext, useContext, ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { apiClient } from '@/lib/api';
-import { authService, User, LoginCredentials, RegisterData, AuthResponse } from '@/lib/auth';
+import { authService, User, LoginCredentials, RegisterData, VerifyEmailData, AuthResponse } from '@/lib/auth';
 
 interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (credentials: LoginCredentials) => Promise<AuthResponse>;
-  loginWithGoogle: (credential: string) => Promise<AuthResponse>;
-  register: (data: RegisterData) => Promise<AuthResponse>;
+  loginWithGoogle: (credential: string, currentPassword?: string) => Promise<AuthResponse>;
+  register: (data: RegisterData) => Promise<void>;
+  verifyEmail: (data: VerifyEmailData) => Promise<AuthResponse>;
   logout: () => Promise<void>;
   refreshToken: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -123,9 +124,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const register = async (data: RegisterData): Promise<AuthResponse> => {
+  const register = (data: RegisterData): Promise<void> => authService.register(data);
+
+  const verifyEmail = async (data: VerifyEmailData): Promise<AuthResponse> => {
     try {
-      const response = await authService.register(data);
+      const response = await authService.verifyEmail(data);
       setUser(response.user);
       return response;
     } catch (error) {
@@ -134,9 +137,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const loginWithGoogle = async (credential: string): Promise<AuthResponse> => {
+  const loginWithGoogle = async (credential: string, currentPassword?: string): Promise<AuthResponse> => {
     try {
-      const response = await authService.loginWithGoogle(credential);
+      const response = await authService.loginWithGoogle(credential, currentPassword);
       setUser(response.user);
       return response;
     } catch (error) {
@@ -189,6 +192,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     loginWithGoogle,
     register,
+    verifyEmail,
     logout,
     refreshToken,
     refreshUser,

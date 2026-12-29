@@ -522,7 +522,7 @@ async function auditScheduledImportEmails(ingestionRunId, run) {
   });
 }
 
-async function dispatchEmail({ to, subject, html, text, replyTo, headers, tags, marketing = false }) {
+async function dispatchEmail({ to, subject, html, text, replyTo, headers, tags, marketing = false, requireDelivery = false }) {
   const audit = scheduledImportEmailAudit.getStore();
   if (audit) audit.emailAttempts += 1;
   const resend = getResendClient();
@@ -549,6 +549,10 @@ async function dispatchEmail({ to, subject, html, text, replyTo, headers, tags, 
     }
   }
 
+  if (requireDelivery && process.env.NODE_ENV === 'production'
+    && !(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS)) {
+    throw new Error('No transactional email delivery configured');
+  }
   return getTransporter().sendMail({
     from: FROM,
     to,
@@ -690,6 +694,106 @@ async function sendSyncCompleteEmail(email, feedName, stats, locale = DEFAULT_EM
   });
 }
 
+/**
+ * Confirmation transactionnelle après une demande de résiliation ou de pause
+ * commerciale. Ce message n'est jamais un e-mail marketing : il ne comporte
+ * donc ni séquence commerciale ni lien de désinscription.
+ */
+async function sendSubscriptionRetentionConfirmationEmail({
+  email,
+  firstName,
+  action,
+  effectiveAt,
+  connectorName,
+  locale = DEFAULT_EMAIL_LOCALE,
+}) {
+  const loc = getEmailLocale(locale);
+  const isEn = loc === 'en';
+  const safeFirstName = String(firstName || '').trim();
+  const isPause = action === 'pause';
+  const formattedDate = effectiveAt
+    ? new Intl.DateTimeFormat(isEn ? 'en-GB' : 'fr-FR', {
+      dateStyle: 'long',
+      timeZone: 'Europe/Paris',
+    }).format(new Date(effectiveAt))
+    : null;
+  const title = isPause
+    ? (isEn ? 'Your commercial pause is scheduled' : 'Votre pause commerciale est programmée')
+    : (isEn ? 'Your cancellation is scheduled' : 'Votre résiliation est programmée');
+  const greeting = safeFirstName
+    ? (isEn ? `Hello ${escapeHtml(safeFirstName)},` : `Bonjour ${escapeHtml(safeFirstName)},`)
+    : (isEn ? 'Hello,' : 'Bonjour,');
+  const detail = isPause
+    ? (isEn
+      ? 'We have recorded your request for a commercial pause. Your catalogue remains available while we follow up on the connector you need.'
+      : 'Nous avons enregistré votre demande de pause commerciale. Votre catalogue reste accessible pendant que nous revenons vers vous sur le connecteur demandé.')
+    : (isEn
+      ? 'We have recorded your cancellation request. Your subscription stays active until the end of the current billing period.'
+      : 'Nous avons enregistré votre demande de résiliation. Votre abonnement reste actif jusqu’à la fin de la période de facturation en cours.');
+  const effectiveMessage = formattedDate
+    ? (isEn ? `Effective date: <strong>${escapeHtml(formattedDate)}</strong>.` : `Date d’effet : <strong>${escapeHtml(formattedDate)}</strong>.`)
+    : null;
+  const connectorMessage = isPause && connectorName
+    ? (isEn
+      ? `Requested connector: <strong>${escapeHtml(connectorName)}</strong>.`
+      : `Connecteur demandé : <strong>${escapeHtml(connectorName)}</strong>.`)
+    : null;
+  const support = isEn
+    ? 'If this request was not made by you, or if you would like to discuss it, reply directly to this email.'
+    : 'Si vous n’êtes pas à l’origine de cette demande, ou si vous souhaitez en parler, répondez directement à cet email.';
+  const html = baseTemplate(`
+    <h1>${title}</h1>
+    <p>${greeting}</p>
+    <p>${detail}</p>
+    ${effectiveMessage ? `<p>${effectiveMessage}</p>` : ''}
+    ${connectorMessage ? `<p>${connectorMessage}</p>` : ''}
+    <div class="note">${support}</div>
+    <p style="margin-top: 24px;"><a href="${escapeHtml(`${APP_URL}/facturation`)}" class="btn">${isEn ? 'Manage my subscription' : 'Gérer mon abonnement'}</a></p>
+  `, {
+    locale: loc,
+    previewText: isPause
+      ? (isEn ? 'Your FeedPlug commercial pause is scheduled.' : 'Votre pause commerciale FeedPlug est programmée.')
+      : (isEn ? 'Your FeedPlug cancellation is scheduled.' : 'Votre résiliation FeedPlug est programmée.'),
+  });
+  return dispatchEmail({
+    to: email,
+    subject: title,
+    html,
+    replyTo: MARKETING_REPLY_TO,
+    tags: [{ name: 'category', value: isPause ? 'subscription_pause_confirmation' : 'subscription_cancellation_confirmation' }],
+  });
+}
+
+async function sendRetentionRoadmapUpdateEmail({ email, connectorName, stage, reviewDeadline, locale = DEFAULT_EMAIL_LOCALE }) {
+  const loc = getEmailLocale(locale);
+  const isEn = loc === 'en';
+  const final = stage === 'final';
+  const title = final
+    ? (isEn ? 'Update on your FeedPlug connector request' : 'Point d’étape sur votre demande de connecteur FeedPlug')
+    : (isEn ? 'Your connector request is still being tracked' : 'Votre demande de connecteur reste suivie');
+  const deadline = reviewDeadline ? new Intl.DateTimeFormat(isEn ? 'en-GB' : 'fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' }).format(new Date(reviewDeadline)) : null;
+  const body = final
+    ? (isEn
+      ? `The three-month review period for <strong>${escapeHtml(connectorName)}</strong> has ended. Your subscription will not restart automatically. Reply to this email if you would like to discuss the next step.`
+      : `La période de suivi de trois mois pour <strong>${escapeHtml(connectorName)}</strong> est arrivée à son terme. Votre abonnement ne redémarrera pas automatiquement. Répondez à cet email si vous souhaitez faire le point.`)
+    : (isEn
+      ? `We are still tracking your request for <strong>${escapeHtml(connectorName)}</strong>. Your subscription remains paused and will never restart automatically.`
+      : `Nous suivons toujours votre demande concernant <strong>${escapeHtml(connectorName)}</strong>. Votre abonnement reste en pause et ne redémarrera jamais automatiquement.`);
+  const html = baseTemplate(`
+    <h1>${title}</h1>
+    <p>${body}</p>
+    ${deadline ? `<p>${isEn ? 'Review period ends' : 'Fin de la période de suivi'} : <strong>${escapeHtml(deadline)}</strong>.</p>` : ''}
+    <div class="note">${isEn ? 'You can reply directly to this email for any question.' : 'Vous pouvez répondre directement à cet email pour toute question.'}</div>
+  `, { locale: loc, previewText: title });
+  return dispatchEmail({
+    to: email,
+    subject: title,
+    html,
+    replyTo: MARKETING_REPLY_TO,
+    tags: [{ name: 'category', value: final ? 'retention_roadmap_final' : `retention_roadmap_${stage}` }],
+  });
+}
+
 async function sendImportFailureEmail(email, feedName, locale = DEFAULT_EMAIL_LOCALE) {
   const loc = getEmailLocale(locale);
   const template = (EMAIL_TEMPLATES[loc] || EMAIL_TEMPLATES[DEFAULT_EMAIL_LOCALE]).importFailure;
@@ -779,6 +883,60 @@ async function sendErrorEmail(email, context, errorMessage, locale = DEFAULT_EMA
     subject: template.error.subject(context),
     html,
     tags: [{ name: 'category', value: 'error' }],
+  });
+}
+
+const verificationEmailCopy = {
+  fr: {
+    subject: 'Confirmez votre inscription FeedPlug',
+    intro: 'Confirmez votre adresse puis choisissez votre mot de passe pour créer votre compte.',
+    action: 'Confirmer mon adresse',
+    expiry: 'Ce lien est valable 24 heures et ne fonctionne qu’une fois. Si vous n’avez pas demandé d’inscription, ignorez ce message.',
+    preview: 'Vérifiez votre adresse email pour créer votre compte FeedPlug.',
+  },
+  en: {
+    subject: 'Confirm your FeedPlug registration',
+    intro: 'Confirm your email address and choose a password to create your account.',
+    action: 'Confirm my email address',
+    expiry: 'This link is valid for 24 hours and can be used once. If you did not request an account, ignore this email.',
+    preview: 'Confirm your email address to create your FeedPlug account.',
+  },
+  es: {
+    subject: 'Confirma tu registro en FeedPlug',
+    intro: 'Confirma tu correo electrónico y elige una contraseña para crear tu cuenta.',
+    action: 'Confirmar mi correo electrónico',
+    expiry: 'El enlace es válido durante 24 horas y solo se puede usar una vez. Si no solicitaste una cuenta, ignora este correo.',
+    preview: 'Confirma tu correo electrónico para crear tu cuenta de FeedPlug.',
+  },
+};
+
+async function sendEmailVerificationEmail(email, token, planSelection, locale) {
+  const { getPriceEur } = require('../lib/pricing');
+  const loc = locale === 'en' || locale === 'es' ? locale : DEFAULT_EMAIL_LOCALE;
+  const copy = verificationEmailCopy[loc];
+  const path = loc === DEFAULT_EMAIL_LOCALE ? 'register' : `${loc}/register`;
+  const url = new URL(path, `${APP_URL.replace(/\/+$/, '')}/`);
+  const { productTier, channelCount, addonIA } = planSelection || {};
+  if (Number.isInteger(productTier) && Number.isInteger(channelCount) && typeof addonIA === 'boolean'
+    && getPriceEur({ productTier, channels: channelCount, addonIA }) !== null) {
+    url.searchParams.set('productTier', String(productTier));
+    url.searchParams.set('channelCount', String(channelCount));
+    url.searchParams.set('addonIA', addonIA ? '1' : '0');
+  }
+  // Le fragment n’est jamais envoyé au serveur web par la navigation.
+  url.hash = new URLSearchParams({ confirmation: token }).toString();
+  const html = baseTemplate(`
+    <h1>${copy.subject}</h1>
+    <p>${copy.intro}</p>
+    <p style="margin: 24px 0;"><a href="${escapeHtml(url.toString())}" class="btn">${copy.action}</a></p>
+    <p>${copy.expiry}</p>
+  `, { locale: loc, previewText: copy.preview });
+  return dispatchEmail({
+    to: email,
+    subject: copy.subject,
+    html,
+    tags: [{ name: 'category', value: 'signup_verification' }],
+    requireDelivery: true,
   });
 }
 
@@ -1728,6 +1886,9 @@ async function notifyInternalAlert({ subject, body }) {
 
 module.exports = {
   sendWelcomeEmail,
+  sendEmailVerificationEmail,
+  sendSubscriptionRetentionConfirmationEmail,
+  sendRetentionRoadmapUpdateEmail,
   sendSyncCompleteEmail,
   sendImportFailureEmail,
   auditScheduledImportEmails,

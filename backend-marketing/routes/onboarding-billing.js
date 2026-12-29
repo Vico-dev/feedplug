@@ -3,9 +3,12 @@
  * Supporte : 3 plans fixes (legacy) OU configurateur (productTier × channelCount + addon IA).
  */
 const express = require('express');
-const Stripe = require('stripe');
 const { getPriceFromConfigurator, getPlanIdFromTier, PRODUCT_TIERS, CHANNEL_OPTIONS, ADDON_IA_PRICE_EUR, PRICING_GRID_EUR } = require('../lib/pricing-grid');
-const SEPA_GRACE_DAYS = 10;
+const { normalizeRetentionRequest, stripeCancellationFeedback } = require('../domains/billing/retention');
+const { createStripeClient, invoiceTaxCents, stripeId, subscriptionPeriod } = require('../domains/billing/stripe-contract');
+const { createOrReuseStripeCheckout, StripeCheckoutError } = require('../domains/billing/stripe-checkout');
+const { processStripeBillingEvent } = require('../domains/billing/stripe-events');
+const { sendSubscriptionRetentionConfirmationEmail } = require('../email/email-service');
 
 const PLANS = {
   STARTER: {
@@ -25,9 +28,41 @@ const PLANS = {
   },
 };
 
-function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authenticateToken }) {
-  const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
+function serializeInvoice(invoice) {
+  return {
+    id: invoice.id,
+    number: invoice.number || null,
+    status: invoice.status || null,
+    currency: invoice.currency || null,
+    amountDueCents: typeof invoice.amount_due === 'number' ? invoice.amount_due : null,
+    amountPaidCents: typeof invoice.amount_paid === 'number' ? invoice.amount_paid : null,
+    // Montants HT / TVA / TTC tels que renvoyés par Stripe (Stripe Tax).
+    subtotalCents: typeof invoice.subtotal === 'number' ? invoice.subtotal : null,
+    taxCents: invoiceTaxCents(invoice),
+    totalCents: typeof invoice.total === 'number' ? invoice.total : null,
+    createdAt: invoice.created ? new Date(invoice.created * 1000).toISOString() : null,
+    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
+    paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : null,
+    hostedInvoiceUrl: invoice.hosted_invoice_url || null,
+    invoicePdf: invoice.invoice_pdf || null,
+  };
+}
+
+function registerOnboardingBillingRoutes(app, {
+  getPrisma,
+  getPrismaReady,
+  authenticateToken,
+  sendRetentionConfirmation = sendSubscriptionRetentionConfirmationEmail,
+  stripe = createStripeClient(),
+}) {
   const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_SITE_URL || 'https://app.feedplug.com';
+
+  function requireBillingOwner(req, res, next) {
+    if (req.user?.role !== 'OWNER') {
+      return res.status(403).json({ message: 'Facturation réservée au propriétaire du compte' });
+    }
+    return next();
+  }
 
   // GET onboarding progress
   app.get('/api/v1/onboarding/progress', authenticateToken, async (req, res) => {
@@ -103,7 +138,7 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
   });
 
   // GET billing (infos facturation)
-  app.get('/api/v1/billing', authenticateToken, async (req, res) => {
+  app.get('/api/v1/billing', authenticateToken, requireBillingOwner, async (req, res) => {
     try {
       const prisma = getPrisma?.();
       if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
@@ -132,7 +167,7 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
   });
 
   // GET billing summary (profil + abonnement + dernières factures Stripe)
-  app.get('/api/v1/billing/summary', authenticateToken, async (req, res) => {
+  app.get('/api/v1/billing/summary', authenticateToken, requireBillingOwner, async (req, res) => {
     try {
       const prisma = getPrisma?.();
       if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
@@ -208,6 +243,8 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
         } : null,
         subscription: null,
         invoices: [],
+        invoicesHasMore: false,
+        invoicesNextCursor: null,
         upcomingInvoice: null,
         events: [],
       };
@@ -245,28 +282,16 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
       }
 
       let invoices = [];
+      let invoicesHasMore = false;
+      let invoicesNextCursor = null;
       try {
         const invoiceList = await stripe.invoices.list({
           customer: billing.stripe_customer_id,
           limit: 6,
         });
-        invoices = invoiceList.data.map((invoice) => ({
-          id: invoice.id,
-          number: invoice.number || null,
-          status: invoice.status || null,
-          currency: invoice.currency || null,
-          amountDueCents: typeof invoice.amount_due === 'number' ? invoice.amount_due : null,
-          amountPaidCents: typeof invoice.amount_paid === 'number' ? invoice.amount_paid : null,
-          // Montants HT / TVA / TTC tels que renvoyés par Stripe (Stripe Tax).
-          subtotalCents: typeof invoice.subtotal === 'number' ? invoice.subtotal : null,
-          taxCents: typeof invoice.tax === 'number' ? invoice.tax : null,
-          totalCents: typeof invoice.total === 'number' ? invoice.total : null,
-          createdAt: invoice.created ? new Date(invoice.created * 1000).toISOString() : null,
-          dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
-          paidAt: invoice.status_transitions?.paid_at ? new Date(invoice.status_transitions.paid_at * 1000).toISOString() : null,
-          hostedInvoiceUrl: invoice.hosted_invoice_url || null,
-          invoicePdf: invoice.invoice_pdf || null,
-        }));
+        invoices = invoiceList.data.map(serializeInvoice);
+        invoicesHasMore = !!invoiceList.has_more;
+        invoicesNextCursor = invoices.length > 0 ? invoices[invoices.length - 1].id : null;
       } catch (e) {
         console.error('Billing summary invoice list error:', e);
       }
@@ -274,7 +299,7 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
       let upcomingInvoice = null;
       if (subscription?.id) {
         try {
-          const stripeUpcomingInvoice = await stripe.invoices.retrieveUpcoming({
+          const stripeUpcomingInvoice = await stripe.invoices.createPreview({
             customer: billing.stripe_customer_id,
             subscription: subscription.id,
           });
@@ -282,7 +307,7 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
             currency: stripeUpcomingInvoice.currency || null,
             amountDueCents: typeof stripeUpcomingInvoice.amount_due === 'number' ? stripeUpcomingInvoice.amount_due : null,
             subtotalCents: typeof stripeUpcomingInvoice.subtotal === 'number' ? stripeUpcomingInvoice.subtotal : null,
-            taxCents: typeof stripeUpcomingInvoice.tax === 'number' ? stripeUpcomingInvoice.tax : null,
+            taxCents: invoiceTaxCents(stripeUpcomingInvoice),
             totalCents: typeof stripeUpcomingInvoice.total === 'number' ? stripeUpcomingInvoice.total : null,
             dueDate: toIsoDate(
               stripeUpcomingInvoice.due_date
@@ -302,18 +327,20 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
       }
 
       const primaryItem = subscription?.items?.data?.[0] || null;
+      const { start: periodStart, end: periodEnd } = subscriptionPeriod(subscription);
       const price = primaryItem?.price || null;
       const defaultPaymentMethod =
         subscription?.default_payment_method && typeof subscription.default_payment_method === 'object'
           ? subscription.default_payment_method
           : null;
       const latestInvoice = invoices[0] || null;
+      const effectiveCancellation = subscription?.cancel_at || periodEnd;
       const events = [
-        subscription?.current_period_start ? {
+        periodStart ? {
           id: 'subscription-start',
-          date: toIsoDate(new Date(subscription.current_period_start * 1000)),
+          date: toIsoDate(periodStart * 1000),
           title: 'Abonnement en cours',
-          description: `${String(subscription.status || 'inconnu')} depuis le ${formatDateLabel(subscription.current_period_start * 1000)}.`,
+          description: `${String(subscription.status || 'inconnu')} depuis le ${formatDateLabel(periodStart * 1000)}.`,
           tone: 'success',
         } : null,
         latestInvoice ? {
@@ -337,11 +364,11 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
           description: `Echeance fixee au ${formatDateLabel(accountBillingState.paymentGraceUntil)}.`,
           tone: accountBillingState.billingStatus === 'payment_failed' ? 'danger' : 'warning',
         } : null,
-        subscription?.cancel_at_period_end && subscription.current_period_end ? {
+        subscription?.cancel_at_period_end && effectiveCancellation ? {
           id: 'cancel-at-period-end',
-          date: toIsoDate(new Date(subscription.current_period_end * 1000)),
+          date: toIsoDate(effectiveCancellation * 1000),
           title: 'Fin d abonnement programmee',
-          description: `L abonnement se termine le ${formatDateLabel(subscription.current_period_end * 1000)}.`,
+          description: `L abonnement se termine le ${formatDateLabel(effectiveCancellation * 1000)}.`,
           tone: 'warning',
         } : null,
         accountBillingState.trialEndsAt && !subscription ? {
@@ -369,12 +396,8 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
           canceledAt: subscription.canceled_at
             ? new Date(subscription.canceled_at * 1000).toISOString()
             : null,
-          currentPeriodStart: subscription.current_period_start
-            ? new Date(subscription.current_period_start * 1000).toISOString()
-            : null,
-          currentPeriodEnd: subscription.current_period_end
-            ? new Date(subscription.current_period_end * 1000).toISOString()
-            : null,
+          currentPeriodStart: periodStart ? toIsoDate(periodStart * 1000) : null,
+          currentPeriodEnd: periodEnd ? toIsoDate(periodEnd * 1000) : null,
           currency: price?.currency || null,
           amountCents: typeof price?.unit_amount === 'number' ? price.unit_amount : null,
           interval: price?.recurring?.interval || null,
@@ -386,6 +409,8 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
           } : null,
         } : null,
         invoices,
+        invoicesHasMore,
+        invoicesNextCursor,
         upcomingInvoice,
         events,
       });
@@ -395,8 +420,49 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
     }
   });
 
+  // GET older invoices for the authenticated account. The cursor is only ever
+  // evaluated alongside its Stripe customer, so an invoice from another account
+  // cannot be read through this endpoint.
+  app.get('/api/v1/billing/invoices', authenticateToken, requireBillingOwner, async (req, res) => {
+    try {
+      const prisma = getPrisma?.();
+      if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
+
+      const billingRows = await prisma.$queryRawUnsafe(
+        `SELECT stripe_customer_id FROM "Billing" WHERE accountid = $1 LIMIT 1`,
+        req.user.accountId
+      );
+      const customerId = billingRows?.[0]?.stripe_customer_id;
+      if (!stripe || !customerId) {
+        return res.json({ invoices: [], hasMore: false, nextCursor: null });
+      }
+
+      const startingAfter = typeof req.query.startingAfter === 'string'
+        ? req.query.startingAfter.trim()
+        : '';
+      if (startingAfter.length > 255) {
+        return res.status(400).json({ message: 'Curseur de facture invalide' });
+      }
+
+      const invoiceList = await stripe.invoices.list({
+        customer: customerId,
+        limit: 20,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      });
+      const invoices = invoiceList.data.map(serializeInvoice);
+      return res.json({
+        invoices,
+        hasMore: !!invoiceList.has_more,
+        nextCursor: invoices.length > 0 ? invoices[invoices.length - 1].id : null,
+      });
+    } catch (e) {
+      console.error('Billing invoice history error:', e);
+      return res.status(500).json({ message: 'Impossible de charger les factures' });
+    }
+  });
+
   // POST billing (sauvegarder infos B2B)
-  app.post('/api/v1/billing', authenticateToken, async (req, res) => {
+  app.post('/api/v1/billing', authenticateToken, requireBillingOwner, async (req, res) => {
     try {
       const prisma = getPrisma?.();
       if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
@@ -443,100 +509,34 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
   });
 
   // POST create Stripe Checkout session (plan fixe legacy OU configurateur productTier/channelCount/addonIA)
-  app.post('/api/v1/billing/create-checkout-session', authenticateToken, async (req, res) => {
+  app.post('/api/v1/billing/create-checkout-session', authenticateToken, requireBillingOwner, async (req, res) => {
     try {
       if (!stripe) return res.status(503).json({ message: 'Stripe non configuré' });
       const prisma = getPrisma?.();
       if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
 
       const accountId = req.user.accountId;
-      const { plan, successUrl, cancelUrl, productTier, channelCount, addonIA } = req.body;
-
-      // Conformité Shopify : un marchand acquis via l'App Store (billing_provider
-      // = 'SHOPIFY') doit payer EXCLUSIVEMENT via Shopify Billing. Interdire le
-      // checkout Stripe pour ces comptes (sinon double facturation = rejet App Store).
-      const acctRows = await prisma.$queryRawUnsafe(`SELECT billing_provider FROM "Account" WHERE id = $1 LIMIT 1`, accountId);
-      if (acctRows?.[0]?.billing_provider === 'SHOPIFY') {
-        return res.status(403).json({ code: 'SHOPIFY_BILLED', message: 'Compte facturé via Shopify : la facturation Stripe est désactivée. Gérez votre abonnement depuis l\'app Shopify.' });
-      }
-
-      const billingRows = await prisma.$queryRawUnsafe(`SELECT * FROM "Billing" WHERE accountid = $1 LIMIT 1`, accountId);
-      const billing = billingRows?.[0];
-      if (!billing) {
-        return res.status(400).json({ message: 'Veuillez renseigner vos informations de facturation avant de payer' });
-      }
-      const user = await prisma.$queryRawUnsafe(`
-        SELECT u.*, a.name as accountname FROM "User" u
-        JOIN "Account" a ON u.accountid = a.id WHERE u.accountid = $1 LIMIT 1
-      `, accountId);
-      const userEmail = user?.[0]?.email || req.user.email;
-
-      const customerAddress = billing ? {
-        line1: billing.addressline1,
-        line2: billing.addressline2,
-        city: billing.city,
-        postal_code: billing.postalcode,
-        country: billing.country || 'FR',
-      } : undefined;
-
-      let customerId = billing?.stripe_customer_id;
-      if (!customerId) {
-        const customer = await stripe.customers.create({
-          email: userEmail,
-          name: billing?.companyname || user?.[0]?.accountname,
-          address: customerAddress,
-          metadata: { accountId },
-        });
-        customerId = customer.id;
-        await prisma.$executeRawUnsafe(`
-          UPDATE "Billing" SET stripe_customer_id = $1, updatedat = NOW() WHERE accountid = $2
-        `, customerId, accountId);
-      } else if (customerAddress) {
-        // Customer existant : on rafraîchit l'adresse (sert à Stripe Tax pour
-        // déterminer la juridiction et le taux de TVA applicable).
-        try {
-          await stripe.customers.update(customerId, { address: customerAddress });
-        } catch (e) {
-          console.warn('[BILLING] customer address update failed:', e?.message || e);
-        }
-      }
-
-      // Pousse le numéro de TVA intracommunautaire sur le customer Stripe.
-      // Nécessaire pour l'autoliquidation B2B intra-UE (reverse charge) via
-      // Stripe Tax. Idempotent : on n'ajoute le tax_id que s'il est absent.
-      if (billing?.vatnumber) {
-        try {
-          const existingTaxIds = await stripe.customers.listTaxIds(customerId, { limit: 100 });
-          const alreadyPresent = (existingTaxIds?.data || []).some(
-            (t) => String(t.value || '').replace(/\s/g, '').toUpperCase() === String(billing.vatnumber).replace(/\s/g, '').toUpperCase()
-          );
-          if (!alreadyPresent) {
-            await stripe.customers.createTaxId(customerId, {
-              type: 'eu_vat',
-              value: String(billing.vatnumber).replace(/\s/g, '').toUpperCase(),
-            });
-          }
-        } catch (e) {
-          // Un numéro de TVA invalide ne doit pas bloquer le checkout :
-          // Stripe Tax collectera/validera de toute façon côté Checkout.
-          console.warn('[BILLING] tax_id push failed (non bloquant):', e?.message || e);
-        }
-      }
+      const { plan, successUrl, cancelUrl, returnUrl, checkoutMode, productTier, channelCount, addonIA } = req.body;
+      // Le mode embarqué est opt-in afin que la page existante reste compatible
+      // pendant un déploiement progressif front/back.
+      const embeddedCheckout = checkoutMode === 'embedded';
 
       let lineItems;
-      let subscriptionMetadata = { accountId };
+      const subscriptionMetadata = { accountId };
 
       if (productTier != null && channelCount != null) {
+        const includeAddon = addonIA === true || addonIA === 'true';
+        const products = Number(productTier);
+        const channels = Number(channelCount);
         // Configurateur : montant dynamique depuis la grille
-        const priceResult = getPriceFromConfigurator(Number(productTier), Number(channelCount), !!addonIA);
+        const priceResult = getPriceFromConfigurator(products, channels, includeAddon);
         if (!priceResult) {
           return res.status(400).json({ message: 'Configuration hors grille (produits 100–50000, 1–5 canaux)' });
         }
-        const planId = getPlanIdFromTier(productTier);
-        subscriptionMetadata.plan = planId;
-        subscriptionMetadata.addonIA = addonIA ? 'true' : 'false';
-        subscriptionMetadata.channelCount = String(channelCount); // pour webhook → Account.max_channels
-        const label = `FeedPlug — Jusqu'à ${productTier} produits, ${channelCount} canal${channelCount > 1 ? 'aux' : ''}${addonIA ? ' + Pack IA' : ''}`;
+        subscriptionMetadata.plan = getPlanIdFromTier(products);
+        subscriptionMetadata.addonIA = includeAddon ? 'true' : 'false';
+        subscriptionMetadata.channelCount = String(channels);
+        const label = `FeedPlug — Jusqu'à ${products} produits, ${channels} canal${channels > 1 ? 'aux' : ''}${includeAddon ? ' + Pack IA' : ''}`;
         lineItems = [{
           price_data: {
             currency: 'eur',
@@ -554,21 +554,32 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
       } else {
         // Legacy : plan fixe (STARTER / PROFESSIONAL / ENTERPRISE)
         const planKey = plan || 'STARTER';
-        const planConfig = PLANS[planKey] || PLANS.STARTER;
-        if (!planConfig.priceId) {
+        const planConfig = Object.hasOwn(PLANS, planKey) ? PLANS[planKey] : null;
+        if (!planConfig?.priceId) {
           return res.status(400).json({ message: `Plan ${planKey} non configuré (STRIPE_PRICE_${planKey}). Utilisez le configurateur (productTier, channelCount, addonIA).` });
         }
         subscriptionMetadata.plan = planKey;
         lineItems = [{ price: planConfig.priceId, quantity: 1 }];
       }
 
-      const session = await stripe.checkout.sessions.create({
-        customer: customerId,
+      const checkoutParams = {
         mode: 'subscription',
-        payment_method_types: ['card', 'sepa_debit'],
+        // Stripe sélectionne les moyens activés et éligibles dans le Dashboard.
+        // Forcer SEPA bloque aussi la carte si SEPA est indisponible en mode réel.
         line_items: lineItems,
-        success_url: successUrl || `${APP_URL}/dashboard?checkout=success`,
-        cancel_url: cancelUrl || `${APP_URL}/choose-plan?checkout=cancelled`,
+        ...(embeddedCheckout
+          ? {
+            ui_mode: 'embedded',
+            // Le checkout reste dans FeedPlug. Une return_url est toutefois
+            // nécessaire pour les moyens de paiement / authentifications qui
+            // imposent une redirection (3DS, certaines banques, etc.).
+            return_url: returnUrl || `${APP_URL}/dashboard?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+            redirect_on_completion: 'if_required',
+          }
+          : {
+            success_url: successUrl || `${APP_URL}/dashboard?checkout=success`,
+            cancel_url: cancelUrl || `${APP_URL}/choose-plan?checkout=cancelled`,
+          }),
         // Stripe Tax (TVA/TTC) — GATÉ par l'env STRIPE_TAX_ENABLED. Tant que Stripe
         // Tax n'est PAS activé dans le dashboard Stripe, on n'envoie PAS automatic_tax
         // (sinon le checkout casse : "Tax is not active"). OFF (défaut) = comportement
@@ -579,35 +590,127 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
           tax_id_collection: { enabled: true },
           customer_update: { address: 'auto', name: 'auto' },
         } : {}),
-        subscription_data: {
-          metadata: subscriptionMetadata,
-        },
+        subscription_data: { metadata: subscriptionMetadata },
         metadata: subscriptionMetadata,
+      };
+      const session = await createOrReuseStripeCheckout({
+        prisma, stripe, accountId, customerEmail: req.user.email, checkoutParams,
       });
 
-      res.json({ url: session.url, sessionId: session.id });
-    } catch (e) {
-      console.error('[BILLING] Stripe checkout error:', {
-        message: e.message,
-        type: e.type,
-        code: e.code,
-        param: e.param,
-        detail: e.detail,
-        stripeError: e.type ? {
-          type: e.type,
-          message: e.message,
-          code: e.code,
-          param: e.param,
-          detail: e.detail,
-          Decline_code: e.decline_code
-        } : undefined
+      if (embeddedCheckout && !session.client_secret) {
+        return res.status(500).json({ message: 'Stripe n’a pas retourné de secret de session embarquée' });
+      }
+
+      res.json({
+        sessionId: session.id,
+        ...(embeddedCheckout ? { clientSecret: session.client_secret } : { url: session.url }),
       });
-      res.status(500).json({ message: e.message || 'Erreur Stripe', code: e.code });
+    } catch (error) {
+      if (error instanceof StripeCheckoutError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
+      console.error('[BILLING] Stripe checkout error:', error.code || error.type || error.message);
+      return res.status(503).json({ message: 'Le paiement est momentanément indisponible. Réessayez dans quelques instants.' });
+    }
+  });
+
+  // POST a retention request before the customer reaches a cancellation action.
+  // Payment methods and invoices remain available in the Stripe portal.
+  app.post('/api/v1/billing/retention-request', authenticateToken, requireBillingOwner, async (req, res) => {
+    const normalized = normalizeRetentionRequest(req.body);
+    if (normalized.error) return res.status(400).json({ message: normalized.error });
+    try {
+      if (!stripe) return res.status(503).json({ message: 'Stripe non configuré' });
+      const prisma = getPrisma?.();
+      if (!getPrismaReady?.() || !prisma) return res.status(503).json({ message: 'Service non disponible' });
+      const accountId = req.user.accountId;
+      const billingRows = await prisma.$queryRawUnsafe(
+        'SELECT stripe_customer_id, stripe_subscription_id, billingemail FROM "Billing" WHERE accountid = $1 LIMIT 1', accountId
+      );
+      const billing = billingRows?.[0];
+      if (!billing?.stripe_customer_id || !billing?.stripe_subscription_id) {
+        return res.status(400).json({ message: 'Aucun abonnement actif à gérer.' });
+      }
+      const subscription = await stripe.subscriptions.retrieve(billing.stripe_subscription_id);
+      if (stripeId(subscription.customer) !== billing.stripe_customer_id || ['canceled', 'cancelled', 'incomplete_expired'].includes(String(subscription.status || '').toLowerCase())) {
+        return res.status(400).json({ message: 'Cet abonnement ne peut plus être modifié.' });
+      }
+      const { reason, connectorName, comment, action } = normalized.value;
+      if (action === 'pause') {
+        const requestId = require('crypto').randomUUID();
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO "SubscriptionRetentionRequest" (id, accountid, userid, stripesubscriptionid, reason, connectorname, comment, action, status, reviewstatus)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, 'pause', 'scheduled', 'pending')
+          ON CONFLICT (stripesubscriptionid) WHERE status IN ('scheduled', 'paused')
+          DO UPDATE SET reason = EXCLUDED.reason, connectorname = EXCLUDED.connectorname, comment = EXCLUDED.comment,
+            action = EXCLUDED.action, reviewstatus = 'pending', reviewedat = NULL, reviewedbyuserid = NULL, reviewdeadline = NULL, updatedat = NOW()
+        `, requestId, accountId, req.user.id || null, subscription.id, reason, connectorName, comment);
+        return res.json({
+          success: true,
+          action: 'review',
+          message: 'Votre demande de pause commerciale est transmise à FeedPlug. Nous vous confirmerons par email si le connecteur est retenu dans notre roadmap.',
+        });
+      }
+      const cancellationComment = [
+        'Résiliation FeedPlug',
+        connectorName ? `Connecteur : ${connectorName}` : null,
+        comment || null,
+      ].filter(Boolean).join(' · ').slice(0, 500);
+      const updated = await stripe.subscriptions.update(subscription.id, {
+        cancel_at_period_end: true,
+        cancellation_details: { feedback: stripeCancellationFeedback(reason), comment: cancellationComment || undefined },
+      });
+      const requestId = require('crypto').randomUUID();
+      try {
+        await prisma.$executeRawUnsafe(`
+          INSERT INTO "SubscriptionRetentionRequest" (id, accountid, userid, stripesubscriptionid, reason, connectorname, comment, action, status)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'scheduled')
+          ON CONFLICT (stripesubscriptionid) WHERE status IN ('scheduled', 'paused')
+          DO UPDATE SET reason = EXCLUDED.reason, connectorname = EXCLUDED.connectorname, comment = EXCLUDED.comment,
+            action = EXCLUDED.action, updatedat = NOW()
+        `, requestId, accountId, req.user.id || null, subscription.id, reason, connectorName, comment, action);
+      } catch (storageError) {
+        // Never leave a cancellation scheduled without the retention record that explains it.
+        await stripe.subscriptions.update(subscription.id, { cancel_at_period_end: false });
+        throw storageError;
+      }
+      const periodEnd = updated.cancel_at || subscriptionPeriod(updated).end;
+      const effectiveAt = periodEnd ? new Date(periodEnd * 1000).toISOString() : null;
+      // Prefer the billing contact: it is the party that receives invoices and
+      // must be able to prove the requested change. Fall back to the requester.
+      const recipient = String(billing.billingemail || req.user.email || '').trim();
+      if (recipient) {
+        // The billing change is already persisted on Stripe and in our database.
+        // Delivery failures must be observable but must not cancel that request.
+        Promise.resolve().then(() => sendRetentionConfirmation({
+          email: recipient,
+          firstName: req.user.firstName,
+          action,
+          effectiveAt,
+          connectorName,
+          locale: req.user.locale,
+        })).catch((emailError) => {
+          console.warn('Subscription retention confirmation email not sent:', emailError?.message || emailError);
+        });
+      } else {
+        console.warn('Subscription retention confirmation email skipped: missing recipient');
+      }
+      res.json({
+        success: true,
+        action,
+        effectiveAt,
+        message: action === 'pause'
+          ? 'Votre pause commerciale est programmée à la fin de la période en cours. Nous vous recontacterons pour le connecteur demandé.'
+          : 'La résiliation est programmée à la fin de la période en cours.',
+      });
+    } catch (e) {
+      console.error('Subscription retention request error:', e?.message || e);
+      res.status(500).json({ message: 'Impossible de mettre à jour votre abonnement. Réessayez dans quelques instants.' });
     }
   });
 
   // POST create Stripe Billing Portal session
-  app.post('/api/v1/billing/create-portal-session', authenticateToken, async (req, res) => {
+  app.post('/api/v1/billing/create-portal-session', authenticateToken, requireBillingOwner, async (req, res) => {
     try {
       if (!stripe) return res.status(503).json({ message: 'Stripe non configuré' });
       const prisma = getPrisma?.();
@@ -632,8 +735,20 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
         });
       }
 
+      // Le portail Stripe reste limité au paiement et aux factures. La résiliation
+      // passe par FeedPlug afin de recueillir le motif et de pouvoir proposer la
+      // pause commerciale lorsqu'un connecteur manque. Ne pas utiliser le portail
+      // par défaut : ses réglages peuvent autoriser une résiliation sans ce parcours.
+      const portalConfiguration = String(process.env.STRIPE_BILLING_PORTAL_CONFIGURATION_ID || '').trim();
+      if (!portalConfiguration) {
+        return res.status(503).json({
+          message: 'La gestion des factures est en cours de configuration. Réessayez dans quelques instants.',
+        });
+      }
+
       const session = await stripe.billingPortal.sessions.create({
         customer: customerId,
+        configuration: portalConfiguration,
         return_url: typeof returnUrl === 'string' && returnUrl.trim() ? returnUrl.trim() : `${APP_URL}/facturation`,
       });
 
@@ -648,318 +763,33 @@ function registerOnboardingBillingRoutes(app, { getPrisma, getPrismaReady, authe
 }
 
 // Webhook Stripe - doit être enregistré AVANT express.json() avec express.raw pour le body
-function registerStripeWebhook(app, { getPrisma, getPrismaReady }) {
-  const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-
+function registerStripeWebhook(app, {
+  getPrisma, getPrismaReady, stripe = createStripeClient(), webhookSecret = process.env.STRIPE_WEBHOOK_SECRET,
+}) {
   if (!stripe || !webhookSecret) {
     console.warn('Stripe webhook non configuré (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET)');
     return;
   }
 
   app.post('/api/v1/billing/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-    const sig = req.headers['stripe-signature'];
     let event;
     try {
-      event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
-    } catch (err) {
-      console.error('Webhook signature verification failed:', err.message);
-      return res.status(400).send(`Webhook Error: ${err.message}`);
-    }
-
-    const prisma = getPrisma?.();
-    const prismaReady = getPrismaReady?.();
-
-    function addDays(date, days) {
-      const next = new Date(date);
-      next.setDate(next.getDate() + days);
-      return next;
-    }
-
-    // Idempotence : trace les events déjà traités pour ignorer les redéliveries
-    // Stripe (retry / timeout). Si la table 033 n'est pas encore déployée, on
-    // continue sans dédup plutôt que de bloquer tous les webhooks.
-    let stripeEventStoreAvailable = true;
-
-    async function claimStripeEvent(eventId, eventType) {
-      if (!eventId || !prismaReady || !prisma || !stripeEventStoreAvailable) return true;
-      try {
-        const inserted = await prisma.$executeRawUnsafe(
-          `INSERT INTO stripe_webhook_events (id, type) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
-          eventId, eventType || null
-        );
-        return inserted > 0; // 0 => event déjà traité
-      } catch (e) {
-        if (e?.message && /stripe_webhook_events|42P01|does not exist/i.test(e.message)) {
-          console.warn('Stripe webhook: table d\'idempotence absente (migration 033 non appliquée?) — traitement sans dédup.');
-          stripeEventStoreAvailable = false;
-          return true;
-        }
-        throw e;
-      }
-    }
-
-    async function releaseStripeEvent(eventId) {
-      // Sur échec de traitement : retire la trace pour que le retry Stripe ré-exécute.
-      if (!eventId || !prismaReady || !prisma || !stripeEventStoreAvailable) return;
-      try {
-        await prisma.$executeRawUnsafe(`DELETE FROM stripe_webhook_events WHERE id = $1`, eventId);
-      } catch (e) {
-        console.error('Stripe webhook releaseStripeEvent error:', e?.message || e);
-      }
-    }
-
-    async function updateBillingSubscription(accountId, subscriptionId) {
-      if (!accountId) return;
-      if (!prismaReady || !prisma) {
-        throw new Error('Database not ready — Stripe webhook will be retried');
-      }
-      await prisma.$executeRawUnsafe(`
-        UPDATE "Billing" SET stripe_subscription_id = $1, updatedat = NOW() WHERE accountid = $2
-      `, subscriptionId || null, accountId);
-    }
-
-    async function getAccountBillingWindow(accountId) {
-      if (!accountId || !prismaReady || !prisma) return null;
-      try {
-        const rows = await prisma.$queryRawUnsafe(
-          `SELECT billingstatus, paymentgraceuntil FROM "Account" WHERE id = $1::text LIMIT 1`,
-          accountId
-        );
-        return rows?.[0] || null;
-      } catch (e) {
-        if (e?.message && /billingstatus|paymentgraceuntil|42703/i.test(e.message)) {
-          return null;
-        }
-        console.error('Webhook getAccountBillingWindow error:', e);
-        return null;
-      }
-    }
-
-    async function updateAccountBillingState(accountId, {
-      plan,
-      addonIA,
-      maxChannels,
-      trialEndsAt,
-      billingStatus,
-      paymentGraceUntil,
-    }) {
-      if (!accountId) return;
-      if (!prismaReady || !prisma) {
-        throw new Error('Database not ready — Stripe webhook will be retried');
-      }
-      const normalizedTrialEndsAt = trialEndsAt instanceof Date ? trialEndsAt : (trialEndsAt ? new Date(trialEndsAt) : null);
-      const normalizedPaymentGraceUntil = paymentGraceUntil instanceof Date ? paymentGraceUntil : (paymentGraceUntil ? new Date(paymentGraceUntil) : null);
-
-      try {
-        if (maxChannels !== undefined && maxChannels != null && !Number.isNaN(maxChannels)) {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, max_channels = $3, trialendsat = $4, billingstatus = $5, paymentgraceuntil = $6, updatedat = NOW()
-            WHERE id = $7
-          `, plan, addonIA, maxChannels, normalizedTrialEndsAt, billingStatus, normalizedPaymentGraceUntil, accountId);
-        } else if (maxChannels === null) {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, max_channels = NULL, trialendsat = $3, billingstatus = $4, paymentgraceuntil = $5, updatedat = NOW()
-            WHERE id = $6
-          `, plan, addonIA, normalizedTrialEndsAt, billingStatus, normalizedPaymentGraceUntil, accountId);
-        } else {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, trialendsat = $3, billingstatus = $4, paymentgraceuntil = $5, updatedat = NOW()
-            WHERE id = $6
-          `, plan, addonIA, normalizedTrialEndsAt, billingStatus, normalizedPaymentGraceUntil, accountId);
-        }
-      } catch (e) {
-        if (!e?.message || !/billingstatus|paymentgraceuntil|42703/i.test(e.message)) {
-          throw e;
-        }
-
-        if (maxChannels !== undefined && maxChannels != null && !Number.isNaN(maxChannels)) {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, max_channels = $3, trialendsat = $4, updatedat = NOW()
-            WHERE id = $5
-          `, plan, addonIA, maxChannels, normalizedTrialEndsAt, accountId);
-        } else if (maxChannels === null) {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, max_channels = NULL, trialendsat = $3, updatedat = NOW()
-            WHERE id = $4
-          `, plan, addonIA, normalizedTrialEndsAt, accountId);
-        } else {
-          await prisma.$executeRawUnsafe(`
-            UPDATE "Account"
-            SET plan = $1, addonia = $2, trialendsat = $3, updatedat = NOW()
-            WHERE id = $4
-          `, plan, addonIA, normalizedTrialEndsAt, accountId);
-        }
-      }
-    }
-
-    async function retrieveSubscriptionFromEventObject(object) {
-      if (!object) return null;
-      if (object.object === 'subscription') return object;
-      const subscriptionId = typeof object.subscription === 'string' ? object.subscription : object.subscription?.id;
-      if (!subscriptionId) return null;
-      // Une erreur de retrieve (Stripe indisponible) doit remonter : le webhook
-      // renverra 500 et Stripe redélivrera plutôt que de perdre la confirmation.
-      return await stripe.subscriptions.retrieve(subscriptionId);
-    }
-
-    async function applySubscriptionState(sub, options = {}) {
-      const accountId = sub.metadata?.accountId;
-      if (!accountId) {
-        console.warn('Stripe webhook: subscription sans accountId metadata, ignorée:', sub.id);
-        return;
-      }
-      if (!prismaReady || !prisma) {
-        throw new Error('Database not ready — Stripe webhook will be retried');
-      }
-
-      const plan = sub.metadata?.plan || 'STARTER';
-      const addonIA = sub.metadata?.addonIA === 'true';
-      const channelCountRaw = sub.metadata?.channelCount;
-      const maxChannels = channelCountRaw != null && channelCountRaw !== '' ? parseInt(channelCountRaw, 10) : undefined;
-      const status = String(sub.status || '').toLowerCase();
-      const inactiveStatuses = new Set(['canceled', 'cancelled', 'unpaid', 'past_due', 'paused', 'incomplete_expired']);
-      const isInactive = options.forceInactive || inactiveStatuses.has(status);
-      const graceUntil = options.graceUntil instanceof Date ? options.graceUntil : (options.graceUntil ? new Date(options.graceUntil) : null);
-      const paymentConfirmed = options.paymentConfirmed === true;
-      const paymentFailed = options.paymentFailed === true;
-
-      try {
-        if (isInactive) {
-          await updateAccountBillingState(accountId, {
-            plan: 'STARTER',
-            addonIA: false,
-            maxChannels: 5,
-            trialEndsAt: new Date(),
-            billingStatus: 'payment_failed',
-            paymentGraceUntil: null,
-          });
-          await updateBillingSubscription(accountId, null);
-          return;
-        }
-
-        if (paymentConfirmed) {
-          await updateAccountBillingState(accountId, {
-            plan,
-            addonIA,
-            maxChannels,
-            trialEndsAt: null,
-            billingStatus: 'active',
-            paymentGraceUntil: null,
-          });
-          await updateBillingSubscription(accountId, sub.id);
-          return;
-        }
-
-        if (graceUntil) {
-          await updateAccountBillingState(accountId, {
-            plan,
-            addonIA,
-            maxChannels,
-            trialEndsAt: graceUntil,
-            billingStatus: paymentFailed ? 'payment_failed' : 'pending',
-            paymentGraceUntil: graceUntil,
-          });
-          await updateBillingSubscription(accountId, sub.id);
-          return;
-        }
-
-        await updateBillingSubscription(accountId, sub.id);
-      } catch (e) {
-        // On relaie l'erreur : le handler renverra 500 et Stripe redélivrera
-        // l'event — l'état d'abonnement ne doit jamais être perdu silencieusement.
-        console.error('Stripe webhook applySubscriptionState error:', e?.message || e);
-        throw e;
-      }
-    }
-
-    const shouldProcessEvent = await claimStripeEvent(event.id, event.type);
-    if (!shouldProcessEvent) {
-      return res.json({ received: true, duplicate: true });
+      event = stripe.webhooks.constructEvent(req.body, req.headers['stripe-signature'], webhookSecret);
+    } catch (error) {
+      console.warn('Stripe webhook signature verification failed');
+      return res.status(400).send('Signature Stripe invalide');
     }
 
     try {
-      if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.updated') {
-        await applySubscriptionState(event.data.object, {});
-      }
-
-      if (event.type === 'checkout.session.completed') {
-        const session = event.data.object;
-        const subscription = await retrieveSubscriptionFromEventObject(session);
-        if (subscription) {
-          if (session.payment_status === 'paid') {
-            await applySubscriptionState(subscription, { paymentConfirmed: true });
-          } else {
-            await applySubscriptionState(subscription, { graceUntil: addDays(new Date(), SEPA_GRACE_DAYS) });
-          }
-        }
-      }
-
-      if (event.type === 'checkout.session.async_payment_succeeded') {
-        const session = event.data.object;
-        const subscription = await retrieveSubscriptionFromEventObject(session);
-        if (subscription) {
-          await applySubscriptionState(subscription, { paymentConfirmed: true });
-        }
-      }
-
-      if (event.type === 'checkout.session.async_payment_failed') {
-        const session = event.data.object;
-        const subscription = await retrieveSubscriptionFromEventObject(session);
-        if (subscription) {
-          const accountWindow = await getAccountBillingWindow(subscription.metadata?.accountId);
-          const currentGraceUntil = accountWindow?.paymentgraceuntil ? new Date(accountWindow.paymentgraceuntil) : addDays(new Date(), SEPA_GRACE_DAYS);
-          await applySubscriptionState(subscription, {
-            graceUntil: currentGraceUntil,
-            paymentFailed: true,
-          });
-        }
-      }
-
-      if (event.type === 'customer.subscription.deleted') {
-        await applySubscriptionState(event.data.object, { forceInactive: true });
-      }
-
-      if (event.type === 'invoice.paid') {
-        const invoice = event.data.object;
-        if (invoice.subscription) {
-          const subscription = await stripe.subscriptions.retrieve(invoice.subscription);
-          await applySubscriptionState(subscription, { paymentConfirmed: true });
-        }
-      }
-
-      if (event.type === 'invoice.payment_failed') {
-        const invoice = event.data.object;
-        if (invoice.subscription) {
-          const subscription = await stripe.subscriptions.retrieve(invoice.subscription);
-          const accountWindow = await getAccountBillingWindow(subscription.metadata?.accountId);
-          const currentStatus = String(accountWindow?.billingstatus || '').toLowerCase();
-          const currentGraceUntil = accountWindow?.paymentgraceuntil ? new Date(accountWindow.paymentgraceuntil) : null;
-          const graceStillActive = currentGraceUntil && currentGraceUntil.getTime() > Date.now();
-          if ((currentStatus === 'pending' || currentStatus === 'payment_failed') && graceStillActive) {
-            await applySubscriptionState(subscription, {
-              graceUntil: currentGraceUntil,
-              paymentFailed: true,
-            });
-          } else {
-            await applySubscriptionState(subscription, { forceInactive: true });
-          }
-        }
-      }
-
-      return res.json({ received: true });
-    } catch (processingError) {
-      await releaseStripeEvent(event.id);
-      console.error('Stripe webhook processing error:', processingError?.message || processingError);
+      const prisma = getPrisma?.();
+      if (!getPrismaReady?.() || !prisma) throw new Error('Database not ready');
+      const result = await processStripeBillingEvent(prisma, stripe, event);
+      return res.json({ received: true, ...result });
+    } catch (error) {
+      console.error('Stripe webhook processing error:', error.code || error.type || error.message);
       return res.status(500).json({ message: 'Webhook processing failed' });
     }
   });
 }
 
-// Note: le webhook a besoin de express.raw - on l'enregistrera séparément dans server-minimal
 module.exports = { registerOnboardingBillingRoutes, registerStripeWebhook, PLANS };

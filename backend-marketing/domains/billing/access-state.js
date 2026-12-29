@@ -7,7 +7,7 @@ const BILLING_EXEMPT_PREFIXES = Object.freeze([
 
 function normalizeBillingStatus(rawStatus) {
   const status = String(rawStatus || '').trim().toLowerCase();
-  if (status === 'pending' || status === 'active' || status === 'payment_failed') return status;
+  if (status === 'pending' || status === 'active' || status === 'payment_failed' || status === 'retention_pause') return status;
   return null;
 }
 

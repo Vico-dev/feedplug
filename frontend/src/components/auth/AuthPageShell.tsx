@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 
 type AuthPageShellProps = {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   description: string;
-  highlights: string[];
+  highlights?: string[];
   children: ReactNode;
 };
 
@@ -15,6 +15,20 @@ export default function AuthPageShell({
   highlights,
   children,
 }: AuthPageShellProps) {
+  if (!eyebrow || !highlights) {
+    return (
+      <main className="auth-workspace min-h-[calc(100dvh-84px)] bg-[var(--workspace-bg)] px-4 py-8 sm:px-6 sm:py-14">
+        <section aria-labelledby="auth-heading" className="mx-auto max-w-md rounded-xl border border-[var(--line)] bg-white p-5 sm:p-8">
+          <header className="mb-6">
+            <h1 id="auth-heading" className="text-[clamp(1.75rem,4vw,2.25rem)] leading-tight font-bold tracking-tight text-[var(--ink)]">{title}</h1>
+            {description && <p className="mt-1.5 text-sm leading-relaxed text-[var(--ink-3)]">{description}</p>}
+          </header>
+          {children}
+        </section>
+      </main>
+    );
+  }
+
   return (
     <>
       <style

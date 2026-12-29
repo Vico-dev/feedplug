@@ -464,6 +464,7 @@ function registerDeferredRoutesOnce() {
 }
 
 validateStartupConfiguration();
+require('./lib/stripe-release-config').validateLiveStripeConfiguration();
 
 // Fonction d'initialisation de Prisma
 const initPrisma = async () => {
@@ -485,6 +486,16 @@ const initPrisma = async () => {
 
     await prismaClient.$connect();
     await prismaClient.$queryRaw`SELECT 1 as test`;
+    if (IS_PRODUCTION && process.env.WORKER_ONLY !== '1') {
+      await assertTableExists(prismaClient, 'PendingRegistration', '084_auth_email_verification.sql');
+      await assertColumnsExist(prismaClient, 'User', ['emailverifiedat'], '084_auth_email_verification.sql');
+      await assertTableExists(prismaClient, 'stripe_webhook_events', '033_stripe_webhook_events.sql');
+      await assertColumnsExist(prismaClient, 'Billing', [
+        'stripe_checkout_attempt_id', 'stripe_checkout_fingerprint',
+        'stripe_checkout_session_id', 'stripe_checkout_started_at',
+      ], '085_stripe_checkout_state.sql');
+      await assertColumnsExist(prismaClient, 'SubscriptionRetentionRequest', ['reviewstatus'], '083_retention_review.sql');
+    }
 
     prisma = prismaClient;
     prismaReady = true;
@@ -5492,6 +5503,7 @@ registerAuthRoutes(app, {
   sendWelcomeEmail,
   sendPasswordResetEmail,
   isTokenRevoked,
+  jwtAccessSecret: EFFECTIVE_JWT_SECRET,
   jwtRefreshSecret: EFFECTIVE_JWT_REFRESH_SECRET,
   jwtVerifyOptions: JWT_VERIFY_OPTIONS,
 });
@@ -5996,6 +6008,11 @@ registerOnboardingBillingRoutes(app, {
   getPrisma: () => prisma,
   getPrismaReady: () => prismaReady,
   authenticateToken,
+});
+const { registerRetentionSchedulerRoutes } = require('./routes/retention-scheduler');
+registerRetentionSchedulerRoutes(app, {
+  getPrisma: () => prisma,
+  getPrismaReady: () => prismaReady,
 });
 
 // Gestion de l'arrêt propre du serveur

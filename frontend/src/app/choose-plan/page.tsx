@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { CHOOSE_PLAN_DRAFT_KEY, PLAN_SELECTION_KEY, parsePlanSelection } from "@/lib/plan-selection";
 import { apiClient } from "@/lib/api";
 import { ArrowRight, ArrowLeft } from "lucide-react";
 import { trackEvent } from "@/components/analytics/GoogleAnalytics";
@@ -15,25 +16,53 @@ import {
   ADDON_IA_PRICE_EUR,
   getPriceFromGrid,
   getProductTierLabel,
-  estimateTtc,
   type ProductTier,
   type ChannelCount,
 } from "@/config/pricing-grid-v2";
 
-/** Formate un montant EUR (avec décimales si non entier). */
-function formatEur(amount: number): string {
-  return new Intl.NumberFormat("fr-FR", {
-    style: "currency",
-    currency: "EUR",
-    minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
-}
-
-const CHOOSE_PLAN_DRAFT_KEY = "feedplug_choose_plan_draft_v1";
-
 /** Configuration mise en avant (« Recommandé ») — équivalent au plan Pro Shopify. */
 const RECOMMENDED_CONFIG = { productTier: 1000 as ProductTier, channelCount: 2 as ChannelCount };
+const STRIPE_PUBLISHABLE_KEY = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || "";
+
+type StripeEmbeddedCheckout = {
+  mount: (target: HTMLElement) => void;
+  destroy: () => void;
+};
+
+type StripeJs = {
+  initEmbeddedCheckout: (options: {
+    clientSecret: string;
+    onComplete: () => void;
+  }) => Promise<StripeEmbeddedCheckout>;
+};
+
+declare global {
+  interface Window {
+    Stripe?: (publishableKey: string) => StripeJs;
+  }
+}
+
+let stripeLoader: Promise<StripeJs> | null = null;
+
+/** Charge Stripe.js une seule fois, côté navigateur uniquement. */
+function loadStripeJs(): Promise<StripeJs> {
+  if (typeof window === "undefined") return Promise.reject(new Error("Stripe indisponible côté serveur"));
+  if (window.Stripe) return Promise.resolve(window.Stripe(STRIPE_PUBLISHABLE_KEY));
+  if (stripeLoader) return stripeLoader;
+
+  stripeLoader = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://js.stripe.com/v3/";
+    script.async = true;
+    script.onload = () => window.Stripe
+      ? resolve(window.Stripe(STRIPE_PUBLISHABLE_KEY))
+      : reject(new Error("Stripe.js n’a pas pu être initialisé"));
+    script.onerror = () => reject(new Error("Stripe.js n’a pas pu être chargé"));
+    document.head.appendChild(script);
+  });
+
+  return stripeLoader;
+}
 
 /**
  * Cartes packagées lisibles pour ancrer le choix. Le configurateur reste
@@ -73,15 +102,55 @@ function ReassuranceBar() {
         color: "var(--ink-3)",
       }}
     >
-      <span style={{ fontWeight: 600, color: "#0a0a0a" }}>14 jours d&apos;essai gratuit</span>
+      <span style={{ fontWeight: 600, color: "#0a0a0a" }}>Abonnement pour exporter et diffuser</span>
       <span style={{ opacity: 0.5 }}>·</span>
       <span>Sans engagement</span>
       <span style={{ opacity: 0.5 }}>·</span>
       <span>Résiliable en 1 clic depuis votre espace</span>
       <span style={{ opacity: 0.5 }}>·</span>
-      <span>Sans carte bancaire</span>
+      <span>Paiement sécurisé par Stripe</span>
     </div>
   );
+}
+
+function EmbeddedCheckout({
+  clientSecret,
+  onComplete,
+  onError,
+}: {
+  clientSecret: string;
+  onComplete: () => void;
+  onError: (message: string) => void;
+}) {
+  const mountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    let checkout: StripeEmbeddedCheckout | null = null;
+
+    const mount = async () => {
+      if (!STRIPE_PUBLISHABLE_KEY) {
+        onError("Le paiement embarqué n’est pas configuré. Contactez le support.");
+        return;
+      }
+      const stripe = await loadStripeJs();
+      if (!stripe || !active || !mountRef.current) return;
+
+      checkout = await stripe.initEmbeddedCheckout({
+        clientSecret,
+        onComplete,
+      });
+      if (active && mountRef.current) checkout.mount(mountRef.current);
+    };
+
+    mount().catch(() => onError("Impossible de charger le paiement sécurisé. Réessayez dans un instant."));
+    return () => {
+      active = false;
+      checkout?.destroy();
+    };
+  }, [clientSecret, onComplete, onError]);
+
+  return <div ref={mountRef} aria-label="Paiement sécurisé Stripe" />;
 }
 
 type BillingFormState = {
@@ -130,8 +199,12 @@ export default function ChoosePlanPage() {
   const [channelCount, setChannelCount] = useState<ChannelCount>(2);
   const [addonIA, setAddonIA] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const hasLocalSelection = useRef(false);
+  const selectionChanged = useRef(false);
   const [error, setError] = useState("");
   const [infoMessage, setInfoMessage] = useState("");
+  const [checkoutClientSecret, setCheckoutClientSecret] = useState<string | null>(null);
   const [billing, setBilling] = useState({
     companyName: "",
     siret: "",
@@ -163,18 +236,12 @@ export default function ChoosePlanPage() {
   const basePrice = useMemo(() => getPriceFromGrid(productTier, channelCount), [productTier, channelCount]);
   const totalPrice = basePrice != null ? basePrice + (addonIA ? ADDON_IA_PRICE_EUR : 0) : null;
   const isWithinGrid = totalPrice != null;
-  // Estimation TTC indicative selon le pays de facturation (Stripe Tax fait foi).
-  const taxEstimate = useMemo(
-    () => (totalPrice != null ? estimateTtc(totalPrice, billing.country) : null),
-    [totalPrice, billing.country]
-  );
-  const vatPercentLabel = taxEstimate ? `${Math.round(taxEstimate.rate * 100)} %` : "";
-
   const isRecommendedConfig =
     productTier === RECOMMENDED_CONFIG.productTier && channelCount === RECOMMENDED_CONFIG.channelCount;
 
   /** Applique une carte packagée au configurateur (sans quitter le flux Stripe). */
   const applyPreset = useCallback((preset: (typeof PLAN_PRESETS)[number]) => {
+    selectionChanged.current = true;
     setProductTier(preset.productTier);
     setChannelCount(preset.channelCount);
     setAddonIA(preset.addonIA);
@@ -184,9 +251,10 @@ export default function ChoosePlanPage() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
-      const raw = window.sessionStorage.getItem(CHOOSE_PLAN_DRAFT_KEY);
+      const raw = window.sessionStorage.getItem(CHOOSE_PLAN_DRAFT_KEY) || window.sessionStorage.getItem(PLAN_SELECTION_KEY);
       if (!raw) return;
       const draft = JSON.parse(raw) as Partial<ChoosePlanDraft>;
+      hasLocalSelection.current = parsePlanSelection(draft) !== null;
       if (draft.step === 1 || draft.step === 2 || draft.step === 3) {
         setStep(draft.step);
       }
@@ -204,6 +272,8 @@ export default function ChoosePlanPage() {
       }
     } catch {
       // Ignorer un brouillon corrompu
+    } finally {
+      setDraftReady(true);
     }
   }, []);
 
@@ -217,6 +287,7 @@ export default function ChoosePlanPage() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (!draftReady) return;
     const draft: ChoosePlanDraft = {
       step,
       productTier,
@@ -224,8 +295,10 @@ export default function ChoosePlanPage() {
       addonIA,
       billing,
     };
-    window.sessionStorage.setItem(CHOOSE_PLAN_DRAFT_KEY, JSON.stringify(draft));
-  }, [step, productTier, channelCount, addonIA, billing]);
+    try {
+      window.sessionStorage.setItem(CHOOSE_PLAN_DRAFT_KEY, JSON.stringify(draft));
+    } catch { /* Stockage privé indisponible. */ }
+  }, [step, productTier, channelCount, addonIA, billing, draftReady]);
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -239,12 +312,20 @@ export default function ChoosePlanPage() {
     let cancelled = false;
     (async () => {
       try {
-        const [billingResponse, companyInfoResponse] = await Promise.all([
+        const [billingResponse, companyInfoResponse, progressResponse] = await Promise.all([
           apiClient.get<BillingFormState | null>("/billing").catch(() => ({ data: null })),
           apiClient.get<CompanyInfoResponse>("/account/company-info").catch(() => ({ data: null })),
+          apiClient.get<{ collectedData?: { planSelection?: unknown } }>("/onboarding/progress").catch(() => ({ data: null })),
         ]);
         if (cancelled) return;
 
+        const savedSelection = parsePlanSelection(progressResponse.data?.collectedData?.planSelection);
+        if (savedSelection && !hasLocalSelection.current && !selectionChanged.current) {
+          setProductTier(savedSelection.productTier);
+          setChannelCount(savedSelection.channelCount);
+          setAddonIA(savedSelection.addonIA);
+          hasLocalSelection.current = true;
+        }
         const billingData = billingResponse.data;
         if (billingData) {
           mergeBillingState(billingData);
@@ -310,37 +391,56 @@ export default function ChoosePlanPage() {
     setLoading(true);
     try {
       const appUrl = typeof window !== "undefined" ? window.location.origin : "";
-      const successPath = appendShopifyEmbeddedParams(
-        buildLocalizedPath("/dashboard?checkout=success", localePrefix),
+      const returnPath = appendShopifyEmbeddedParams(
+        buildLocalizedPath("/dashboard?checkout=success&session_id={CHECKOUT_SESSION_ID}", localePrefix),
         locationSearch
       );
+      const embedded = Boolean(STRIPE_PUBLISHABLE_KEY);
       const cancelPath = appendShopifyEmbeddedParams(
         buildLocalizedPath("/choose-plan?checkout=cancelled", localePrefix),
         locationSearch
       );
-      const res = await apiClient.post<{ url: string }>("/billing/create-checkout-session", {
+      const res = await apiClient.post<{ clientSecret?: string; url?: string }>("/billing/create-checkout-session", {
         productTier,
         channelCount,
         addonIA,
-        successUrl: `${appUrl}${successPath}`,
-        cancelUrl: `${appUrl}${cancelPath}`,
+        ...(embedded
+          ? { checkoutMode: "embedded", returnUrl: `${appUrl}${returnPath}` }
+          : { successUrl: `${appUrl}${returnPath}`, cancelUrl: `${appUrl}${cancelPath}` }),
       });
-      if (res.data?.url) {
+      if ((embedded && res.data?.clientSecret) || (!embedded && res.data?.url)) {
         trackEvent("begin_checkout", {
           currency: "EUR",
           value: totalPrice,
           items: `${productTier}_${channelCount}ch${addonIA ? "_ia" : ""}`,
         });
-        window.location.href = res.data.url;
+        if (embedded && res.data.clientSecret) {
+          setCheckoutClientSecret(res.data.clientSecret);
+        } else if (res.data.url) {
+          window.location.assign(res.data.url);
+        }
       } else {
         setError("Impossible de créer la session de paiement");
       }
     } catch (err: unknown) {
-      setError((err as { response?: { data?: { message?: string } } })?.response?.data?.message || "Erreur Stripe");
+      setError((err as { response?: { data?: { message?: string } } })?.response?.data?.message || (err && typeof err === "object" && "message" in err && typeof err.message === "string" ? err.message : "Impossible d’ouvrir le paiement. Réessayez dans quelques instants."));
     } finally {
       setLoading(false);
     }
   };
+
+  const handleEmbeddedCheckoutComplete = useCallback(() => {
+    const successPath = appendShopifyEmbeddedParams(
+      buildLocalizedPath("/dashboard?checkout=success", localePrefix),
+      locationSearch
+    );
+    router.replace(successPath);
+  }, [localePrefix, locationSearch, router]);
+
+  const handleEmbeddedCheckoutError = useCallback((message: string) => {
+    setError(message);
+    setCheckoutClientSecret(null);
+  }, []);
 
   if (authLoading || !isAuthenticated) {
     return (
@@ -354,8 +454,8 @@ export default function ChoosePlanPage() {
   const labelStyle = { display: "block", fontSize: "14px", fontWeight: "500", marginBottom: "6px" };
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "#ffffff", padding: "24px" }}>
-      <div style={{ maxWidth: "560px", width: "100%" }}>
+    <main className="grid min-h-dvh place-items-center bg-[var(--workspace-bg)] px-4 py-6 sm:px-6">
+      <div className="w-full max-w-[560px] rounded-xl border border-[var(--line)] bg-white p-4 sm:p-6">
         <div style={{ display: "flex", gap: "8px", marginBottom: "32px" }}>
           {[1, 2, 3].map((s) => (
             <div
@@ -364,7 +464,7 @@ export default function ChoosePlanPage() {
                 flex: 1,
                 height: "4px",
                 borderRadius: "2px",
-                backgroundColor: step >= s ? "#0a0a0a" : "var(--line)",
+                backgroundColor: step >= s ? "var(--accent-2)" : "var(--line)",
               }}
             />
           ))}
@@ -378,7 +478,9 @@ export default function ChoosePlanPage() {
         <p style={{ fontSize: "15px", color: "var(--ink-3)", marginBottom: "24px" }}>
           {step === 1 && "Produits × canaux + option Pack IA — même grille que sur feedplug.com/tarifs."}
           {step === 2 && "L'essentiel pour votre facture — Stripe collecte et corrige le reste au paiement."}
-          {step === 3 && "Vous allez être redirigé vers Stripe pour payer par carte bancaire ou prélèvement SEPA."}
+          {step === 3 && (checkoutClientSecret
+            ? "Finalisez votre paiement sans quitter FeedPlug."
+            : "Paiement sécurisé via Stripe, directement dans FeedPlug.")}
         </p>
 
         {error && (
@@ -519,7 +621,7 @@ export default function ChoosePlanPage() {
                   <button
                     key={tier}
                     type="button"
-                    onClick={() => setProductTier(tier)}
+                    onClick={() => { selectionChanged.current = true; setProductTier(tier); }}
                     style={{
                       padding: "10px 16px",
                       border: `2px solid ${productTier === tier ? "#0a0a0a" : "var(--line)"}`,
@@ -543,7 +645,7 @@ export default function ChoosePlanPage() {
                   <button
                     key={n}
                     type="button"
-                    onClick={() => setChannelCount(n)}
+                    onClick={() => { selectionChanged.current = true; setChannelCount(n); }}
                     style={{
                       padding: "10px 18px",
                       border: `2px solid ${channelCount === n ? "#0a0a0a" : "var(--line)"}`,
@@ -568,7 +670,7 @@ export default function ChoosePlanPage() {
                 <input
                   type="checkbox"
                   checked={addonIA}
-                  onChange={(e) => setAddonIA(e.target.checked)}
+                  onChange={(e) => { selectionChanged.current = true; setAddonIA(e.target.checked); }}
                   style={{ width: "18px", height: "18px" }}
                 />
                 <span style={{ fontSize: "15px", color: "#0a0a0a" }}>
@@ -609,17 +711,12 @@ export default function ChoosePlanPage() {
                 <div style={{ fontSize: "28px", fontWeight: "700" }}>
                   {totalPrice} € <span style={{ fontSize: "14px", fontWeight: "400", opacity: 0.9 }}>HT / mois</span>
                 </div>
-                {taxEstimate && (
-                  <div style={{ fontSize: "13px", opacity: 0.9, marginTop: "4px" }}>
-                    Soit {formatEur(taxEstimate.ttcEur)} TTC / mois ({formatEur(taxEstimate.vatEur)} de TVA {vatPercentLabel})
-                  </div>
-                )}
                 <div style={{ fontSize: "13px", opacity: 0.85, marginTop: "4px" }}>
                   Jusqu&apos;à {getProductTierLabel(productTier)} produits · {channelCount} canal{channelCount > 1 ? "aux" : ""}
                   {addonIA && " · Pack IA inclus"}
                 </div>
                 <div style={{ fontSize: "11px", opacity: 0.7, marginTop: "6px" }}>
-                  TVA estimée pour la France. Le montant exact (autoliquidation B2B intra-UE incluse) est calculé par Stripe au paiement.
+                  Prix hors taxes. La TVA applicable ou l&apos;autoliquidation B2B est calculée par Stripe au paiement.
                 </div>
               </div>
             )}
@@ -633,7 +730,7 @@ export default function ChoosePlanPage() {
                   alignItems: "center",
                   gap: "8px",
                   padding: "12px 24px",
-                  backgroundColor: "#0a0a0a",
+                  backgroundColor: "var(--accent-2)",
                   color: "white",
                   border: "none",
                   borderRadius: "8px",
@@ -707,12 +804,12 @@ export default function ChoosePlanPage() {
                 </div>
               </details>
             </div>
-            <div style={{ marginTop: "24px", display: "flex", justifyContent: "space-between" }}>
+            <div style={{ marginTop: "24px", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
               <button type="button" onClick={() => setStep(1)} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "transparent", color: "var(--ink-3)", border: "1px solid var(--line)", borderRadius: "8px", fontSize: "14px", cursor: "pointer" }}>
                 <ArrowLeft style={{ width: "16px", height: "16px" }} />
                 Retour
               </button>
-              <button type="submit" disabled={loading} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "#0a0a0a", color: "white", border: "none", borderRadius: "8px", fontSize: "14px", fontWeight: "500", cursor: loading ? "not-allowed" : "pointer" }}>
+              <button type="submit" disabled={loading} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "var(--accent-2)", color: "white", border: "none", borderRadius: "8px", fontSize: "14px", fontWeight: "500", cursor: loading ? "not-allowed" : "pointer" }}>
                 {loading ? "Enregistrement..." : "Continuer"}
                 <ArrowRight style={{ width: "16px", height: "16px" }} />
               </button>
@@ -728,21 +825,23 @@ export default function ChoosePlanPage() {
                 {totalPrice} € HT / mois — Jusqu&apos;à {getProductTierLabel(productTier)} produits · {channelCount} canal{channelCount > 1 ? "aux" : ""}
                 {addonIA && " · Pack IA"}
               </div>
-              {taxEstimate && (
-                <div style={{ fontSize: "14px", color: "#0a0a0a", marginBottom: "4px" }}>
-                  Soit {formatEur(taxEstimate.ttcEur)} TTC / mois{" "}
-                  <span style={{ color: "var(--ink-3)" }}>
-                    (TVA {vatPercentLabel} estimée — montant exact calculé par Stripe au paiement)
-                  </span>
-                </div>
-              )}
-              <div style={{ fontSize: "14px", color: "var(--ink-3)" }}>Paiement sécurisé par carte bancaire ou prélèvement SEPA via Stripe</div>
+              <div style={{ fontSize: "14px", color: "var(--ink-3)", marginBottom: "4px" }}>
+                Prix hors taxes. TVA applicable ou autoliquidation B2B calculée par Stripe au paiement.
+              </div>
+              <div style={{ fontSize: "14px", color: "var(--ink-3)" }}>Les moyens de paiement disponibles sont proposés par Stripe.</div>
               <div style={{ fontSize: "13px", color: "var(--ink-3)", marginTop: "8px" }}>
-                En cas de prélèvement SEPA, l&apos;accès reste ouvert pendant 10 jours le temps de confirmer l&apos;encaissement.
+                En cas de paiement différé, la préparation reste accessible pendant 10 jours. La diffusion s’active après confirmation de l’encaissement.
               </div>
             </div>
             <ReassuranceBar />
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
+            {checkoutClientSecret ? (
+              <EmbeddedCheckout
+                clientSecret={checkoutClientSecret}
+                onComplete={handleEmbeddedCheckoutComplete}
+                onError={handleEmbeddedCheckoutError}
+              />
+            ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "space-between" }}>
               <button type="button" onClick={() => setStep(2)} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "transparent", color: "var(--ink-3)", border: "1px solid var(--line)", borderRadius: "8px", fontSize: "14px", cursor: "pointer" }}>
                 <ArrowLeft style={{ width: "16px", height: "16px" }} />
                 Retour
@@ -751,15 +850,16 @@ export default function ChoosePlanPage() {
                 type="button"
                 onClick={handlePay}
                 disabled={loading}
-                style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "#0a0a0a", color: "white", border: "none", borderRadius: "8px", fontSize: "14px", fontWeight: "500", cursor: loading ? "not-allowed" : "pointer" }}
+                style={{ display: "flex", alignItems: "center", gap: "8px", padding: "12px 24px", backgroundColor: "var(--accent-2)", color: "white", border: "none", borderRadius: "8px", fontSize: "14px", fontWeight: "500", cursor: loading ? "not-allowed" : "pointer" }}
               >
-                {loading ? "Redirection..." : "Payer avec Stripe"}
+                {loading ? "Préparation..." : "Continuer vers le paiement"}
                 <ArrowRight style={{ width: "16px", height: "16px" }} />
               </button>
             </div>
+            )}
           </>
         )}
       </div>
-    </div>
+    </main>
   );
 }

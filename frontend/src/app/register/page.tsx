@@ -1,32 +1,31 @@
 "use client";
 
-import { Suspense, useEffect, useState } from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { useLocale, useTranslations } from 'next-intl';
+import { authMessage, isGooglePasswordConflict } from '@/lib/auth-message';
 import { useAuth } from '@/hooks/use-auth';
 import { Eye, EyeOff, Mail, Lock, User, ArrowRight } from 'lucide-react';
 import GoogleAuth from '@/components/auth/google-auth';
 import { hasGoogleAuth } from '@/lib/google-auth';
 import TurnstileWidget from '@/components/auth/turnstile-widget';
 import AuthPageShell from '@/components/auth/AuthPageShell';
+import { Button } from '@/components/ui/button';
 import { trackEvent } from '@/components/analytics/GoogleAnalytics';
-import { buildLocalizedPath, getLocalePrefixFromPathname } from '@/lib/locale-navigation';
+import { buildLocalizedPath, getLocalePrefixForLocale } from '@/lib/locale-navigation';
+import { planSelectionFromSearch, rememberPlanSelection, saveAccountPlanSelection } from '@/lib/plan-selection';
+import { ADDON_IA_PRICE_EUR, getPriceFromGrid } from '@/config/pricing-grid-v2';
 import { appendShopifyEmbeddedParams } from '@/lib/shopify-navigation';
 
 const MIN_PASSWORD_LENGTH = 8;
 
 /** Règles mot de passe alignées avec le backend (majuscule + chiffre). */
-function validatePassword(pwd: string): { ok: boolean; message?: string } {
-  if (pwd.length < MIN_PASSWORD_LENGTH) {
-    return { ok: false, message: `Le mot de passe doit contenir au moins ${MIN_PASSWORD_LENGTH} caractères` };
-  }
-  if (!/[A-Z]/.test(pwd)) {
-    return { ok: false, message: 'Le mot de passe doit contenir au moins une majuscule' };
-  }
-  if (!/[0-9]/.test(pwd)) {
-    return { ok: false, message: 'Le mot de passe doit contenir au moins un chiffre' };
-  }
-  return { ok: true };
+function passwordError(pwd: string) {
+  if (pwd.length < MIN_PASSWORD_LENGTH) return 'passwordTooShort';
+  if (!/[A-Z]/.test(pwd)) return 'passwordUppercase';
+  if (!/[0-9]/.test(pwd)) return 'passwordNumber';
+  return null;
 }
 
 function parseName(fullName: string): { firstName: string; lastName: string } {
@@ -39,50 +38,45 @@ function parseName(fullName: string): { firstName: string; lastName: string } {
   };
 }
 
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === 'string') return error;
-  if (
-    error &&
-    typeof error === 'object' &&
-    'response' in error &&
-    error.response &&
-    typeof error.response === 'object' &&
-    'data' in error.response &&
-    error.response.data &&
-    typeof error.response.data === 'object' &&
-    'message' in error.response.data
-  ) {
-    const message = error.response.data.message;
-    return Array.isArray(message) ? message.join(' ') : String(message);
-  }
-  return fallback;
-}
-
-function isGoogleConflictMessage(message: string): boolean {
-  const normalized = message.toLowerCase();
-  return normalized.includes('un compte existe déjà avec cet email') && normalized.includes('mot de passe');
-}
-
 function RegisterPageContent() {
+  const locale = useLocale();
+  const t = useTranslations('b2bAuth.register');
+  const common = useTranslations('b2bAuth.common');
+  const errors = useTranslations('b2bAuth.errors');
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => (searchParams.get('email') || '').trim());
   const [companyWebsite, setCompanyWebsite] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [error, setError] = useState('');
+  const [googleConflict, setGoogleConflict] = useState(false);
+  const [verificationToken, setVerificationToken] = useState<string | null>(null);
+  const [emailSentTo, setEmailSentTo] = useState('');
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaVersion, setCaptchaVersion] = useState(0);
   const [formStartedAt] = useState(() => Date.now());
-  
-  const { register, loginWithGoogle } = useAuth();
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const localePrefix = getLocalePrefixFromPathname(pathname);
+
+  const { register, verifyEmail, loginWithGoogle } = useAuth();
+  const isConfirming = verificationToken !== null;
+  const selectedPlan = useMemo(() => planSelectionFromSearch(searchParams), [searchParams]);
+  useEffect(() => {
+    if (selectedPlan) rememberPlanSelection(selectedPlan);
+  }, [selectedPlan]);
+  const saveSelectedPlan = async () => {
+    if (!selectedPlan) return;
+    rememberPlanSelection(selectedPlan);
+    // La création du compte reste réussie si la sauvegarde réseau échoue.
+    // Le brouillon de session permet alors de retrouver le choix à la souscription.
+    await saveAccountPlanSelection(selectedPlan).catch(() => {});
+  };
+  const localePrefix = getLocalePrefixForLocale(locale);
   const turnstileSiteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '';
-  const captchaEnabled = turnstileSiteKey.length > 0;
+  const captchaEnabled = turnstileSiteKey.length > 0 && !isConfirming;
+  const submitDisabled = isLoading || (captchaEnabled && !captchaToken);
   const onboardingHref = appendShopifyEmbeddedParams(buildLocalizedPath('/onboarding', localePrefix), searchParams);
   const loginHref = appendShopifyEmbeddedParams(buildLocalizedPath('/login', localePrefix), searchParams);
   const forgotPasswordHref = appendShopifyEmbeddedParams(buildLocalizedPath('/forgot-password', localePrefix), searchParams);
@@ -92,11 +86,19 @@ function RegisterPageContent() {
     : "https://app.feedplug.com";
 
   useEffect(() => {
-    const prefilledEmail = (searchParams.get('email') || '').trim();
-    if (prefilledEmail && !email) {
-      setEmail(prefilledEmail);
-    }
-  }, [searchParams, email]);
+    const readConfirmationLink = () => {
+      const token = new URLSearchParams(window.location.hash.slice(1)).get('confirmation');
+      if (token === null) return;
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+      queueMicrotask(() => {
+        setError('');
+        setVerificationToken(token);
+      });
+    };
+    readConfirmationLink();
+    window.addEventListener('hashchange', readConfirmationLink);
+    return () => window.removeEventListener('hashchange', readConfirmationLink);
+  }, []);
 
   const redirectToOnboarding = () => {
     if (typeof window === "undefined") {
@@ -116,41 +118,46 @@ function RegisterPageContent() {
     e.preventDefault();
     setIsLoading(true);
     setError('');
-
-    const pwdCheck = validatePassword(password);
-    if (!pwdCheck.ok) {
-      setError(pwdCheck.message || 'Mot de passe invalide');
-      setIsLoading(false);
-      return;
-    }
-    if (captchaEnabled && !captchaToken) {
-      setError('Merci de valider le captcha avant de créer le compte');
-      setIsLoading(false);
-      return;
-    }
-
-    const { firstName, lastName } = parseName(name);
-    const accountName = `${firstName} ${lastName}`.trim() || 'Mon entreprise';
+    setGoogleConflict(false);
 
     try {
+      if (isConfirming) {
+        const policyError = passwordError(password);
+        if (policyError) {
+          setError(errors(policyError, { min: MIN_PASSWORD_LENGTH }));
+          return;
+        }
+        const { firstName, lastName } = parseName(name);
+        const accountName = name.trim() || t('companyFallback');
+        await verifyEmail({ token: verificationToken, locale, password, firstName, lastName, accountName });
+        trackEvent('sign_up', {
+          method: 'email',
+          source: searchParams.get('source') || 'direct',
+        });
+        await saveSelectedPlan();
+        redirectToOnboarding();
+        return;
+      }
+      if (captchaEnabled && !captchaToken) {
+        setError(errors('captchaRequired'));
+        return;
+      }
       await register({
         email,
-        password,
-        firstName,
-        lastName,
-        accountName,
+        locale,
         captchaToken: captchaToken || undefined,
         companyWebsite,
-        formStartedAt
+        formStartedAt,
+        planSelection: selectedPlan || undefined,
       });
-      trackEvent('sign_up', {
-        method: 'email',
-        source: searchParams.get('source') || 'direct',
-      });
-      redirectToOnboarding();
+      setEmailSentTo(email.trim());
     } catch (error: unknown) {
-      setError(getErrorMessage(error, 'Une erreur est survenue lors de l\'inscription'));
+      setError(authMessage(error, isConfirming ? 'confirm' : 'register', locale, errors));
     } finally {
+      if (captchaEnabled) {
+        setCaptchaToken(null);
+        setCaptchaVersion(version => version + 1);
+      }
       setIsLoading(false);
     }
   };
@@ -158,11 +165,14 @@ function RegisterPageContent() {
   const handleGoogleSuccess = async (credential: string) => {
     setIsGoogleLoading(true);
     setError('');
+    setGoogleConflict(false);
     try {
       await loginWithGoogle(credential);
+      await saveSelectedPlan();
       redirectToOnboarding();
     } catch (error: unknown) {
-      setError(getErrorMessage(error, 'Erreur lors de la connexion avec Google'));
+      setGoogleConflict(isGooglePasswordConflict(error));
+      setError(authMessage(error, 'google', locale, errors));
     } finally {
       setIsGoogleLoading(false);
     }
@@ -170,53 +180,43 @@ function RegisterPageContent() {
 
   return (
     <AuthPageShell
-      eyebrow="Essai gratuit"
-      title="Créez votre compte FeedPlug"
-      description="Ouvrez un essai, connectez une source et posez votre première base catalogue sans bricoler votre stack."
-      highlights={[
-        "30 jours d’essai gratuit sans carte bancaire.",
-        "Connexion email ou Google selon votre mode de création de compte.",
-        "Le parcours ouvre ensuite directement sur l’onboarding FeedPlug.",
-      ]}
+      title={t(isConfirming ? 'confirmationTitle' : 'title')}
+      description={t(isConfirming ? 'confirmationDescription' : 'description')}
     >
       <div style={{
         width: '100%',
         maxWidth: '420px',
         margin: '0 auto',
       }}>
-        <div style={{ marginBottom: '32px', textAlign: 'center' }}>
-          <h1 style={{
-            fontSize: '28px',
-            fontWeight: '400',
-            color: '#0a0a0a',
-            marginBottom: '8px'
-          }}>Créer un compte</h1>
-          <p style={{
-            fontSize: '16px',
-            color: 'var(--ink-3)'
-          }}>
-            30 jours d&apos;essai gratuit, sans carte bancaire
-          </p>
-        </div>
+        {selectedPlan && (
+          <div style={{ padding: '16px', marginBottom: '24px', border: '1px solid var(--line)', borderRadius: '8px', fontSize: '14px' }}>
+            <strong>{t('savedPlan')}</strong>
+            <p style={{ margin: '8px 0' }}>
+              {t('planDetails', {
+                products: selectedPlan.productTier.toLocaleString(locale === 'fr' ? 'fr-FR' : locale),
+                channels: selectedPlan.channelCount,
+                ai: t(selectedPlan.addonIA ? 'planWithAi' : 'planWithoutAi'),
+              })}
+            </p>
+            <p style={{ margin: 0 }}>
+              {t('planPrice', { price: (getPriceFromGrid(selectedPlan.productTier, selectedPlan.channelCount) ?? 0) + (selectedPlan.addonIA ? ADDON_IA_PRICE_EUR : 0) })}
+            </p>
+          </div>
+        )}
 
-        {hasGoogleAuth && (
-          <>
-            <GoogleAuth
-              onSuccess={handleGoogleSuccess}
-              onError={setError}
-              isLoading={isGoogleLoading}
-            />
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              margin: '24px 0',
-              gap: '16px'
-            }}>
-              <div style={{ flex: 1, height: '1px', backgroundColor: 'var(--line)' }} />
-              <span style={{ fontSize: '14px', color: 'var(--ink-4)', fontWeight: '500' }}>ou</span>
-              <div style={{ flex: 1, height: '1px', backgroundColor: 'var(--line)' }} />
-            </div>
-          </>
+        {hasGoogleAuth && !isConfirming && !emailSentTo && (
+          <GoogleAuth
+            onSuccess={handleGoogleSuccess}
+            onError={setError}
+            isLoading={isGoogleLoading}
+          />
+        )}
+
+        {emailSentTo && !isConfirming && (
+          <p role="status" style={{ padding: '12px', marginBottom: '20px', border: '1px solid var(--line)' }}>
+            {t.rich('emailSent', { email: emailSentTo, address: chunks => <strong>{chunks}</strong> })}{' '}
+            {t('checkSpam')}
+          </p>
         )}
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -239,7 +239,7 @@ function RegisterPageContent() {
             }}
           />
           {error && (
-            <div style={{
+            <div role="alert" style={{
               padding: '12px',
               backgroundColor: 'var(--danger-bg)',
               border: '1px solid #fecaca',
@@ -248,16 +248,16 @@ function RegisterPageContent() {
               fontSize: '14px'
             }}>
               <div>{error}</div>
-              {isGoogleConflictMessage(error) && (
+              {googleConflict && (
                 <div style={{ marginTop: '8px', fontSize: '13px', color: '#7f1d1d', lineHeight: 1.5 }}>
-                  Ce compte existe déjà en email/mot de passe.
+                  {t('googleConflict')}
                   {' '}
                   <Link href={loginHref} style={{ color: 'var(--danger)', textDecoration: 'underline', fontWeight: 600 }}>
-                    Connecte-toi ici
+                    {t('googleLoginLink')}
                   </Link>
-                  {' '}ou{' '}
+                  {' '}{common('or')}{' '}
                   <Link href={forgotPasswordHref} style={{ color: 'var(--danger)', textDecoration: 'underline', fontWeight: 600 }}>
-                    réinitialise ton mot de passe
+                    {t('googleResetLink')}
                   </Link>
                   .
                 </div>
@@ -265,7 +265,7 @@ function RegisterPageContent() {
             </div>
           )}
 
-          <div>
+          {isConfirming && <div>
             <label htmlFor="register-name" style={{
               display: 'block',
               fontSize: '14px',
@@ -273,7 +273,7 @@ function RegisterPageContent() {
               color: '#0a0a0a',
               marginBottom: '8px'
             }}>
-              Nom complet
+              {t('fullName')}
             </label>
             <div style={{ position: 'relative' }}>
               <User style={{
@@ -304,9 +304,9 @@ function RegisterPageContent() {
                 placeholder="John Doe"
               />
             </div>
-          </div>
+          </div>}
 
-          <div>
+          {!isConfirming && <div>
             <label htmlFor="register-email" style={{
               display: 'block',
               fontSize: '14px',
@@ -314,7 +314,7 @@ function RegisterPageContent() {
               color: '#0a0a0a',
               marginBottom: '8px'
             }}>
-              Email
+              {t('email')}
             </label>
             <div style={{ position: 'relative' }}>
               <Mail style={{
@@ -345,9 +345,9 @@ function RegisterPageContent() {
                 placeholder="john@example.com"
               />
             </div>
-          </div>
+          </div>}
 
-          <div>
+          {isConfirming && <div>
             <label htmlFor="register-password" style={{
               display: 'block',
               fontSize: '14px',
@@ -355,7 +355,7 @@ function RegisterPageContent() {
               color: '#0a0a0a',
               marginBottom: '8px'
             }}>
-              Mot de passe
+              {common('password')}
             </label>
             <div style={{ position: 'relative' }}>
               <Lock style={{
@@ -388,6 +388,7 @@ function RegisterPageContent() {
               />
               <button
                 type="button"
+                aria-label={common(showPassword ? 'hidePassword' : 'showPassword')}
                 onClick={() => setShowPassword(!showPassword)}
                 style={{
                   position: 'absolute',
@@ -408,9 +409,9 @@ function RegisterPageContent() {
               </button>
             </div>
             <p style={{ fontSize: '12px', color: 'var(--ink-3)', marginTop: '4px', marginBottom: 0 }}>
-              Au moins {MIN_PASSWORD_LENGTH} caractères, une majuscule et un chiffre
+              {t('passwordHint', { min: MIN_PASSWORD_LENGTH })}
             </p>
-          </div>
+          </div>}
 
           {captchaEnabled && (
             <div>
@@ -421,7 +422,7 @@ function RegisterPageContent() {
                 color: '#0a0a0a',
                 marginBottom: '8px'
               }}>
-                Vérification anti-spam
+                {t('antiSpam')}
               </label>
               <div style={{
                 border: '1px solid var(--line)',
@@ -429,49 +430,37 @@ function RegisterPageContent() {
                 padding: '12px',
                 backgroundColor: '#fafafa'
               }}>
-                <TurnstileWidget siteKey={turnstileSiteKey} onTokenChange={setCaptchaToken} />
+                <TurnstileWidget key={captchaVersion} siteKey={turnstileSiteKey} onTokenChange={setCaptchaToken} language={locale === 'fr' ? undefined : locale} />
               </div>
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={isLoading || (captchaEnabled && !captchaToken)}
-            style={{
-              width: '100%',
-              padding: '14px',
-              backgroundColor: isLoading || (captchaEnabled && !captchaToken) ? 'var(--ink-4)' : 'var(--ink)',
-              color: '#ffffff',
-              border: 'none',
-              borderRadius: '8px',
-              fontSize: '15px',
-              fontWeight: '600',
-              cursor: isLoading || (captchaEnabled && !captchaToken) ? 'not-allowed' : 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              transition: 'opacity 0.2s',
-            }}
-          >
-            {isLoading ? 'Inscription...' : 'Créer mon compte'}
+          <Button type="submit" variant="accent" disabled={submitDisabled} className="h-11 w-full">
+            {t(isLoading ? 'loading' : isConfirming ? 'create' : emailSentTo ? 'resend' : 'request')}
             {!isLoading && <ArrowRight style={{ width: '18px', height: '18px' }} />}
-          </button>
+          </Button>
         </form>
 
+        {isConfirming && (
+          <p style={{ textAlign: 'center', marginTop: '20px' }}>
+            <Link href={buildLocalizedPath('/register', localePrefix)} onClick={() => { setVerificationToken(null); setError(''); setPassword(''); }}>
+              {t('newLink')}
+            </Link>
+          </p>
+        )}
         <p style={{
           textAlign: 'center',
           marginTop: '24px',
           fontSize: '14px',
           color: 'var(--ink-3)'
         }}>
-          Déjà un compte ?{' '}
+          {t('hasAccount')}{' '}
           <Link href={loginHref} style={{ color: 'var(--ink)', textDecoration: 'none', fontWeight: '600' }}>
-            Se connecter
+            {common('signIn')}
           </Link>
         </p>
         <p style={{ textAlign: 'center', marginTop: '12px', fontSize: '13px', color: 'var(--ink-4)' }}>
-          <Link href="/tarifs" style={{ color: 'var(--ink-3)', textDecoration: 'underline' }}>Voir les tarifs</Link>
+          <Link href={buildLocalizedPath('/tarifs', localePrefix)} style={{ color: 'var(--ink-3)', textDecoration: 'underline' }}>{t('pricing')}</Link>
         </p>
       </div>
     </AuthPageShell>

@@ -26,6 +26,7 @@ import {
   PageLayout,
   PageLoading,
 } from "@/components/layout";
+import { SubscriptionRetentionDialog } from "@/components/billing/subscription-retention-dialog";
 import { useAuth } from "@/hooks/use-auth";
 import { apiClient } from "@/lib/api";
 import { getLocalePrefixFromPathname } from "@/lib/locale-navigation";
@@ -97,6 +98,8 @@ interface BillingSummaryResponse {
   billing: BillingProfile | null;
   subscription: BillingSubscription | null;
   invoices: BillingInvoice[];
+  invoicesHasMore?: boolean;
+  invoicesNextCursor?: string | null;
   upcomingInvoice: {
     currency?: string | null;
     amountDueCents: number | null;
@@ -107,6 +110,12 @@ interface BillingSummaryResponse {
     periodEnd: string | null;
   } | null;
   events?: BillingEvent[];
+}
+
+interface BillingInvoicePage {
+  invoices: BillingInvoice[];
+  hasMore: boolean;
+  nextCursor: string | null;
 }
 
 function formatDate(dateValue: string | null | undefined) {
@@ -169,16 +178,26 @@ function StatusBadge({ status }: { status: string | null }) {
 
 export default function FacturationPage() {
   const t = useTranslations("dashboard");
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
   const pathname = usePathname();
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [billingDetails, setBillingDetails] = useState<BillingSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [summaryFailed, setSummaryFailed] = useState(false);
+  const [summaryAttempt, setSummaryAttempt] = useState(0);
   const [portalLoading, setPortalLoading] = useState(false);
   const [portalError, setPortalError] = useState("");
+  const [retentionOpen, setRetentionOpen] = useState(false);
+  const [retentionMessage, setRetentionMessage] = useState("");
+  const [olderInvoices, setOlderInvoices] = useState<BillingInvoice[]>([]);
+  const [invoiceCursor, setInvoiceCursor] = useState<string | null>(null);
+  const [hasMoreInvoices, setHasMoreInvoices] = useState(false);
+  const [loadingOlderInvoices, setLoadingOlderInvoices] = useState(false);
+  const [invoiceHistoryError, setInvoiceHistoryError] = useState("");
   const localePrefix = getLocalePrefixFromPathname(pathname);
 
   useEffect(() => {
+    if (user?.role !== "OWNER") return;
     let isMounted = true;
 
     Promise.allSettled([
@@ -190,6 +209,7 @@ export default function FacturationPage() {
         if (accountResult.status === "fulfilled") {
           setAccount(accountResult.value.data ?? null);
         }
+        setSummaryFailed(billingResult.status === "rejected");
         if (billingResult.status === "fulfilled") {
           setBillingDetails(billingResult.value.data ?? null);
         }
@@ -199,11 +219,22 @@ export default function FacturationPage() {
       });
 
     return () => { isMounted = false; };
-  }, []);
+  }, [user?.role, summaryAttempt]);
 
-  const billingStatus = String(user?.billingStatus || "").toLowerCase();
+  useEffect(() => {
+    setOlderInvoices([]);
+    setInvoiceCursor(billingDetails?.invoicesNextCursor ?? null);
+    setHasMoreInvoices(!!billingDetails?.invoicesHasMore);
+    setInvoiceHistoryError("");
+  }, [billingDetails?.invoicesNextCursor, billingDetails?.invoicesHasMore]);
+
+  const billingState = billingDetails?.accountBillingState;
+  const billingStatus = String(billingState?.billingStatus || user?.billingStatus || "").toLowerCase();
   const subscription = billingDetails?.subscription;
-  const invoices = billingDetails?.invoices ?? [];
+  const invoices = [
+    ...(billingDetails?.invoices ?? []),
+    ...olderInvoices.filter((invoice) => !billingDetails?.invoices.some((initial) => initial.id === invoice.id)),
+  ];
   const upcomingInvoice = billingDetails?.upcomingInvoice;
   const portalAvailable = !!billingDetails?.portalAvailable;
   const events = billingDetails?.events ?? [];
@@ -213,6 +244,42 @@ export default function FacturationPage() {
   const isCanceled = subStatus === "canceled" || (!!subscription?.canceledAt && subStatus !== "active" && !isCancelScheduled);
   const cancelEffectiveDate = subscription?.cancelAt || subscription?.currentPeriodEnd || null;
   const showRetry = portalAvailable && (billingStatus === "payment_failed" || billingStatus === "pending");
+  const canScheduleCancellation = !!subscription && ["active", "trialing", "past_due"].includes(subStatus) && !isCancelScheduled;
+
+  const handleRetentionComplete = (message: string, cancelled: boolean) => {
+    setRetentionOpen(false);
+    setRetentionMessage(message);
+    if (!cancelled) return;
+    setBillingDetails((current) => current ? {
+      ...current,
+      subscription: current.subscription ? { ...current.subscription, cancelAtPeriodEnd: true } : null,
+    } : current);
+  };
+
+  const loadOlderInvoices = async () => {
+    if (!invoiceCursor || loadingOlderInvoices) return;
+    setLoadingOlderInvoices(true);
+    setInvoiceHistoryError("");
+    try {
+      const response = await apiClient.get<BillingInvoicePage>(
+        `/billing/invoices?startingAfter=${encodeURIComponent(invoiceCursor)}`
+      );
+      const page = response.data;
+      setOlderInvoices((current) => {
+        const knownIds = new Set([
+          ...(billingDetails?.invoices ?? []).map((invoice) => invoice.id),
+          ...current.map((invoice) => invoice.id),
+        ]);
+        return [...current, ...page.invoices.filter((invoice) => !knownIds.has(invoice.id))];
+      });
+      setInvoiceCursor(page.nextCursor);
+      setHasMoreInvoices(page.hasMore);
+    } catch {
+      setInvoiceHistoryError(t("facturation.invoicesLoadError"));
+    } finally {
+      setLoadingOlderInvoices(false);
+    }
+  };
 
   const handleOpenPortal = async () => {
     setPortalError("");
@@ -231,6 +298,10 @@ export default function FacturationPage() {
       setPortalLoading(false);
     }
   };
+
+  if (!authLoading && user?.role !== "OWNER") {
+    return <PageLayout><PageHeader title={t("facturation.title")} subtitle={t("facturation.ownerOnly")} /></PageLayout>;
+  }
 
   if (loading) {
     return (
@@ -379,6 +450,24 @@ export default function FacturationPage() {
         </div>
       )}
 
+      {summaryFailed && (
+        <div className="mb-6 flex items-center gap-3" role="alert">
+          <span>{t("facturation.summaryError")}</span>
+          <PageButtonSecondary onClick={() => setSummaryAttempt(attempt => attempt + 1)}>
+            <RefreshCw size={16} aria-hidden="true" />
+            {t("facturation.retryDetails")}
+          </PageButtonSecondary>
+        </div>
+      )}
+      {canScheduleCancellation && (
+        <div className="mb-6">
+          <PageButtonSecondary onClick={() => { setRetentionMessage(""); setRetentionOpen(true); }}>
+            {t("facturation.endSubscription")}
+          </PageButtonSecondary>
+        </div>
+      )}
+      {retentionMessage && <p role="status" className="mb-6 rounded-lg bg-[var(--success-bg)] p-3">{retentionMessage}</p>}
+
       {/* Quick Stats */}
       <div style={{
         display: "grid",
@@ -456,7 +545,7 @@ export default function FacturationPage() {
               >
                 <div>
                   <div style={{ fontSize: 14, fontWeight: 500 }}>
-                    {invoice.number || `Facture ${invoice.id.slice(-8)}`}
+                    {invoice.number || t("facturation.invoiceFallback", { id: invoice.id.slice(-8) })}
                   </div>
                   <div style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 2 }}>
                     {formatDate(invoice.createdAt)} · {formatInvoiceStatus(invoice.status, t)}
@@ -539,6 +628,16 @@ export default function FacturationPage() {
           }}>
             <Receipt size={32} style={{ marginBottom: 12, opacity: 0.5 }} />
             <div>{t("facturation.noInvoices")}</div>
+          </div>
+        )}
+        {(hasMoreInvoices || invoiceHistoryError) && (
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {invoiceHistoryError && <p role="alert" className="text-sm text-[var(--danger)]">{invoiceHistoryError}</p>}
+            {hasMoreInvoices && (
+              <PageButtonSecondary onClick={loadOlderInvoices} disabled={loadingOlderInvoices}>
+                {t(loadingOlderInvoices ? "facturation.invoicesLoadingMore" : "facturation.invoicesLoadMore")}
+              </PageButtonSecondary>
+            )}
           </div>
         )}
       </DashboardSection>
@@ -672,6 +771,7 @@ export default function FacturationPage() {
           {BILLING_EMAIL}
         </a>
       </div>
+      <SubscriptionRetentionDialog open={retentionOpen} onClose={() => setRetentionOpen(false)} onComplete={handleRetentionComplete} effectiveAt={cancelEffectiveDate} />
     </PageLayout>
   );
 }

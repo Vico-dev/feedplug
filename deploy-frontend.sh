@@ -58,7 +58,7 @@ echo "   Commit déployé : $GIT_SHA"
 
 $GCLOUD_CMD builds submit \
   --config=cloudbuild-frontend.yaml \
-  --substitutions=_SHOPIFY_API_KEY="$NEXT_PUBLIC_SHOPIFY_API_KEY",_GIT_SHA="$GIT_SHA" \
+  --substitutions=_SHOPIFY_API_KEY="$NEXT_PUBLIC_SHOPIFY_API_KEY",_STRIPE_PUBLISHABLE_KEY="${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:-}",_GIT_SHA="$GIT_SHA" \
   --project="$PROJECT_ID" \
   .
 

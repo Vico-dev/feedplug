@@ -1,3 +1,6 @@
+const { createStripeClient, stripeId, subscriptionPeriod } = require('../domains/billing/stripe-contract');
+const { sendSubscriptionRetentionConfirmationEmail } = require('../email/email-service');
+
 /**
  * Routes du domaine "admin" (4 routes /api/v1/admin/* réservées staff FeedPlug) :
  * liste des comptes, mise à jour d'un compte, et 2 endpoints historiques de
@@ -18,7 +21,137 @@ function registerAdminRoutes(app, {
   getPrismaReady,
   authenticateToken,
   requireStaffAccess,
+  sendRetentionConfirmation = sendSubscriptionRetentionConfirmationEmail,
+  stripeClient = createStripeClient(),
 }) {
+// Signaux de rétention exploitables dans la roadmap. Cette vue ne renvoie pas
+// d'identifiants personnels : elle agrège uniquement les connecteurs demandés.
+app.get('/api/v1/admin/retention/connector-requests', authenticateToken, requireStaffAccess, async (req, res) => {
+  const prisma = getPrisma(); const prismaReady = getPrismaReady();
+  try {
+    if (!prismaReady || !prisma) {
+      return res.status(503).json({ message: 'Base de données non disponible' });
+    }
+
+    const requests = await prisma.$queryRawUnsafe(`
+      SELECT
+        connectorname AS "connectorName",
+        COUNT(*)::int AS "requestCount",
+        COUNT(DISTINCT accountid)::int AS "accountCount",
+        MAX(createdat) AS "latestRequestAt",
+        COUNT(*) FILTER (WHERE status = 'paused')::int AS "pausedCount"
+      FROM "SubscriptionRetentionRequest"
+      WHERE reason = 'missing_connector'
+        AND status IN ('scheduled', 'paused')
+        AND connectorname IS NOT NULL
+        AND BTRIM(connectorname) <> ''
+      GROUP BY connectorname
+      ORDER BY COUNT(*) DESC, MAX(createdat) DESC
+      LIMIT 50
+    `);
+
+    res.json({
+      requests: (requests || []).map((request) => ({
+        connectorName: request.connectorName,
+        requestCount: request.requestCount || 0,
+        accountCount: request.accountCount || 0,
+        pausedCount: request.pausedCount || 0,
+        latestRequestAt: request.latestRequestAt && (request.latestRequestAt.toISOString ? request.latestRequestAt.toISOString() : request.latestRequestAt),
+      })),
+    });
+  } catch (err) {
+    if (/SubscriptionRetentionRequest|relation .* does not exist/i.test(err?.message || '')) {
+      return res.status(503).json({ message: 'Le suivi de rétention doit être initialisé avant de pouvoir afficher les demandes.' });
+    }
+    console.error('Erreur GET /admin/retention/connector-requests:', err);
+    res.status(500).json({ message: 'Erreur lors de la récupération des demandes de connecteurs' });
+  }
+});
+
+// Détail minimal réservé au staff pour décider d'une pause commerciale. Il ne
+// s'agit pas d'une file de support publique : la demande est liée au compte et
+// au contact de facturation afin de pouvoir confirmer l'engagement.
+app.get('/api/v1/admin/retention/pending-requests', authenticateToken, requireStaffAccess, async (req, res) => {
+  const prisma = getPrisma(); const prismaReady = getPrismaReady();
+  if (!prismaReady || !prisma) return res.status(503).json({ message: 'Base de données non disponible' });
+  try {
+    const requests = await prisma.$queryRawUnsafe(`
+      SELECT r.id, r.connectorname AS "connectorName", r.comment, r.createdat AS "createdAt",
+        a.name AS "accountName", COALESCE(b.billingemail, a.email) AS email
+      FROM "SubscriptionRetentionRequest" r
+      JOIN "Account" a ON a.id = r.accountid
+      LEFT JOIN "Billing" b ON b.accountid = r.accountid
+      WHERE r.action = 'pause' AND r.status = 'scheduled' AND r.reviewstatus = 'pending'
+      ORDER BY r.createdat ASC
+      LIMIT 100
+    `);
+    res.json({ requests: requests || [] });
+  } catch (err) {
+    console.error('Erreur GET /admin/retention/pending-requests:', err);
+    res.status(500).json({ message: 'Impossible de récupérer les demandes en attente.' });
+  }
+});
+
+app.post('/api/v1/admin/retention/requests/:id/approve', authenticateToken, requireStaffAccess, async (req, res) => {
+  const prisma = getPrisma(); const prismaReady = getPrismaReady();
+  if (!prismaReady || !prisma) return res.status(503).json({ message: 'Base de données non disponible' });
+  if (!stripeClient) return res.status(503).json({ message: 'Stripe non configuré' });
+  try {
+    const rows = await prisma.$queryRawUnsafe(`
+      SELECT r.id, r.accountid, r.stripesubscriptionid, r.connectorname,
+        a.email AS accountemail, b.billingemail, b.stripe_customer_id
+      FROM "SubscriptionRetentionRequest" r
+      JOIN "Account" a ON a.id = r.accountid
+      JOIN "Billing" b ON b.accountid = r.accountid
+      WHERE r.id = $1 AND r.action = 'pause' AND r.status = 'scheduled' AND r.reviewstatus = 'pending'
+      LIMIT 1
+    `, req.params.id);
+    const request = rows?.[0];
+    if (!request) return res.status(404).json({ message: 'Demande introuvable ou déjà traitée.' });
+    const subscription = await stripeClient.subscriptions.retrieve(request.stripesubscriptionid);
+    if (stripeId(subscription.customer) !== request.stripe_customer_id) return res.status(400).json({ message: 'Abonnement Stripe incohérent.' });
+    const updated = await stripeClient.subscriptions.update(subscription.id, {
+      cancel_at_period_end: true,
+      cancellation_details: { feedback: 'missing_features', comment: `Pause commerciale FeedPlug · Connecteur : ${request.connectorname}`.slice(0, 500) },
+    });
+    const periodEnd = updated.cancel_at || subscriptionPeriod(updated).end;
+    const effectiveAt = periodEnd ? new Date(periodEnd * 1000) : null;
+    const deadline = effectiveAt ? new Date(effectiveAt) : new Date();
+    deadline.setMonth(deadline.getMonth() + 3);
+    await prisma.$executeRawUnsafe(`
+      UPDATE "SubscriptionRetentionRequest"
+      SET reviewstatus = 'approved', reviewedat = NOW(), reviewedbyuserid = $1, reviewdeadline = $2, updatedat = NOW()
+      WHERE id = $3
+    `, req.user.id || null, deadline, request.id);
+    const recipient = String(request.billingemail || request.accountemail || '').trim();
+    if (recipient) {
+      sendRetentionConfirmation({ email: recipient, action: 'pause', effectiveAt: effectiveAt?.toISOString(), connectorName: request.connectorname })
+        .catch((emailError) => console.warn('Retention approval email not sent:', emailError?.message || emailError));
+    }
+    res.json({ success: true, effectiveAt: effectiveAt?.toISOString() || null, reviewDeadline: deadline.toISOString() });
+  } catch (err) {
+    console.error('Erreur POST /admin/retention/requests/:id/approve:', err?.message || err);
+    res.status(500).json({ message: 'Impossible d’approuver la pause commerciale.' });
+  }
+});
+
+app.post('/api/v1/admin/retention/requests/:id/decline', authenticateToken, requireStaffAccess, async (req, res) => {
+  const prisma = getPrisma(); const prismaReady = getPrismaReady();
+  if (!prismaReady || !prisma) return res.status(503).json({ message: 'Base de données non disponible' });
+  try {
+    const result = await prisma.$executeRawUnsafe(`
+      UPDATE "SubscriptionRetentionRequest"
+      SET reviewstatus = 'declined', status = 'resolved', reviewedat = NOW(), reviewedbyuserid = $1, updatedat = NOW()
+      WHERE id = $2 AND action = 'pause' AND status = 'scheduled' AND reviewstatus = 'pending'
+    `, req.user.id || null, req.params.id);
+    if (!result) return res.status(404).json({ message: 'Demande introuvable ou déjà traitée.' });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Erreur POST /admin/retention/requests/:id/decline:', err);
+    res.status(500).json({ message: 'Impossible de refuser la demande.' });
+  }
+});
+
 app.get('/api/v1/admin/accounts', authenticateToken, requireStaffAccess, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
   try {

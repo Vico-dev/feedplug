@@ -1,4 +1,5 @@
 import { apiClient } from './api';
+import type { PlanSelection } from './plan-selection';
 
 export interface User {
   id: string;
@@ -27,21 +28,27 @@ export interface LoginCredentials {
 
 export interface RegisterData {
   email: string;
+  locale?: string;
+  captchaToken?: string;
+  companyWebsite?: string;
+  formStartedAt?: number;
+  planSelection?: PlanSelection;
+}
+
+export interface VerifyEmailData {
+  token: string;
+  locale?: string;
   password: string;
   firstName: string;
   lastName: string;
   accountName: string;
-  captchaToken?: string;
-  companyWebsite?: string;
-  formStartedAt?: number;
 }
 
 export interface AuthResponse {
   user: User;
   accessToken?: string;
   refreshToken?: string;
-  // Présent uniquement sur /auth/google : true au premier sign-in Google sur
-  // un compte initialement créé avec mot de passe (lien fait à la volée).
+  // Présent sur /auth/google lorsque le client confirme la liaison.
   linked?: boolean;
 }
 
@@ -97,9 +104,13 @@ class AuthService {
     }
   }
 
-  async register(data: RegisterData): Promise<AuthResponse> {
+  async register(data: RegisterData): Promise<void> {
+    await apiClient.post('/auth/register', data);
+  }
+
+  async verifyEmail(data: VerifyEmailData): Promise<AuthResponse> {
     try {
-      const response = await apiClient.post<AuthResponse>('/auth/register', data);
+      const response = await apiClient.post<AuthResponse>('/auth/verify-email', data);
       const { user } = response.data;
       this.saveUserToStorage(user);
       return response.data;
@@ -108,9 +119,12 @@ class AuthService {
     }
   }
 
-  async loginWithGoogle(credential: string): Promise<AuthResponse> {
+  async loginWithGoogle(credential: string, currentPassword?: string): Promise<AuthResponse> {
     try {
-      const response = await apiClient.post<AuthResponse>('/auth/google', { credential });
+      const body = currentPassword
+        ? { credential, currentPassword, linkGoogleAccount: true }
+        : { credential };
+      const response = await apiClient.post<AuthResponse>('/auth/google', body);
       const { user } = response.data;
       this.saveUserToStorage(user);
       return response.data;

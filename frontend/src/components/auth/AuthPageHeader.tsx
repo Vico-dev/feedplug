@@ -1,130 +1,30 @@
-"use client";
-
 import Link from "next/link";
+import { getLocale, getTranslations } from "next-intl/server";
+import { buildLocalizedPath, getLocalePrefixForLocale } from "@/lib/locale-navigation";
 
-/**
- * Header minimal pour les pages hors [locale] : login, register.
- * Pas de useLocale pour éviter d’être dans NextIntlClientProvider.
- */
-export default function AuthPageHeader() {
+export default async function AuthPageHeader() {
+  const localePrefix = getLocalePrefixForLocale(await getLocale());
+  const t = await getTranslations("b2bAuth.header");
+  const links = [
+    { href: buildLocalizedPath("/tarifs", localePrefix), label: t("pricing") },
+    { href: "/docs", label: t("documentation") },
+    { href: buildLocalizedPath("/login", localePrefix), label: t("login") },
+  ];
+
   return (
-    <nav
-      style={{
-        position: "sticky",
-        top: 0,
-        backgroundColor: "rgba(250,250,250,0.85)",
-        backdropFilter: "blur(18px)",
-        WebkitBackdropFilter: "blur(18px)",
-        borderBottom: "1px solid var(--line)",
-        zIndex: 1000,
-        boxShadow: "var(--sh-xs)",
-        padding: "16px 0",
-      }}
-    >
-      <div
-        style={{
-          maxWidth: "1240px",
-          margin: "0 auto",
-          padding: "0 24px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 16,
-          flexWrap: "wrap",
-        }}
-      >
-        <Link
-          href="/"
-          style={{
-            textDecoration: "none",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 12,
-          }}
-        >
-          <span
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: "var(--r-md)",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: "var(--ink)",
-              color: "var(--paper)",
-              fontFamily: "var(--font-display)",
-              fontSize: 13,
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
-              boxShadow: "var(--sh-sm)",
-            }}
-          >
-            FP
-          </span>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "baseline",
-              gap: 6,
-              fontFamily: "var(--font-display)",
-              fontSize: 17,
-              fontWeight: 700,
-              color: "var(--ink)",
-              letterSpacing: "-0.025em",
-            }}
-          >
-            FeedPlug
-            <span
-              aria-hidden="true"
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: 999,
-                backgroundColor: "var(--accent)",
-                transform: "translateY(-2px)",
-                display: "inline-block",
-              }}
-            />
-          </span>
+    <header className="border-b border-[var(--line)] bg-white">
+      <nav aria-label="FeedPlug" className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5 sm:px-6">
+        <Link href={localePrefix || "/"} className="feedplug-focus-ring inline-flex min-h-11 items-center rounded-lg font-[family-name:var(--font-display)] text-lg font-bold tracking-tight text-[var(--ink)]">
+          feedplug
         </Link>
-        <div style={{ display: "flex", alignItems: "center", gap: "24px" }}>
-          <Link
-            href="/tarifs"
-            style={{
-              fontSize: "14px",
-              color: "var(--ink-2)",
-              textDecoration: "none",
-              fontWeight: 500,
-            }}
-          >
-            Tarifs
-          </Link>
-          <Link
-            href="/docs"
-            style={{
-              fontSize: "14px",
-              color: "var(--ink-2)",
-              textDecoration: "none",
-              fontWeight: 500,
-            }}
-          >
-            Documentation
-          </Link>
-          <Link
-            href="/login"
-            style={{
-              fontSize: "14px",
-              fontWeight: 600,
-              color: "var(--ink)",
-              textDecoration: "none",
-              borderBottom: "1px solid var(--line-strong)",
-              paddingBottom: 2,
-            }}
-          >
-            Connexion
-          </Link>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5">
+          {links.map(({ href, label }) => (
+            <Link key={href} href={href} className="feedplug-focus-ring inline-flex min-h-11 items-center rounded text-sm font-medium text-[var(--ink-2)] hover:underline">
+              {label}
+            </Link>
+          ))}
         </div>
-      </div>
-    </nav>
+      </nav>
+    </header>
   );
 }
