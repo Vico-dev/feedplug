@@ -83,6 +83,25 @@ export async function getGmcStatus(): Promise<GmcStatus> {
   return data ?? { connected: false };
 }
 
+export interface GmcOutcome {
+  available: boolean;
+  checkedAt: string;
+  partial: boolean;
+  countries: Array<{
+    countryCode: string;
+    active: number;
+    pending: number;
+    disapproved: number;
+    expiring: number;
+    issues: Array<{ code: string; severity: string; description: string; productCount: number }>;
+  }>;
+}
+
+export async function getGmcOutcome(): Promise<GmcOutcome> {
+  const { data } = await apiClient.get<GmcOutcome>("/platforms/gmc/outcome");
+  return data;
+}
+
 export async function getGmcLastPush(): Promise<GmcLastPush | null> {
   const { data } = await apiClient.get<{ lastPush: GmcLastPush | null }>("/platforms/gmc/last-push");
   return data?.lastPush ?? null;

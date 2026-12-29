@@ -6211,7 +6211,7 @@ registerPublicFeedsRoutes(app, {
 
 // ====== PLATEFORMES (38 routes /api/v1/platforms/* extraites dans routes/platforms.js, pattern routes/ingestion.js) ======
 // Enregistrees ici (et non a leur position d'origine) car certains helpers injectes
-// (executeGmcPush/executeAmazonPush/executeLiaShopifySync, scheduleAutoGmcPush, etc.) sont
+// (executeGmcPush/executeAmazonPush/executeLiaShopifySync, etc.) sont
 // definis plus bas dans run(); a ce point ils sont hoistes (function declarations).
 // La route /api/v1/marketing/audits/:shareToken/platforms/gmc/auth-url (non-platforms) reste
 // dans server-minimal.js -> ordre de matching preserve.
@@ -6337,6 +6337,9 @@ registerPlatformsRoutes(app, {
   executeAmazonPush,
   executeGmcPush,
   executeLiaShopifySync,
+  fetch: (...args) => fetch(...args),
+  findShopifyFeedForAccount,
+  getActivePlatformConnectionForPush,
   getDestinationPushContext,
   getShopifyAdminAccessForAccount,
   normalizeAppLocale,
@@ -6345,11 +6348,11 @@ registerPlatformsRoutes(app, {
   parseJsonObject,
   readOAuthEphemeralState,
   requireAuth,
+  refreshGMCToken,
   resolveDefaultFeedIdForAccount,
   respondLiaScopeMissing,
   revokeGoogleOAuthToken,
   saveGmcConnection,
-  scheduleAutoGmcPush,
   scheduleSyncGoogleAdsPerformance,
   shopifyAdminGraphql,
   storeOAuthEphemeralState,
@@ -7259,12 +7262,29 @@ const autoOptimizationTimers = new Map();
 const AUTO_OPTIM_DEBOUNCE_MS = Number(process.env.AUTO_OPTIM_DEBOUNCE_MS || 15_000);
 const AUTO_OPTIM_BATCH_SIZE = Number(process.env.AUTO_OPTIM_BATCH_SIZE || 50);
 
+async function resolveDefaultGmcDestination(accountId) {
+  const destinations = await prisma.$queryRawUnsafe(
+    `SELECT d.id, (mc.isenabled = true AND m.status = 'active') AS enabled
+     FROM "Destination" d
+     JOIN "MarketChannel" mc ON mc.id = d.marketchannelid
+     JOIN "Market" m ON m.id = d.marketid
+     WHERE d.accountid = $1::text AND d.platformkey = 'gmc'
+     ORDER BY d.isprimary DESC, (m.code = 'FR') DESC, m.createdat, d.createdat, d.id`,
+    accountId
+  );
+  if (!destinations.length) return null;
+  const destination = destinations.find(entry => entry.enabled);
+  if (!destination) throw createPushError('Aucune destination Google active. Activez le canal dans Marchés.', 409);
+  return getDestinationPushContext(accountId, destination.id, 'gmc');
+}
+
 // ===== Instanciation de la factory du domaine GMC push (bloc 2) =====
 // Doit precéder createJobHandlers (qui recoit executeGmcPush par injection).
 // `prisma` injecte via getter (late-binding boot). `getOptimizedContentForPlatform`
 // vient de utils/platform-content (deja requis plus haut). `translateItemsForDestination`
 // (traduction marche Sprint 1) injecte via require local pour rester best-effort.
 gmcPush = createGmcPush({
+  resolveDefaultDestination: resolveDefaultGmcDestination,
   getPrisma: () => prisma,
   fetch: (...args) => fetch(...args),
   crypto,

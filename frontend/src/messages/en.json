@@ -948,6 +948,24 @@
       "errorGeneric": "Error",
       "errorNetwork": "Unable to reach the server. Check your connection or try again."
     },
+    "gmcOutcome": {
+      "googleResultsTitle": "Google approval · Account results",
+      "accountResults": "Account {account} · All account feeds by country",
+      "checkedAt": "Checked {date}",
+      "refresh": "Refresh",
+      "loadingGoogleResults": "Loading Google results…",
+      "outcomeError": "Google results are temporarily unavailable.",
+      "noApprovalResults": "Approval results are currently unavailable.",
+      "partialResults": "Partial results. Some products or countries could not be checked.",
+      "unknownCountry": "Country unspecified",
+      "activeCount": "{count, number} active",
+      "pendingCount": "{count, number} pending",
+      "disapprovedCount": "{count, number} disapproved",
+      "expiringCount": "{count, number} expiring",
+      "productCount": "{count, plural, one {# product} other {# products}}",
+      "noIssueReasons": "Google hasn’t provided detailed reasons.",
+      "openMerchantCenter": "Review in Merchant Center ↗"
+    },
     "fluxPage": {
       "statusActive": "Active",
       "statusError": "Error",

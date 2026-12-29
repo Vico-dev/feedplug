@@ -2,9 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { getOptimizedContentForPlatform } = require('../../utils/platform-content');
 
 const {
-  DEFAULT_GMC_CATEGORY,
   normalizeAvailabilityForGMC,
   normalizeConditionForGMC,
   toMerchantAvailability,
@@ -185,7 +185,7 @@ test('buildProductInput builds a well-formed Merchant API ProductInput', () => {
   assert.equal(a.targetCountry, undefined);
 });
 
-test('buildProductInput defaults category, omits price/gtins/mpn when absent', () => {
+test('buildProductInput omits category, price, GTINs and MPN when absent', () => {
   const item = { id: 'id1', title: 'T', customfields: null };
   const pi = buildProductInput(item, {
     contentLanguage: 'en',
@@ -193,7 +193,7 @@ test('buildProductInput defaults category, omits price/gtins/mpn when absent', (
     currencyCode: 'GBP',
     getOptimizedContentForPlatform: stubGetOptimized,
   });
-  assert.equal(pi.productAttributes.googleProductCategory, DEFAULT_GMC_CATEGORY);
+  assert.equal(pi.productAttributes.googleProductCategory, undefined);
   assert.equal(pi.productAttributes.price, undefined);
   assert.equal(pi.productAttributes.gtins, undefined);
   assert.equal(pi.productAttributes.mpn, undefined);
@@ -215,147 +215,195 @@ test('buildProductInput uses destination currency fallback when item has none', 
 // ---------------------------------------------------------------------------
 // createGmcPush.executeGmcPush — chemin nominal via stubs (pas de réseau réel)
 // ---------------------------------------------------------------------------
+test('buildProductInput preserves translated text and labels only generated product text', () => {
+  const item = {
+    id: 'translated',
+    title: 'Source translated',
+    descriptionText: 'Translated description',
+    generatedTranslation: { description: true },
+    customfields: { optimized: { gmc: { title: 'Source language', generated: { title: true } } } },
+  };
+  const ctx = { contentLanguage: 'en', feedLabel: 'GB', destinationId: 'dest', getOptimizedContentForPlatform };
+  const sourceInput = buildProductInput(item, ctx);
+  assert.deepEqual(sourceInput.productAttributes.structuredTitle, {
+    digitalSourceType: 'TRAINED_ALGORITHMIC_MEDIA', content: 'Source language',
+  });
+  const translatedInput = buildProductInput(item, { ...ctx, translationApplied: true });
+  assert.equal(translatedInput.productAttributes.title, 'Source translated');
+  assert.deepEqual(translatedInput.productAttributes.structuredDescription, {
+    digitalSourceType: 'TRAINED_ALGORITHMIC_MEDIA', content: 'Translated description',
+  });
+});
+
+const pushRequest = { accountId: 'acc1', userId: 'u1', feedId: 'feed1' };
+const merchantId = '12345';
+const source = `accounts/${merchantId}/dataSources/100`;
+const externalSource = `accounts/${merchantId}/dataSources/200`;
+
 function makeDeps(overrides = {}) {
-  const fetchCalls = [];
+  const calls = [];
+  const offers = new Map(overrides.offers || []);
+  const remote = new Map(overrides.remote || []);
+  let savedSource = overrides.savedSource || null;
+  let locked = false;
   const prisma = {
     queries: [],
     async $queryRawUnsafe(sql, ...args) {
       this.queries.push({ sql, args });
-      return overrides.items || [
+      if (sql.includes('FROM "Account"')) return [{ id: 'acc1', billingstatus: overrides.billingStatus ?? 'active' }];
+      if (sql.includes('SELECT id FROM "Feed"')) return args[0] === 'feed1' && args[1] === 'acc1' ? [{ id: 'feed1' }] : [];
+      if (sql.includes('FROM "FeedItem"')) return overrides.items ?? [
         { id: 'i1', originid: 'O1', title: 'P1', price: 10, currency: 'EUR', inventory: 1, customfields: {} },
       ];
+      if (sql.includes('FROM "Rule"')) {
+        if (overrides.ruleError) throw new Error('Configured rule failure');
+        return [];
+      }
+      if (sql.includes('FROM "ExportLog"')) return [{ published: overrides.legacyHistory === true }];
+      throw new Error('Unexpected query: ' + sql);
     },
     async $executeRawUnsafe(sql, ...args) {
       this.queries.push({ sql, args, write: true });
       return 1;
     },
   };
-  // Stub fetch routé par URL : dataSources.list → une source API primaire ;
-  // productInputs:insert → 200.
-  const defaultFetch = async (url, opts) => {
-    fetchCalls.push({ url, opts });
-    if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
-      return {
-        ok: true, status: 200,
-        async json() {
-          return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] };
-        },
-        async text() { return ''; },
-      };
+  const fetch = async (value, options = {}) => {
+    const url = new URL(value);
+    const method = options.method || 'GET';
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url, method, body });
+    assert.equal(url.origin, 'https://merchantapi.googleapis.com');
+    if (url.pathname.endsWith('/dataSources')) {
+      if (method === 'POST') return Response.json({ name: source });
+      return Response.json({ dataSources: [] });
     }
-    if (/productInputs:insert/.test(url)) {
-      return { ok: true, status: 200, async json() { return { name: 'accounts/M-123/products/x' }; }, async text() { return ''; } };
+    if (url.pathname.endsWith('/dataSources/200')) {
+      return Response.json({ name: externalSource, input: 'API', primaryProductDataSource: {} });
     }
-    return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
+    if (method === 'GET' && /\/products\/[^/]+$/.test(url.pathname)) {
+      const offer = Buffer.from(url.pathname.split('/').at(-1), 'base64url').toString().split('~').slice(2).join('~');
+      if (remote.has(offer)) return Response.json({ dataSource: remote.get(offer) });
+      return new Response('', { status: 404 });
+    }
+    if (url.pathname.endsWith('/productInputs:insert')) {
+      if (body.offerId === overrides.failOffer) return new Response('invalid attribute', { status: overrides.failStatus || 400 });
+      remote.set(body.offerId, source);
+      return Response.json({});
+    }
+    if (method === 'DELETE' || method === 'PATCH') return Response.json({});
+    throw new Error('Unexpected Merchant API request: ' + value);
   };
   const deps = {
     getPrisma: () => prisma,
-    fetch: overrides.fetch || defaultFetch,
+    fetch,
     crypto: { randomUUID: () => 'log-uuid-1' },
-    getActivePlatformConnectionForPush: async () => ({ id: 'conn1', merchantid: 'M-123', accesstoken: 'tok', tokenexpiry: null }),
-    refreshGMCToken: async () => 'tok2',
+    getActivePlatformConnectionForPush: async () => ({ id: 'conn1', merchantid: merchantId, accesstoken: 'fixture-token' }),
+    refreshGMCToken: async () => 'fixture-renewed',
     filterItemsForDestinationActivation: async (items) => items,
     getOptimizedContentForPlatform: stubGetOptimized,
     translateItemsForDestination: async (_p, items) => ({ items, stats: { skipped: true } }),
     findUserById: async () => null,
     sendExportCompleteEmail: async () => {},
     buildDestinationPushLabel: () => null,
-    createPushError: (message, statusCode = 400, extras = {}) => {
-      const e = new Error(message);
-      e.statusCode = statusCode;
-      Object.assign(e, extras);
-      return e;
-    },
+    createPushError: (message, statusCode = 400, extras = {}) => Object.assign(new Error(message), { statusCode, ...extras }),
+    publicationStore: () => ({
+      async lock() {
+        if (locked) return null;
+        locked = true;
+        return 'owner';
+      },
+      async release() { locked = false; },
+      async source() { return savedSource; },
+      async saveSource(value) { savedSource = value; },
+      async offers() { return [...offers].map(([offerid, confirmed]) => ({ offerid, confirmed })); },
+      async hasPublication(id) { return offers.has(id); },
+      async isManagedSource(id) { return id === savedSource; },
+      async reserve(id) {
+        if (offers.has(id)) return false;
+        offers.set(id, false);
+        return true;
+      },
+      async confirm(id) { offers.set(id, true); },
+      async forget(id) { offers.delete(id); },
+    }),
     ...overrides.deps,
   };
-  return { deps, prisma, fetchCalls };
+  return { deps, prisma, calls, offers };
 }
 
-test('executeGmcPush inserts each product via productInputs.insert and logs success', async () => {
-  const { deps, fetchCalls, prisma } = makeDeps({
-    items: [
-      { id: 'i1', originid: 'O1', title: 'P1', price: 10, currency: 'EUR', inventory: 1, customfields: {} },
-      { id: 'i2', originid: 'O2', title: 'P2', price: 20, currency: 'EUR', inventory: 0, customfields: {} },
-    ],
-  });
-  const { executeGmcPush } = createGmcPush(deps);
-  const res = await executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' });
+test('executeGmcPush creates a dedicated source, sends each product and records ownership', async () => {
+  const { deps, prisma, calls, offers } = makeDeps();
+  const result = await createGmcPush(deps).executeGmcPush(pushRequest);
 
-  assert.equal(res.succeeded, 2);
-  assert.equal(res.failed, 0);
-  assert.equal(res.total, 2);
-  assert.equal(res.logId, 'log-uuid-1');
-  // dataSource résolu une fois, puis un insert par produit.
-  const inserts = fetchCalls.filter(c => /productInputs:insert/.test(c.url));
-  assert.equal(inserts.length, 2);
-  assert.match(inserts[0].url, /merchantapi\.googleapis\.com\/products\/v1\/accounts\/M-123\/productInputs:insert\?dataSource=/);
-  assert.ok(fetchCalls.some(c => /\/datasources\/v1\/accounts\/M-123\/dataSources$/.test(c.url)));
-  // ExportLog écrit
-  assert.ok(prisma.queries.some(q => q.write && /INSERT INTO "ExportLog"/.test(q.sql)));
+  assert.equal(result.succeeded, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(result.logId, 'log-uuid-1');
+  assert.match(calls.find(call => call.method === 'POST' && call.url.pathname.endsWith('/dataSources')).body.displayName, /^FeedPlug [a-f0-9]+$/);
+  assert.equal(calls.find(call => call.url.pathname.endsWith('/productInputs:insert')).url.searchParams.get('dataSource'), source);
+  assert.equal(offers.get('O1'), true);
+  assert.ok(prisma.queries.some(query => query.write && /INSERT INTO "ExportLog"/.test(query.sql)));
 });
 
-test('executeGmcPush counts per-product failures', async () => {
-  let n = 0;
-  const fetch = async (url, opts) => {
-    if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
-      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] }; }, async text() { return ''; } };
-    }
-    if (/productInputs:insert/.test(url)) {
-      n++;
-      if (n === 2) return { ok: false, status: 400, async text() { return 'invalid attribute'; } };
-      return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
-    }
-    return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
-  };
-  const { deps } = makeDeps({
-    fetch,
-    items: [
-      { id: 'i1', title: 'P1', price: 1, customfields: {} },
-      { id: 'i2', title: 'P2', price: 2, customfields: {} },
-      { id: 'i3', title: 'P3', price: 3, customfields: {} },
-    ],
+test('executeGmcPush preserves stale offers on an incomplete push', async () => {
+  const { deps, offers, calls } = makeDeps({
+    savedSource: source, offers: [['older', true]], remote: [['older', source]], failOffer: 'O1',
   });
-  const { executeGmcPush } = createGmcPush(deps);
-  const res = await executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' });
-  assert.equal(res.total, 3);
-  assert.equal(res.succeeded, 2);
-  assert.equal(res.failed, 1);
-  assert.equal(res.errors.length, 1);
+  const result = await createGmcPush(deps).executeGmcPush(pushRequest);
+  assert.equal(result.failed, 1);
+  assert.equal(offers.has('O1'), false);
+  assert.equal(offers.has('older'), true);
+  assert.equal(calls.some(call => call.method === 'DELETE'), false);
+});
+
+test('executeGmcPush removes only tracked offers from its own source after a complete empty push', async () => {
+  const { deps, offers, calls } = makeDeps({
+    items: [],
+    savedSource: source,
+    offers: [['ours', true], ['moved', true], ['ambiguous', false]],
+    remote: [['ours', source], ['moved', externalSource], ['external', externalSource]],
+  });
+  const result = await createGmcPush(deps).executeGmcPush(pushRequest);
+  assert.equal(result.total, 0);
+  assert.equal(result.removed, 1);
+  assert.equal(result.reconciliationPending, 1);
+  const deletions = calls.filter(call => call.method === 'DELETE');
+  assert.equal(deletions.length, 1);
+  assert.equal(deletions[0].url.searchParams.get('dataSource'), source);
+  assert.match(Buffer.from(deletions[0].url.pathname.split('/').at(-1), 'base64url').toString(), /~ours$/);
+  assert.deepEqual([...offers], [['ambiguous', false]]);
+});
+
+test('executeGmcPush updates a legacy API offer in place without taking ownership', async () => {
+  const { deps, offers, calls } = makeDeps({ remote: [['O1', externalSource]], legacyHistory: true });
+  const result = await createGmcPush(deps).executeGmcPush(pushRequest);
+  assert.equal(result.legacyUpdated, 1);
+  assert.equal(offers.has('O1'), false);
+  const patch = calls.find(call => call.method === 'PATCH');
+  assert.equal(patch.url.searchParams.get('dataSource'), externalSource);
+  assert.equal(calls.some(call => call.url.pathname.endsWith('/productInputs:insert')), false);
 });
 
 test('executeGmcPush marks connection expired and throws on 401', async () => {
-  const fetch = async (url, opts) => {
-    if (/\/dataSources$/.test(url) && (!opts || opts.method !== 'POST')) {
-      return { ok: true, status: 200, async json() { return { dataSources: [{ name: 'accounts/M-123/dataSources/ds-1', input: 'API', primaryProductDataSourceInput: {} }] }; }, async text() { return ''; } };
-    }
-    if (/productInputs:insert/.test(url)) {
-      return { ok: false, status: 401, async text() { return 'unauthorized'; } };
-    }
-    return { ok: true, status: 200, async json() { return {}; }, async text() { return ''; } };
-  };
-  const { deps, prisma } = makeDeps({ fetch });
-  const { executeGmcPush } = createGmcPush(deps);
-  await assert.rejects(
-    () => executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' }),
-    (err) => err.statusCode === 401 && err.reconnect === true
-  );
-  assert.ok(prisma.queries.some(q => q.write && /status = 'expired'/.test(q.sql)));
+  const { deps, prisma } = makeDeps({ failOffer: 'O1', failStatus: 401 });
+  await assert.rejects(() => createGmcPush(deps).executeGmcPush(pushRequest),
+    error => error.statusCode === 401 && error.reconnect === true);
+  assert.ok(prisma.queries.some(query => query.write && /status = 'expired'/.test(query.sql)));
 });
 
-test('executeGmcPush throws createPushError when GMC not connected', async () => {
+test('executeGmcPush throws when GMC is not connected', async () => {
   const { deps } = makeDeps({ deps: { getActivePlatformConnectionForPush: async () => null } });
-  const { executeGmcPush } = createGmcPush(deps);
-  await assert.rejects(
-    () => executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' }),
-    (err) => err.statusCode === 400 && /non connecté/i.test(err.message)
-  );
+  await assert.rejects(() => createGmcPush(deps).executeGmcPush(pushRequest),
+    error => error.statusCode === 400 && /non connecté/i.test(error.message));
 });
 
-test('executeGmcPush returns empty result when no items', async () => {
-  const { deps } = makeDeps({ items: [] });
-  const { executeGmcPush } = createGmcPush(deps);
-  const res = await executeGmcPush({ accountId: 'acc1', userId: 'u1', feedId: 'feed1' });
-  assert.equal(res.total, 0);
-  assert.equal(res.succeeded, 0);
-  assert.equal(res.message, 'Aucun produit à pousser');
+test('executeGmcPush stops before Google on billing, foreign feed and rule errors', async () => {
+  for (const [options, request, status] of [
+    [{ billingStatus: 'pending' }, pushRequest, 402],
+    [{}, { ...pushRequest, feedId: 'other-feed' }, 404],
+    [{ ruleError: true }, pushRequest, 503],
+  ]) {
+    const { deps, calls } = makeDeps(options);
+    await assert.rejects(() => createGmcPush(deps).executeGmcPush(request), error => error.statusCode === status);
+    assert.deepEqual(calls, []);
+  }
 });

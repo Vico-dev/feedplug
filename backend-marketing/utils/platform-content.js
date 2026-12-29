@@ -48,6 +48,16 @@ function hasContentValues(value) {
   return Array.isArray(record.highlights) && record.highlights.some((entry) => typeof entry === 'string' && entry.trim());
 }
 
+function storedTextProvenance(record, options, legacy = {}) {
+  if (!options.includeProvenance) return {};
+  return {
+    generated: {
+      title: record.generated?.title ?? Boolean(legacy.title),
+      description: record.generated?.description ?? Boolean(legacy.description),
+    },
+  };
+}
+
 function getStoredOptimizedContent(customFieldsInput, platform, options = {}) {
   const customFields = normalizeCustomFields(customFieldsInput);
   const platformKey = normalizePlatformKey(platform);
@@ -63,6 +73,7 @@ function getStoredOptimizedContent(customFieldsInput, platform, options = {}) {
         highlights: Array.isArray(destinationScoped.highlights)
           ? destinationScoped.highlights.filter((entry) => typeof entry === 'string' && entry.trim())
           : [],
+        ...storedTextProvenance(destinationScoped, options),
       };
     }
     if (!allowPlatformFallback) {
@@ -79,6 +90,10 @@ function getStoredOptimizedContent(customFieldsInput, platform, options = {}) {
       highlights: Array.isArray(platformScoped.highlights)
         ? platformScoped.highlights.filter((entry) => typeof entry === 'string' && entry.trim())
         : [],
+      ...storedTextProvenance(platformScoped, options, {
+        title: platformScoped.optimizedAt,
+        description: platformScoped.optimizedAt,
+      }),
     };
   }
 
@@ -86,6 +101,10 @@ function getStoredOptimizedContent(customFieldsInput, platform, options = {}) {
     title: typeof customFields.optimized_title === 'string' ? customFields.optimized_title : '',
     description: typeof customFields.optimized_description === 'string' ? customFields.optimized_description : '',
     highlights: [],
+    ...storedTextProvenance({}, options, {
+      title: customFields.title_optimized_at,
+      description: customFields.description_optimized_at,
+    }),
   };
 }
 
@@ -122,11 +141,26 @@ function getOptimizedContentForPlatform(item, platform, options = {}) {
   const descText = item.descriptiontext ?? item.descriptionText ?? '';
   const descRaw = (descText || descHtml || '').replace(/<[^>]*>/g, '').trim();
 
+  // Description enrichie par l'IA (canal-agnostique) : /items/:id/enrich la pose
+  // à plat dans customfields.description (la colonne descriptiontext garde le
+  // brut source). Elle prime sur le brut ; l'optimisé PAR CANAL ci-dessous
+  // garde le dernier mot.
+  const enrichedDesc = options.includeProvenance && typeof cf.description === 'string'
+    ? cf.description.replace(/<[^>]*>/g, '').trim()
+    : '';
+
   let title = item.title || '';
-  let description = descRaw || (item.title || '').substring(0, 500);
+  let description = enrichedDesc || descRaw || (item.title || '').substring(0, 500);
   let highlights = [];
 
-  const storedContent = getStoredOptimizedContent(cf, platformKey, { destinationId: options.destinationId });
+  const storedContent = getStoredOptimizedContent(cf, platformKey, {
+    destinationId: options.destinationId,
+    // Transmis (et pas seulement accepté) : les pushs traduits s'en servent
+    // pour interdire à l'override par-plateforme (langue source) d'écraser
+    // la traduction par marché — seul le par-destination a ce droit.
+    allowPlatformFallback: options.allowPlatformFallback,
+    includeProvenance: options.includeProvenance,
+  });
   if (storedContent.title) {
     title = storedContent.title;
   }
@@ -137,7 +171,19 @@ function getOptimizedContentForPlatform(item, platform, options = {}) {
     highlights = storedContent.highlights;
   }
 
-  return { title: title.trim() || (item.title || ''), description: description.trim() || descRaw, highlights };
+  const result = { title: title.trim() || (item.title || ''), description: description.trim() || descRaw, highlights };
+  if (options.includeProvenance) {
+    result.generated = {
+      title: storedContent.title
+        ? storedContent.generated?.title === true
+        : item.generatedTranslation?.title === true || (title !== '' && cf._generatedProductText?.title === title),
+      description: storedContent.description
+        ? storedContent.generated?.description === true
+        : (!enrichedDesc && item.generatedTranslation?.description === true) ||
+          (description !== '' && cf._generatedProductText?.description === description),
+    };
+  }
+  return result;
 }
 
 /**

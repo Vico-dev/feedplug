@@ -22,6 +22,7 @@ import Link from "next/link";
 import { getFeeds, getFeedAudit, updateFeedAutoPush, exportFeedAsCsv,exportFeedAsCsvAmazon, exportFeedAsCsvAmazonForDestination, exportFeedAsCsvBaidu, exportFeedAsCsvBing, exportFeedAsCsvCdiscount, exportFeedAsCsvForDestination, exportFeedAsCsvGemini, exportFeedAsCsvLia, exportFeedAsCsvMeta, exportFeedAsCsvPerplexity, exportFeedAsCsvPinterest, exportFeedAsCsvRakuten, exportFeedAsCsvSnapchat, exportFeedAsCsvTikTok, exportFeedAsCsvYandex, exportFeedAsChatGPT, AMAZON_EXPORT_CHANNELS, type Feed, type FeedAudit } from "@/lib/services/flux.service";
 import { getMarkets, type Market } from "@/lib/services/markets.service";
 import { connectAmazon } from "@/lib/services/platforms.service";
+import { GmcOutcomePanel } from "@/components/flux/gmc-outcome-panel";
 import { CreateExportModal } from "@/components/forms/create-export-modal";
 import { usePlanCapabilities } from "@/hooks/use-plan-capabilities";
 import {
@@ -43,6 +44,9 @@ import { CHANNEL_FAMILY_META, SUPPORTED_CHANNELS } from "@/lib/channels/catalog"
 import { formatLocaleLabel } from "@/lib/markets";
 
 interface PushResult {
+  logId?: string;
+  removed?: number;
+  reconciliationPending?: number;
   total?: number;
   succeeded?: number;
   failed?: number;
@@ -92,6 +96,7 @@ export default function FluxPage() {
   const [exportMenuFeedId, setExportMenuFeedId] = useState<string | null>(null);
   const [pushingId, setPushingId] = useState<string | null>(null);
   const [pushResult, setPushResult] = useState<PushResult | null>(null);
+  const [gmcPublicationId, setGmcPublicationId] = useState<string>();
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [selectedAuditFeedId, setSelectedAuditFeedId] = useState<string | null>(null);
   const [feedAudit, setFeedAudit] = useState<FeedAudit | null>(null);
@@ -328,15 +333,16 @@ export default function FluxPage() {
       const { data } = await apiClient.post<PushResult>(`/platforms/gmc/push/${feedId}${query}`);
       if (data) {
         setPushResult(data);
+        if (data.logId) setGmcPublicationId(data.logId);
         const succeeded = data.succeeded ?? 0;
         const failed = data.failed ?? 0;
         const total = data.total ?? succeeded + failed;
-        if (succeeded === 0 && failed === 0 && total === 0) {
+        if (succeeded === 0 && failed === 0 && total === 0 && !data.removed && !data.reconciliationPending) {
           showToast(data.message || 'Aucun produit a pousser vers Google Merchant Center.', 'info');
         } else if (succeeded === 0 && failed > 0) {
           const firstError = data.errors?.[0]?.errors?.[0] || data.errors?.[0]?.error || 'Erreur Google Merchant Center';
           showToast(`Push GMC échoué: ${failed} erreurs — ${firstError}`, 'error');
-        } else if (failed > 0) {
+        } else if (failed > 0 || data.reconciliationPending) {
           showToast(data.message || `Push GMC partiel: ${succeeded} envoyés, ${failed} erreurs.`, 'error');
         } else {
           showToast(data.message || `Push GMC terminé: ${succeeded} produits envoyés.`, 'success');
@@ -979,6 +985,14 @@ export default function FluxPage() {
             </PageCard>
           </div>
         </DashboardSection>
+
+      {gmcStatus.connected && gmcStatus.merchantId && (
+        <GmcOutcomePanel
+          key={gmcStatus.merchantId}
+          merchant={gmcStatus.merchantName || gmcStatus.merchantId}
+          publicationId={gmcPublicationId}
+        />
+      )}
 
       {/* Push result */}
       {pushResult && (() => {

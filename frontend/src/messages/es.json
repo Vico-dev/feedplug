@@ -948,6 +948,24 @@
       "errorGeneric": "Error",
       "errorNetwork": "No se puede contactar con el servidor. Compruebe su conexión o inténtelo de nuevo."
     },
+    "gmcOutcome": {
+      "googleResultsTitle": "Aprobación de Google · Resultados de la cuenta",
+      "accountResults": "Cuenta {account} · Todos los feeds de la cuenta por país",
+      "checkedAt": "Comprobado el {date}",
+      "refresh": "Actualizar",
+      "loadingGoogleResults": "Cargando resultados de Google…",
+      "outcomeError": "Los resultados de Google no están disponibles temporalmente.",
+      "noApprovalResults": "Por ahora no hay resultados de aprobación.",
+      "partialResults": "Resultados parciales. No se pudieron comprobar algunos productos o países.",
+      "unknownCountry": "País sin especificar",
+      "activeCount": "{count, number} activos",
+      "pendingCount": "{count, number} pendientes",
+      "disapprovedCount": "{count, number} rechazados",
+      "expiringCount": "{count, number} próximos a caducar",
+      "productCount": "{count, plural, one {# producto} other {# productos}}",
+      "noIssueReasons": "Google no ha facilitado motivos detallados.",
+      "openMerchantCenter": "Revisar en Merchant Center ↗"
+    },
     "fluxPage": {
       "statusActive": "Activo",
       "statusError": "Error",

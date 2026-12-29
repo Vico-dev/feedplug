@@ -75,7 +75,10 @@ class ApiClient {
     }
 
     const method = (options.method || 'GET').toUpperCase();
-    const inflightRequestKey = method === 'GET' && !options.signal ? this.getInflightRequestKey(url, headers) : null;
+    // A retry after session renewal must not wait on the request it is retrying.
+    const inflightRequestKey = method === 'GET' && !options.signal && !isRetryAfter401
+      ? this.getInflightRequestKey(url, headers)
+      : null;
     if (inflightRequestKey) {
       const inflight = this.inflightGetRequests.get(inflightRequestKey);
       if (inflight) {
@@ -214,15 +217,14 @@ class ApiClient {
     }
     };
 
-    const requestPromise = executeRequest();
-    if (inflightRequestKey) {
-      this.inflightGetRequests.set(inflightRequestKey, requestPromise as Promise<ApiResponse<unknown>>);
-      requestPromise.finally(() => {
-        if (this.inflightGetRequests.get(inflightRequestKey) === requestPromise) {
-          this.inflightGetRequests.delete(inflightRequestKey);
-        }
-      });
-    }
+    if (!inflightRequestKey) return executeRequest();
+
+    const requestPromise = executeRequest().finally(() => {
+      if (this.inflightGetRequests.get(inflightRequestKey) === requestPromise) {
+        this.inflightGetRequests.delete(inflightRequestKey);
+      }
+    });
+    this.inflightGetRequests.set(inflightRequestKey, requestPromise as Promise<ApiResponse<unknown>>);
     return requestPromise;
   }
 

@@ -17,6 +17,11 @@
 const { decryptObjectSecrets } = require('../lib/secret-crypto');
 const { checkShopifyChannelGrowth } = require('../lib/plan-limits');
 const { parseGmcMerchantOptions } = require('../domains/gmc/push');
+const { STATE_FLOW, STATE_PREFIX, getTestGoogleEmail, getTestMerchant, isTestAccount, isTestConnection } = require('../domains/gmc/test-merchant');
+const {
+  fetchAggregateProductStatuses,
+  summarizeAggregateProductStatuses,
+} = require('../domains/gmc/status');
 
 function registerPlatformsRoutes(app, {
   getPrisma,
@@ -62,6 +67,9 @@ function registerPlatformsRoutes(app, {
   executeAmazonPush,
   executeGmcPush,
   executeLiaShopifySync,
+  fetch,
+  findShopifyFeedForAccount,
+  getActivePlatformConnectionForPush,
   getDestinationPushContext,
   getShopifyAdminAccessForAccount,
   normalizeAppLocale,
@@ -70,11 +78,11 @@ function registerPlatformsRoutes(app, {
   parseJsonObject,
   readOAuthEphemeralState,
   requireAuth,
+  refreshGMCToken,
   resolveDefaultFeedIdForAccount,
   respondLiaScopeMissing,
   revokeGoogleOAuthToken,
   saveGmcConnection,
-  scheduleAutoGmcPush,
   scheduleSyncGoogleAdsPerformance,
   shopifyAdminGraphql,
   storeOAuthEphemeralState,
@@ -108,12 +116,17 @@ app.get('/api/v1/platforms/gmc/auth-url', authenticateJwtOrShopifySession, async
 
   // State CSRF : on stocke le payload en base derrière un UUID opaque au lieu
   // de l'embarquer dans le state OAuth (qui pouvait être forgé par un tiers).
-  const stateId = crypto.randomUUID();
+  const testAccount = isTestAccount(req.accountId);
+  const testGoogleEmail = testAccount ? getTestGoogleEmail() : '';
+  if (testAccount && !testGoogleEmail) {
+    return res.status(503).json({ message: 'Connexion Google Merchant Center de test non configurée.' });
+  }
+  const stateId = (testAccount ? STATE_PREFIX : '') + crypto.randomUUID();
   try {
     await storeOAuthEphemeralState({
       id: stateId,
       provider: OAUTH_EPHEMERAL_PROVIDER_GMC,
-      flow: OAUTH_EPHEMERAL_FLOW_GMC_OAUTH_STATE,
+      flow: testAccount ? STATE_FLOW : OAUTH_EPHEMERAL_FLOW_GMC_OAUTH_STATE,
       payload: {
         accountId: req.accountId,
         locale,
@@ -128,8 +141,9 @@ app.get('/api/v1/platforms/gmc/auth-url', authenticateJwtOrShopifySession, async
   }
 
   const authUrl = oauth2Client.generateAuthUrl({
-    access_type: 'offline',
+    access_type: testAccount ? 'online' : 'offline',
     prompt: 'consent select_account',
+    ...(testAccount ? { login_hint: testGoogleEmail } : {}),
     scope: scopes,
     state: stateId,
   });
@@ -142,6 +156,8 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
   try {
     const { code, state } = req.query;
+    const stateId = typeof state === 'string' ? state : '';
+    const testState = stateId.startsWith(STATE_PREFIX);
     const appUrl = (process.env.APP_URL || 'https://app.feedplug.com').replace(/\/$/, '');
 
     if (!code) {
@@ -159,15 +175,15 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
     let stateData;
     try {
       stateData = await consumeOAuthEphemeralState({
-        id: String(state || ''),
+        id: stateId,
         provider: OAUTH_EPHEMERAL_PROVIDER_GMC,
-        flow: OAUTH_EPHEMERAL_FLOW_GMC_OAUTH_STATE,
+        flow: testState ? STATE_FLOW : OAUTH_EPHEMERAL_FLOW_GMC_OAUTH_STATE,
       });
     } catch (stateError) {
       console.error('GMC callback state lookup:', stateError);
       return res.redirect(buildFluxRedirectUrl(appUrl, 'fr', { gmc: 'error', message: 'Etat OAuth Google invalide.' }));
     }
-    if (!stateData) {
+    if (!stateData || testState !== isTestAccount(stateData.accountId) || (testState && stateData.auditShareToken)) {
       return res.redirect(buildFluxRedirectUrl(appUrl, 'fr', { gmc: 'error', message: 'Etat OAuth Google invalide ou expiré.' }));
     }
     accountId = stateData.accountId;
@@ -219,7 +235,17 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
     // Récupérer les comptes Merchant Center disponibles
     let merchantName = '';
     let merchantOptions = [];
-    try {
+    let merchantAccountsError = null;
+    if (testState) {
+      if (!prismaReady || !prisma || !tokens.access_token) {
+        return res.redirect(buildFluxRedirectUrl(appUrl, dashboardLocale, { gmc: 'error', message: 'Connexion Google de test indisponible.' }));
+      }
+      try {
+        merchantOptions = [await getTestMerchant(fetch, tokens.access_token, email)];
+      } catch (error) {
+        return res.redirect(buildFluxRedirectUrl(appUrl, dashboardLocale, { gmc: 'error', message: error.message }));
+      }
+    } else try {
       // Merchant API : accounts.list remplace content/v2.1/accounts/authinfo
       // (Content API v2.1 fermé le 18/08/2026 ; v1beta coupé le 28/02/2026 → v1).
       const accountsRes = await fetch('https://merchantapi.googleapis.com/accounts/v1/accounts', {
@@ -232,6 +258,61 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
         if (merchantOptions.length > 0) {
           merchantName = merchantOptions[0].merchantName || '';
         }
+      } else {
+        const errorText = await accountsRes.text().catch(() => '');
+        const projectNotRegistered = /not registered with the merchant account|register_as_a_developer/i.test(errorText);
+        merchantAccountsError = {
+          status: accountsRes.status,
+          projectNotRegistered,
+          registrationStarted: false,
+        };
+        console.warn(`[gmc-oauth] accounts.list failed status=${accountsRes.status} projectNotRegistered=${projectNotRegistered}`);
+
+        // Amorçage unique du projet Merchant API. Ce chemin est volontairement
+        // verrouillé sur le compte FeedPlug interne et sur l'identité Google
+        // configurée : un client self-service ne peut jamais enregistrer le
+        // projet GCP sur son propre Merchant Center par inadvertance.
+        const developerMerchantId = String(process.env.GMC_DEVELOPER_ACCOUNT_ID || '').trim();
+        const developerEmail = String(process.env.GMC_DEVELOPER_EMAIL || '').trim().toLowerCase();
+        const developerFeedplugAccountId = String(process.env.GMC_DEVELOPER_FEEDPLUG_ACCOUNT_ID || '').trim();
+        const canRegisterProject = projectNotRegistered
+          && /^\d+$/.test(developerMerchantId)
+          && developerEmail
+          && developerFeedplugAccountId
+          && String(accountId || '') === developerFeedplugAccountId
+          && String(email || '').trim().toLowerCase() === developerEmail;
+
+        if (canRegisterProject) {
+          const registrationRes = await fetch(
+            `https://merchantapi.googleapis.com/accounts/v1/accounts/${developerMerchantId}/developerRegistration:registerGcp`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${tokens.access_token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ developerEmail }),
+            }
+          );
+          const registrationError = registrationRes.ok
+            ? ''
+            : await registrationRes.text().catch(() => '');
+
+          if (registrationRes.ok) {
+            merchantAccountsError.registrationStarted = true;
+            console.info(`[gmc-oauth] Merchant API project registered account=${developerMerchantId}`);
+          } else {
+            const registrationReason = /verified (website|homepage)/i.test(registrationError)
+              ? 'verified_website_required'
+              : /permission|admin|forbidden/i.test(registrationError)
+                ? 'admin_permission_required'
+                : /already_registered/i.test(registrationError)
+                  ? 'already_registered'
+                  : 'registration_failed';
+            merchantAccountsError.registrationReason = registrationReason;
+            console.warn(`[gmc-oauth] Merchant API registration failed status=${registrationRes.status} reason=${registrationReason}`);
+          }
+        }
       }
     } catch (e) {
       console.warn('Erreur récupération comptes MC:', e.message);
@@ -239,10 +320,22 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
 
     const expiry = tokens.expiry_date ? new Date(tokens.expiry_date).toISOString() : null;
     const encryptedAccessToken = tokens.access_token ? encryptSecret(tokens.access_token) : null;
-    const encryptedRefreshToken = tokens.refresh_token ? encryptSecret(tokens.refresh_token) : null;
+    const encryptedRefreshToken = !testState && tokens.refresh_token ? encryptSecret(tokens.refresh_token) : null;
     const selectedMerchant = merchantOptions[0] || null;
 
     if (!selectedMerchant?.merchantId) {
+      let noMerchantMessage = 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.';
+      if (merchantAccountsError?.registrationStarted) {
+        noMerchantMessage = 'Le projet FeedPlug vient d’être enregistré auprès de Google Merchant Center. Patientez cinq minutes, puis cliquez de nouveau sur « Connecter Google ».';
+      } else if (merchantAccountsError?.registrationReason === 'verified_website_required') {
+        noMerchantMessage = 'Google demande un site web validé sur le compte Merchant Center principal avant d’autoriser FeedPlug.';
+      } else if (merchantAccountsError?.registrationReason === 'admin_permission_required') {
+        noMerchantMessage = 'Le compte Google utilisé doit être administrateur du compte Merchant Center principal Agence INCONNU.';
+      } else if (merchantAccountsError?.registrationReason === 'already_registered') {
+        noMerchantMessage = 'Le projet FeedPlug est déjà associé à un autre compte Merchant Center principal.';
+      } else if (merchantAccountsError?.projectNotRegistered) {
+        noMerchantMessage = 'Le projet API FeedPlug doit être enregistré dans le compte Merchant Center principal avant la première connexion.';
+      }
       if (auditShareToken) {
         return res.redirect(`${appUrl}/${auditLocale}/audit-flux/${auditShareToken}?error=no_merchant_account`);
       }
@@ -252,17 +345,17 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
           returnTo: embeddedReturnTo,
           fallbackUrl: buildFluxRedirectUrl(appUrl, dashboardLocale, {
             gmc: 'error',
-            message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+            message: noMerchantMessage,
           }),
           params: {
             gmc: 'error',
-            message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+            message: noMerchantMessage,
           },
         }));
       }
       return res.redirect(buildSurfaceReturnRedirectUrl(appUrl, stateData.returnTo, buildLocalizedAppUrl(appUrl, dashboardLocale, '/flux'), {
         gmc: 'error',
-        message: 'Aucun Merchant Center accessible n’a ete trouve pour ce compte Google.',
+        message: noMerchantMessage,
       }));
     }
 
@@ -317,9 +410,6 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
         email,
         scope: tokens.scope || '',
       });
-      // Premier push immédiat : le marchand attend de voir ses produits dans
-      // Merchant Center dès la connexion, sans passer par la page Flux.
-      scheduleAutoGmcPush(accountId, null, 'connexion GMC', 0);
     }
     
     if (prismaReady && prisma && auditShareToken) {
@@ -370,11 +460,13 @@ app.get('/api/v1/platforms/gmc/callback', async (req, res) => {
       merchant: selectedMerchant.merchantId || '',
     }));
   } catch (error) {
-    console.error('GMC OAuth callback error:', error);
+    const testState = typeof req.query.state === 'string' && req.query.state.startsWith(STATE_PREFIX);
+    if (testState) console.warn('GMC test OAuth callback failed:', error.name);
+    else console.error('GMC OAuth callback error:', error);
     const appUrl = (process.env.APP_URL || 'https://app.feedplug.com').replace(/\/$/, '');
     res.redirect(buildFluxRedirectUrl(appUrl, 'fr', {
       gmc: 'error',
-      message: error.message || 'Connexion Google Merchant Center impossible.',
+      message: testState ? 'Connexion du Merchant Center de test impossible.' : error.message || 'Connexion Google Merchant Center impossible.',
     }));
   }
 });
@@ -412,6 +504,75 @@ app.get('/api/v1/platforms/gmc/status', authenticateJwtOrShopifySession, async (
   }
 });
 
+// Résultat réellement observé par Google après traitement asynchrone du push.
+// Les compteurs viennent d'AggregateProductStatuses et sont séparés du nombre
+// d'insertions HTTP réussies : "envoyé" ne veut donc plus dire "accepté".
+app.get('/api/v1/platforms/gmc/outcome', authenticateJwtOrShopifySession, async (req, res) => {
+  try {
+    const prisma = getPrisma(); const prismaReady = getPrismaReady();
+    if (!prismaReady || !prisma) {
+      return res.status(503).json({ message: 'Service non disponible' });
+    }
+
+    const connection = await getActivePlatformConnectionForPush(req.accountId, 'gmc');
+    if (!connection?.merchantid || (isTestAccount(req.accountId) && !isTestConnection(connection))) {
+      return res.status(409).json({
+        connected: false,
+        message: 'Connectez Google Merchant Center pour consulter le résultat de diffusion.',
+      });
+    }
+
+    async function renewAccessToken() {
+      if (isTestAccount(req.accountId)) {
+        throw Object.assign(new Error('Connexion Google de test à renouveler.'), { statusCode: 401 });
+      }
+      return refreshGMCToken(connection);
+    }
+    let accessToken = connection.accesstoken;
+    if (!accessToken || (connection.tokenexpiry && new Date(connection.tokenexpiry) < new Date())) {
+      accessToken = await renewAccessToken();
+    }
+
+    let aggregate;
+    try {
+      aggregate = await fetchAggregateProductStatuses({
+        fetch,
+        merchantId: connection.merchantid,
+        accessToken,
+      });
+    } catch (error) {
+      if (error?.statusCode !== 401) throw error;
+      accessToken = await renewAccessToken();
+      aggregate = await fetchAggregateProductStatuses({
+        fetch,
+        merchantId: connection.merchantid,
+        accessToken,
+      });
+    }
+
+    const summary = summarizeAggregateProductStatuses(aggregate.rows);
+    return res.json({
+      connected: true,
+      merchantId: connection.merchantid,
+      checkedAt: new Date().toISOString(),
+      partial: aggregate.partial,
+      ...summary,
+      message: summary.available
+        ? 'Statut calculé par Google Merchant Center après traitement des produits.'
+        : 'Google ne remonte pas encore de statut Shopping Ads. Le traitement peut prendre quelques minutes après un envoi.',
+    });
+  } catch (error) {
+    console.error('GMC outcome error:', error?.message || error);
+    const reconnect = error?.statusCode === 401 || /refresh token|reconnect/i.test(error?.message || '');
+    return res.status(reconnect ? 401 : 502).json({
+      message: reconnect
+        ? 'La connexion Google Merchant Center doit être renouvelée.'
+        : 'Le résultat Google Merchant Center est temporairement indisponible.',
+      reconnect: reconnect || undefined,
+    });
+  }
+});
+
 // 4. Déconnecter GMC
 app.delete('/api/v1/platforms/gmc/disconnect', authenticateJwtOrShopifySession, async (req, res) => {
       const prisma = getPrisma(); const prismaReady = getPrismaReady();
@@ -424,7 +585,7 @@ app.delete('/api/v1/platforms/gmc/disconnect', authenticateJwtOrShopifySession, 
         LIMIT 1
       `, req.accountId);
 
-      if (connections?.length) {
+      if (connections?.length && !isTestAccount(req.accountId)) {
         await revokeGoogleOAuthToken(
           decryptSecret(connections[0].refreshtoken) || decryptSecret(connections[0].accesstoken)
         );
@@ -468,6 +629,7 @@ app.get('/api/v1/platforms/gmc/selection/:selectionId', authenticateJwtOrShopify
 });
 
 app.post('/api/v1/platforms/gmc/select-merchant', authenticateJwtOrShopifySession, async (req, res) => {
+  if (isTestAccount(req.accountId)) return res.status(403).json({ message: 'Ce test cible uniquement le compte Merchant Center dédié.' });
   try {
     const selectionId = String(req.body?.selectionId || '').trim();
     const merchantId = String(req.body?.merchantId || '').trim();
@@ -507,9 +669,6 @@ app.post('/api/v1/platforms/gmc/select-merchant', authenticateJwtOrShopifySessio
       provider: OAUTH_EPHEMERAL_PROVIDER_GMC,
       flow: OAUTH_EPHEMERAL_FLOW_GMC_SELECTION,
     });
-
-    // Premier push immédiat après le choix du compte Merchant Center.
-    scheduleAutoGmcPush(req.accountId, null, 'connexion GMC', 0);
 
     res.json({
       connected: true,
@@ -1565,6 +1724,10 @@ app.post('/api/v1/platforms/gmc/push/:feedId', authenticateJwtOrShopifySession, 
     if (!await verifyFeedAccess(feedId, req.accountId)) {
       return res.status(403).json({ message: 'Accès refusé à ce flux' });
     }
+    if (req.user?.shopifyShop) {
+      const shopFeed = await findShopifyFeedForAccount(req.accountId, req.user.shopifyShop);
+      if (shopFeed?.feedId !== feedId) return res.status(403).json({ message: 'Ce flux ne correspond pas à la boutique Shopify connectée.' });
+    }
     const destinationContext = req.query.destinationId
       ? await getDestinationPushContext(req.accountId, String(req.query.destinationId), 'gmc')
       : null;
@@ -1580,6 +1743,7 @@ app.post('/api/v1/platforms/gmc/push/:feedId', authenticateJwtOrShopifySession, 
     res.status(error.statusCode || 500).json({
       message: error.message,
       reconnect: error.reconnect === true || undefined,
+      code: error.code || undefined,
     });
   }
 });
@@ -1593,7 +1757,9 @@ app.post('/api/v1/platforms/gmc/push', authenticateJwtOrShopifySession, async (r
     if (!prismaReady || !prisma) {
       return res.status(503).json({ message: 'Service non disponible' });
     }
-    const feedId = await resolveDefaultFeedIdForAccount(req.accountId);
+    const feedId = req.user?.shopifyShop
+      ? (await findShopifyFeedForAccount(req.accountId, req.user.shopifyShop))?.feedId
+      : await resolveDefaultFeedIdForAccount(req.accountId);
     if (!feedId) {
       return res.status(404).json({ message: 'Aucun flux produit trouvé pour ce compte.' });
     }
@@ -1608,6 +1774,7 @@ app.post('/api/v1/platforms/gmc/push', authenticateJwtOrShopifySession, async (r
     res.status(error.statusCode || 500).json({
       message: error.message,
       reconnect: error.reconnect === true || undefined,
+      code: error.code || undefined,
     });
   }
 });
