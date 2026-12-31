@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
 
@@ -150,13 +151,13 @@ function MentionsContent({ isEn }: { isEn: boolean }) {
       <h2>{isEn ? "6. Related policies" : "6. Politiques associées"}</h2>
       <ul>
         <li>
-          <a href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</a>
+          <Link href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</Link>
         </li>
         <li>
-          <a href="/legal/terms">{isEn ? "Terms of service" : "Conditions générales d'utilisation"}</a>
+          <Link href="/legal/terms">{isEn ? "Terms of service" : "Conditions générales d'utilisation"}</Link>
         </li>
         <li>
-          <a href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</a>
+          <Link href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</Link>
         </li>
       </ul>
 
