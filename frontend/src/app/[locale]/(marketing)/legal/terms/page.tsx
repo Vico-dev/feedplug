@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
 
@@ -178,7 +179,7 @@ function TermsContent({ isEn }: { isEn: boolean }) {
       <h2>{isEn ? "14. Personal data and privacy" : "14. Données personnelles et vie privée"}</h2>
       <p>
         {isEn ? "Processing of personal data is governed by our " : "Le traitement des données personnelles est régi par notre "}
-        <a href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</a>
+        <Link href="/legal/privacy">{isEn ? "Privacy policy" : "Politique de confidentialité"}</Link>
         {isEn ? ", which forms an integral part of these terms." : ", partie intégrante des présentes."}
       </p>
 

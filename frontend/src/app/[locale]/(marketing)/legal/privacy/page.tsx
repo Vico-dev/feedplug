@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useLocale } from "next-intl";
 import LegalPageShell from "@/components/marketing/LegalPageShell";
 
@@ -294,7 +295,7 @@ function PrivacyContent({ isEn }: { isEn: boolean }) {
           ? "FeedPlug uses strictly necessary cookies (session, CSRF) and a minimal analytics cookie aggregated and anonymised. No third-party advertising cookies are set."
           : "FeedPlug utilise des cookies strictement nécessaires (session, CSRF) et un cookie d'analyse minimal agrégé et anonymisé. Aucun cookie publicitaire tiers n'est déposé."}{" "}
         {isEn ? "Details: " : "Détails : "}
-        <a href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</a>.
+        <Link href="/legal/cookies">{isEn ? "Cookie policy" : "Politique cookies"}</Link>.
       </p>
 
       {/* === 11. Updates === */}

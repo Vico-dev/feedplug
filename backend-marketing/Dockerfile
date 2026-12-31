@@ -1,4 +1,4 @@
-FROM node:20-slim
+FROM node:22-slim
 
 # OpenSSL pour Prisma + Chromium (rendu PDF de l'audit via puppeteer-core).
 # Chromium est installé AVEC ses recommends pour garantir toutes ses libs runtime.

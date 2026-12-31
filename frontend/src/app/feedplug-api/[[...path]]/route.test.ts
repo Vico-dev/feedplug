@@ -14,7 +14,7 @@ function context(path: string) {
   return { params: Promise.resolve({ path: path.split("/") }) };
 }
 
-function request(path: string, init?: RequestInit) {
+function request(path: string, init?: ConstructorParameters<typeof NextRequest>[1]) {
   const headers = new Headers(init?.headers);
   headers.set("Host", new URL(appOrigin).host);
   return new NextRequest(`${appOrigin}/feedplug-api/${path}`, { ...init, headers });

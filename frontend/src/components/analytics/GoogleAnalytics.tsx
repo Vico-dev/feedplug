@@ -22,6 +22,8 @@ function isConsumerHostname(hostname: string) {
 
 export default function GoogleAnalytics() {
   const pathname = usePathname();
+  const registrationPath = /^(?:\/[a-z]{2}(?:-[A-Z]{2})?)?\/register\/?$/.test(pathname || "");
+  const auditReportPath = /^(?:\/[a-z]{2})?\/audit-flux\/[^/]+\/?$/.test(pathname || "");
   const [consentGiven, setConsentGiven] = useState(false);
   const [consumerHost, setConsumerHost] = useState(false);
 
@@ -31,12 +33,21 @@ export default function GoogleAnalytics() {
   //  - conso comparateur : clé cmp_cookie_consent ('all' = accepté) lue au
   //    montage + event 'cmp-consent' dispatché en live par la bannière conso.
   useEffect(() => {
+    let cancelled = false;
+    let shouldEnableConsent = false;
+
     try {
-      if (localStorage.getItem(CMP_CONSENT_KEY) === "all") setConsentGiven(true);
+      shouldEnableConsent = localStorage.getItem(CMP_CONSENT_KEY) === "all";
     } catch {
       /* stockage indisponible : on reste sur "pas de consentement" */
     }
-    setConsumerHost(isConsumerHostname(window.location.hostname));
+
+    const shouldUseConsumerHost = isConsumerHostname(window.location.hostname);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (shouldEnableConsent) setConsentGiven(true);
+      if (shouldUseConsumerHost) setConsumerHost(true);
+    });
 
     const onCmpConsent = (event: Event) => {
       const detail = (event as CustomEvent).detail;
@@ -44,7 +55,10 @@ export default function GoogleAnalytics() {
       else if (detail === "essential") setConsentGiven(false);
     };
     window.addEventListener("cmp-consent", onCmpConsent);
-    return () => window.removeEventListener("cmp-consent", onCmpConsent);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("cmp-consent", onCmpConsent);
+    };
   }, []);
 
   const handleAccept = useCallback(() => {
@@ -62,7 +76,7 @@ export default function GoogleAnalytics() {
   return (
     <>
       {/* GTM only loads after cookie consent (bannière marketing OU conso) */}
-      {consentGiven && GTM_ID && (
+      {consentGiven && GTM_ID && !registrationPath && !auditReportPath && (
         <>
           <Script id="gtm-init" strategy="afterInteractive">
             {`

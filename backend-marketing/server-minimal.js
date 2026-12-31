@@ -81,6 +81,7 @@ const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const { loadAccountSession, canUseAccountRoute } = require('./lib/account-session');
 const { OAuth2Client } = require('google-auth-library');
 const helmet = require('helmet');
 const nodemailer = require('nodemailer');
@@ -1589,6 +1590,33 @@ async function enforceAccountAccess(req, res) {
   return res.status(accessDecision.status).json(accessDecision.body);
 }
 
+async function authenticateAccountSession(req, res, next, decoded) {
+  if (!decoded?.accountId) {
+    return res.status(403).json({ message: 'Compte non associé au token' });
+  }
+  if (!prismaReady || !prisma) {
+    return res.status(503).json({ message: 'Authentification temporairement indisponible' });
+  }
+  let user;
+  try {
+    user = await loadAccountSession(prisma, decoded);
+  } catch (error) {
+    console.warn('Compte de session indisponible:', error?.message);
+    return res.status(503).json({ message: 'Authentification temporairement indisponible' });
+  }
+  if (!user) {
+    return res.status(401).json({ message: 'Session expirée ou révoquée' });
+  }
+  if (!canUseAccountRoute(req, user)) {
+    return res.status(403).json({ message: 'Permissions insuffisantes pour cette action' });
+  }
+  req.user = user;
+  req.accountId = user.accountId;
+  const accessAllowed = await enforceAccountAccess(req, res);
+  if (accessAllowed !== true) return accessAllowed;
+  return next();
+}
+
 const authenticateToken = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
@@ -1597,22 +1625,13 @@ const authenticateToken = async (req, res, next) => {
     return res.status(401).json({ message: 'Token d\'accès requis' });
   }
 
+  let decoded;
   try {
-    const user = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
-    if (await isTokenRevoked(user)) {
-      return res.status(401).json({ message: 'Token révoqué' });
-    }
-    req.user = user;
-    req.accountId = user.accountId;
-    if (!req.accountId) {
-      return res.status(403).json({ message: 'Compte non associé au token' });
-    }
-    const accessAllowed = await enforceAccountAccess(req, res);
-    if (accessAllowed !== true) return accessAllowed;
-    next();
+    decoded = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
   } catch (err) {
     return res.status(403).json({ message: 'Token invalide' });
   }
+  return authenticateAccountSession(req, res, next, decoded);
 };
 
 /**
@@ -1637,25 +1656,13 @@ const authenticateJwtOrShopifySession = async (req, res, next) => {
   }
 
   // 1) JWT FeedPlug
+  let decoded;
   try {
-    const user = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
-    if (!user?.accountId) {
-      // Token JWT bien signé mais sans accountId : on rejette plutôt que de
-      // basculer sur Shopify (risque de routage cross-tenant si on tentait
-      // l'auto-provisioning derrière).
-      return res.status(403).json({ message: 'Compte non associé au token' });
-    }
-    if (await isTokenRevoked(user)) {
-      return res.status(401).json({ message: 'Token révoqué' });
-    }
-    req.user = user;
-    req.accountId = user.accountId;
-    const accessAllowed = await enforceAccountAccess(req, res);
-    if (accessAllowed !== true) return accessAllowed;
-    return next();
+    decoded = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
   } catch {
     // Bascule sur session token Shopify
   }
+  if (decoded) return authenticateAccountSession(req, res, next, decoded);
 
   // 2) Shopify session token — embedded = app listée uniquement.
   const listedApp = SHOPIFY_APPS.listed;
@@ -1813,7 +1820,7 @@ const requireSchemaRepairEnabled = (req, res, next) => {
 
 // Middleware : requiert un token JWT valide ET extrait accountId. Bloque si absent.
 const requireAuth = async (req, res, next) => {
-  if (req.path === '/scheduled-runs') {
+  if (req.method === 'POST' && req.path === '/scheduled-runs' && req.baseUrl === '/api/v1/ingestion') {
     return next();
   }
   const authHeader = req.headers['authorization'];
@@ -1823,22 +1830,14 @@ const requireAuth = async (req, res, next) => {
     return res.status(401).json({ message: 'Authentification requise' });
   }
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
-    req.user = decoded;
-    req.accountId = decoded.accountId;
-
-    if (!req.accountId) {
-      return res.status(403).json({ message: 'Compte non associé au token' });
-    }
-
-    const accessAllowed = await enforceAccountAccess(req, res);
-    if (accessAllowed !== true) return accessAllowed;
-    next();
+    decoded = jwt.verify(token, EFFECTIVE_JWT_SECRET, JWT_VERIFY_OPTIONS);
   } catch (err) {
     // 401 = non authentifié (token manquant/expiré/invalide) → le frontend peut tenter un refresh
     return res.status(401).json({ message: 'Token invalide ou expiré' });
   }
+  return authenticateAccountSession(req, res, next, decoded);
 };
 
 // Appliquer requireAuth à TOUTES les routes /api/v1/ingestion, enrichment, optimization, rules, performance

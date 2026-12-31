@@ -24,7 +24,7 @@ export default [
         setImmediate: "readonly", queueMicrotask: "readonly",
         __dirname: "readonly", __filename: "readonly",
         URL: "readonly", URLSearchParams: "readonly",
-        fetch: "readonly", AbortController: "readonly",
+        fetch: "readonly", AbortController: "readonly", AbortSignal: "readonly",
         TextEncoder: "readonly", TextDecoder: "readonly",
         crypto: "readonly", structuredClone: "readonly",
         globalThis: "readonly", FormData: "readonly", Blob: "readonly",
