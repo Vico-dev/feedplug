@@ -45,6 +45,8 @@ const record = { args };
 if (args[0] === 'builds') {
   record.files = fs.readdirSync(args[2], { recursive: true }).sort();
   record.entry = fs.readFileSync(path.join(args[2], 'server-minimal.js'), 'utf8');
+  const configArg = args.find(arg => arg.startsWith('--config='));
+  if (configArg) record.config = JSON.parse(fs.readFileSync(configArg.slice('--config='.length), 'utf8'));
 }
 fs.appendFileSync(process.env.QA_TRACE, JSON.stringify(record) + '\\n');
 `, 0o700);
@@ -77,14 +79,19 @@ test('standard deployment builds the filtered commit and updates only the produc
   assert.deepEqual(otherCalls, []);
   assert(build.args.includes('--project=feedplug-prod'));
   assert(build.args.includes('--region=europe-west1'));
-  assert(!build.args.some(arg => arg.startsWith('--config')));
-  const tag = build.args.find(arg => /^--tag=gcr\.io\/feedplug-prod\/feedplug-backend-marketing:[a-f0-9]{12}-\d{14}-[a-zA-Z0-9]+$/.test(arg));
-  assert(tag);
+  assert(build.args.includes('--service-account=projects/feedplug-prod/serviceAccounts/feedplug-build-publisher@feedplug-prod.iam.gserviceaccount.com'));
+  const [image] = build.config.images;
+  assert.match(image, /^gcr\.io\/feedplug-prod\/feedplug-backend-marketing:[a-f0-9]{12}-\d{14}-[a-zA-Z0-9]+$/);
+  assert.deepEqual(build.config, {
+    steps: [{ name: 'gcr.io/cloud-builders/docker', args: ['build', '-t', image, '.'] }],
+    images: [image],
+    options: { logging: 'CLOUD_LOGGING_ONLY' },
+  });
   assert.deepEqual(build.files, ['.dockerignore', '.gcloudignore', 'Dockerfile', 'config', 'config/runtime.js', 'server-minimal.js']);
   assert.equal(build.entry, 'module.exports = "committed";\n');
   assert.deepEqual(deploy.args, [
     'run', 'services', 'update', 'feedplug-backend-marketing', '--project=feedplug-prod', '--region=europe-west1',
-    '--no-traffic', '--quiet', tag.replace('--tag=', '--image='),
+    '--no-traffic', '--quiet', `--image=${image}`,
   ]);
 });
 
@@ -120,6 +127,13 @@ test('deploy changes only the image on an existing service with no traffic', con
 test('refuses to build to a repository outside the chosen project', context => {
   const repository = prepareRepository(context);
   const result = repository.run('--build-only', { IMAGE_REPOSITORY: 'europe-west1-docker.pkg.dev/other-project/qa' });
+  assert.equal(result.status, 2);
+  assert.deepEqual(repository.calls(), []);
+});
+
+test('rejects a Cloud Build identity from a different project', context => {
+  const repository = prepareRepository(context);
+  const result = repository.run('--build-only', { BUILD_SERVICE_ACCOUNT: 'builder@other-project.iam.gserviceaccount.com' });
   assert.equal(result.status, 2);
   assert.deepEqual(repository.calls(), []);
 });

@@ -124,7 +124,31 @@ cat >> "$BUILD_DIR/.dockerignore" <<'EOF'
 EOF
 
 IMAGE="$IMAGE_REPOSITORY/${SERVICE:-feedplug-backend-marketing}:${SOURCE_COMMIT:0:12}-$(date -u +%Y%m%d%H%M%S)-${WORK_DIR##*.}"
-BUILD_ARGS=(builds submit "$BUILD_DIR" --project="$PROJECT_ID" --region="$REGION" --quiet --tag="$IMAGE")
+BUILD_ARGS=(builds submit "$BUILD_DIR" --project="$PROJECT_ID" --region="$REGION" --quiet)
+BUILD_SERVICE_ACCOUNT="${BUILD_SERVICE_ACCOUNT:-}"
+if [[ "$PROJECT_ID" == feedplug-prod ]]; then
+  BUILD_SERVICE_ACCOUNT="${BUILD_SERVICE_ACCOUNT:-feedplug-build-publisher@feedplug-prod.iam.gserviceaccount.com}"
+fi
+
+if [[ -n "$BUILD_SERVICE_ACCOUNT" ]]; then
+  if [[ ! "$BUILD_SERVICE_ACCOUNT" =~ ^[a-z][a-z0-9-]+@"$PROJECT_ID"\.iam\.gserviceaccount\.com$ ]]; then
+    echo 'Le compte Cloud Build doit appartenir au projet cible.' >&2
+    exit 2
+  fi
+  BUILD_CONFIG="$WORK_DIR/build.json"
+  node -e '
+    const image = process.argv[1];
+    const config = {
+      steps: [{ name: "gcr.io/cloud-builders/docker", args: ["build", "-t", image, "."] }],
+      images: [image],
+      options: { logging: "CLOUD_LOGGING_ONLY" },
+    };
+    process.stdout.write(JSON.stringify(config));
+  ' "$IMAGE" > "$BUILD_CONFIG"
+  BUILD_ARGS+=(--config="$BUILD_CONFIG" --service-account="projects/$PROJECT_ID/serviceAccounts/$BUILD_SERVICE_ACCOUNT")
+else
+  BUILD_ARGS+=(--tag="$IMAGE")
+fi
 if [[ -n "${GCS_SOURCE_STAGING_DIR:-}" ]]; then
   BUILD_ARGS+=(--gcs-source-staging-dir="$GCS_SOURCE_STAGING_DIR")
 fi

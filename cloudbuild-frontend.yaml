@@ -1,3 +1,5 @@
+serviceAccount: projects/feedplug-prod/serviceAccounts/feedplug-build-release@feedplug-prod.iam.gserviceaccount.com
+
 steps:
   # Build l'image Docker avec NEXT_PUBLIC_SHOPIFY_API_KEY baked dans le bundle.
   # Sans le build-arg, Next.js inline la variable comme "" et App Bridge ne charge pas.
@@ -40,7 +42,6 @@ steps:
       # Label de révision : `gcloud run services describe` révèle le commit déployé.
       - '--update-labels'
       - 'git-sha=${_GIT_SHA}'
-      - '--allow-unauthenticated'
       - '--port'
       - '3000'
       - '--memory'

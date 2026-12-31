@@ -1,3 +1,5 @@
+serviceAccount: projects/feedplug-prod/serviceAccounts/feedplug-build-scheduler@feedplug-prod.iam.gserviceaccount.com
+
 steps:
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: 'bash'
@@ -64,3 +66,6 @@ steps:
           --description='Push automatique quotidien des flux vers GMC/Amazon'
     id: 'configure-scheduler-job'
     waitFor: ['-']
+
+options:
+  logging: CLOUD_LOGGING_ONLY

@@ -1,3 +1,5 @@
+serviceAccount: projects/feedplug-prod/serviceAccounts/feedplug-build-release@feedplug-prod.iam.gserviceaccount.com
+
 substitutions:
   _GIT_SHA: 'unknown'   # passé par deploy-backend-marketing.sh : git rev-parse --short HEAD
 
@@ -32,7 +34,6 @@ steps:
       # headless (le PDF d'audit). gen1 (gVisor) fait crasher Chrome (SIGTRAP).
       - '--execution-environment'
       - 'gen2'
-      - '--allow-unauthenticated'
       - '--port'
       - '8080'
       - '--memory'
@@ -136,3 +137,6 @@ steps:
 images:
   - 'gcr.io/$PROJECT_ID/feedplug-backend-marketing:${_GIT_SHA}'
   - 'gcr.io/$PROJECT_ID/feedplug-backend-marketing:$BUILD_ID'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
