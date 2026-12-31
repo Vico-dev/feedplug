@@ -334,7 +334,7 @@ async function getAuditPdfBrowser() {
   if (auditPdfBrowserPromise) {
     try {
       const existing = await auditPdfBrowserPromise;
-      if (existing && existing.connected !== false && existing.isConnected && existing.isConnected()) {
+      if (existing?.connected) {
         return existing;
       }
     } catch {
