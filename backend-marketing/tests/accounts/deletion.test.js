@@ -51,6 +51,8 @@ test('buildAccountDeletionStatements supprime les enfants AVANT le compte', () =
   assert.ok(tables.indexOf('FeedError') < tables.indexOf('IngestionRun'));
   assert.ok(tables.indexOf('FeedItem') < tables.indexOf('Feed'));
   assert.ok(tables.indexOf('Feed') < tables.indexOf('FeedSource') || tables.indexOf('FeedSource') > tables.indexOf('Feed'));
+  assert.ok(tables.indexOf('FeedSource') < tables.indexOf('Credential'));
+  assert.ok(tables.indexOf('Credential') < tables.indexOf('Account'));
   assert.ok(tables.indexOf('Feed') < tables.indexOf('Account'));
 
   // Toutes les requêtes ciblent bien le compte demandé.

@@ -7,7 +7,7 @@
  *    parent), les requêtes SQL de suppression. Le schéma Prisma pose
  *    `onDelete: Cascade` sur la plupart des relations vers Account, donc la
  *    suppression de la ligne Account suffit pour celles-là. Mais quelques
- *    relations n'ont PAS de cascade (FeedSource, Feed, ExportLog) et la chaîne
+ *    relations n'ont PAS de cascade (FeedSource, Feed, Credential, ExportLog) et la chaîne
  *    des feeds (FeedItem, IngestionRun, FeedError, EnrichmentSource,
  *    FeedItemRevision) doit être nettoyée manuellement avant de supprimer
  *    l'Account, sinon violation de clé étrangère. StoreLocation /
@@ -99,6 +99,10 @@ function buildAccountDeletionStatements(accountId) {
     child(`DELETE FROM "Feed" WHERE accountid = $1::text`),
     // 2) FeedSource (FK non-cascade).
     child(`DELETE FROM "FeedSource" WHERE accountid = $1::text`),
+    child(`
+      DELETE FROM "Credential" c WHERE c.accountid = $1::text
+        AND NOT EXISTS (SELECT 1 FROM "FeedSource" s WHERE s.credentialid = c.id)
+    `),
     // 3) ExportLog (FK non-cascade).
     child(`DELETE FROM "ExportLog" WHERE accountid = $1::text`),
     // 4) Tables sans FK vers Account mais portant accountid (RGPD).

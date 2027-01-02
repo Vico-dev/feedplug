@@ -5754,7 +5754,7 @@ app.get('/api/v1/accounts/export', authenticateToken, async (req, res) => {
 // Account (User, Market, Destination, Billing, etc.) — la suppression de la
 // ligne Account les efface automatiquement. MAIS quelques relations n'ont PAS
 // de cascade et provoqueraient une violation de clé étrangère :
-//   - FeedSource.account, Feed.account, ExportLog.account
+//   - FeedSource, Feed, Credential et ExportLog
 // et la chaîne des feeds (FeedItem, IngestionRun, FeedError, EnrichmentSource,
 // FeedItemRevision) doit être supprimée dans l'ordre enfant -> parent.
 // StoreLocation / LocalInventory n'ont pas de FK vers Account mais portent un
