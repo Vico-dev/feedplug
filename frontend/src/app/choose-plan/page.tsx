@@ -4,6 +4,8 @@ import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { useTranslations } from "next-intl";
+import Link from "next/link";
 import { CHOOSE_PLAN_DRAFT_KEY, PLAN_SELECTION_KEY, parsePlanSelection } from "@/lib/plan-selection";
 import { apiClient } from "@/lib/api";
 import { ArrowRight, ArrowLeft } from "lucide-react";
@@ -189,10 +191,11 @@ type ChoosePlanDraft = {
 };
 
 export default function ChoosePlanPage() {
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const localePrefix = getLocalePrefixFromPathname(pathname);
+  const t = useTranslations("b2bAuth.common");
   const [locationSearch, setLocationSearch] = useState("");
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [productTier, setProductTier] = useState<ProductTier>(1000);
@@ -456,6 +459,11 @@ export default function ChoosePlanPage() {
   return (
     <main className="grid min-h-dvh place-items-center bg-[var(--workspace-bg)] px-4 py-6 sm:px-6">
       <div className="w-full max-w-[560px] rounded-xl border border-[var(--line)] bg-white p-4 sm:p-6">
+        {user?.role === "OWNER" && (
+          <Link className="mb-5 inline-block text-sm underline" href={buildLocalizedPath("/parametres", localePrefix)}>
+            {t("manageAccountData")}
+          </Link>
+        )}
         <div style={{ display: "flex", gap: "8px", marginBottom: "32px" }}>
           {[1, 2, 3].map((s) => (
             <div

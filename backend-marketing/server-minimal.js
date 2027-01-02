@@ -1581,6 +1581,7 @@ async function enforceAccountAccess(req, res) {
   const accessDecision = evaluateAuthenticatedAccess({
     accountId: req.accountId,
     path: req.originalUrl || req.path,
+    method: req.method,
     isStaff: isStaffUser(req),
     accessState,
   });
@@ -5611,8 +5612,7 @@ app.put('/api/v1/accounts', authenticateToken, async (req, res) => {
 });
 
 // ===== RGPD : portabilité des données (export) =====
-// Export JSON des données du compte : profil, équipe, feeds (+ comptage items),
-// billing. OWNER uniquement. La privacy policy promet ce droit à la portabilité.
+// Export JSON du profil, de l’équipe, des flux, du catalogue et de la facturation. OWNER uniquement.
 app.get('/api/v1/accounts/export', authenticateToken, async (req, res) => {
   try {
     if (!prismaReady || !prisma) {
@@ -5665,8 +5665,8 @@ app.get('/api/v1/accounts/export', authenticateToken, async (req, res) => {
         ORDER BY f.createdat ASC
       `, accountId);
     } catch (feedErr) {
+      if (!isMissingTableError(feedErr)) throw feedErr;
       console.warn('GET /accounts/export feeds error:', feedErr?.message);
-      feeds = [];
     }
 
     let billing = null;
@@ -5733,9 +5733,15 @@ app.get('/api/v1/accounts/export', authenticateToken, async (req, res) => {
     const filename = `feedplug-export-${accountId}.json`;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    return res.status(200).send(JSON.stringify(exportPayload, null, 2));
+    res.setHeader('Cache-Control', 'no-store');
+    const { Readable } = require('node:stream');
+    const { pipeline } = require('node:stream/promises');
+    const { streamAccountExport } = require('./domains/accounts/export-catalog');
+    await pipeline(Readable.from(streamAccountExport(prisma, accountId, exportPayload)), res);
   } catch (error) {
-    console.error('GET /accounts/export error:', error);
+    if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error('GET /accounts/export error:', error);
+    if (res.destroyed) return;
+    if (res.headersSent) return res.destroy();
     res.status(500).json({ message: 'Erreur lors de l\'export des données du compte' });
   }
 });
@@ -5748,12 +5754,15 @@ app.get('/api/v1/accounts/export', authenticateToken, async (req, res) => {
 // Account (User, Market, Destination, Billing, etc.) — la suppression de la
 // ligne Account les efface automatiquement. MAIS quelques relations n'ont PAS
 // de cascade et provoqueraient une violation de clé étrangère :
-//   - FeedSource.account, Feed.account, ExportLog.account
+//   - FeedSource, Feed, Credential et ExportLog
 // et la chaîne des feeds (FeedItem, IngestionRun, FeedError, EnrichmentSource,
 // FeedItemRevision) doit être supprimée dans l'ordre enfant -> parent.
 // StoreLocation / LocalInventory n'ont pas de FK vers Account mais portent un
 // accountid : on les nettoie aussi pour ne laisser aucune donnée résiduelle.
 // Le tout dans une transaction : soit tout part, soit rien.
+const { AccountDeletionError, deleteAccountStorage, ensureWebBillingEnded, isMissingTableError, runAccountDeletion } = require('./domains/accounts/deletion');
+const { createStripeClient, withStripeAccountLock } = require('./domains/billing/stripe-contract');
+
 app.delete('/api/v1/accounts', authenticateToken, async (req, res) => {
   try {
     if (!prismaReady || !prisma) {
@@ -5767,32 +5776,21 @@ app.delete('/api/v1/accounts', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Compte non associé' });
     }
 
-    // Vérifie l'existence avant la transaction (404 clair si déjà supprimé).
-    const existing = await prisma.$queryRawUnsafe(
-      `SELECT id FROM "Account" WHERE id = $1::text LIMIT 1`,
-      accountId
-    );
-    if (!existing || existing.length === 0) {
-      return res.status(404).json({ message: 'Compte non trouvé' });
-    }
-
-    // Logique de suppression extraite & testée (tests/accounts/deletion.test.js).
-    // Suppression ordonnée enfant -> parent (DELETE Account en dernier, déclenche
-    // la cascade Prisma) puis révocation du token courant (RevokedJti, comme le
-    // logout). Best-effort par table : l'erreur "table inexistante" (42P01) est
-    // ignorée ; toute autre erreur fait échouer la transaction (rollback).
-    const { runAccountDeletion } = require('./domains/accounts/deletion');
-    await prisma.$transaction(async (tx) => {
+    await withStripeAccountLock(prisma, accountId, async (tx, account, billing) => {
+      if (!account) throw new AccountDeletionError(404, 'ACCOUNT_NOT_FOUND', 'Compte non trouvé');
+      await ensureWebBillingEnded(account, billing, createStripeClient);
       await runAccountDeletion(tx, accountId, {
         authorizationHeader: req.headers['authorization'],
         refreshToken: req.body?.refreshToken,
         jwtDecode: jwt.decode,
         onMissingTableWarn: (msg) => console.warn('DELETE /accounts: table absente, ignorée:', msg),
       });
+      await deleteAccountStorage(storage, bucketName, accountId);
     });
 
-    return res.status(200).json({ message: 'Compte supprimé définitivement. Toutes vos données ont été effacées.' });
+    return res.status(200).json({ message: 'Compte FeedPlug fermé.' });
   } catch (error) {
+    if (error instanceof AccountDeletionError) return res.status(error.status).json({ code: error.code, message: error.message });
     console.error('DELETE /accounts error:', error);
     res.status(500).json({ message: 'Erreur lors de la suppression du compte' });
   }

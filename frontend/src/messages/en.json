@@ -461,7 +461,7 @@
     "titleEnd": "and invisible on Shopping",
     "description": "FeedPlug spots blocked listings, fixes compliance errors, and publishes a clean feed to Google Shopping, Amazon, Meta and 10+ marketplaces — to get your products back in front of shoppers, not to waste your time.",
     "ctaButton": "Start my free trial",
-    "ctaSub": "14-day free trial · No credit card required",
+    "ctaSub": "30-day free trial · No credit card required",
     "logosLabel": "Compatible with your sales channels",
     "channels": "Google Shopping · Amazon · Meta · Cdiscount · Rakuten · Fnac · Mirakl · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Choose your product and channel count. Your plan adapts — and you stay in control.",
     "badge1": "Save time on feed preparation",
     "badge2": "GMC, Meta, Amazon compliance",
-    "badge3": "14-day trial, no credit card",
+    "badge3": "30-day trial, no credit card",
     "configureTitle": "Configure your plan",
     "mostPopular": "Most popular",
     "productCountLabel": "Number of products",
@@ -563,7 +563,10 @@
     "viewGridSummary": "View price grid (excl. VAT / month)",
     "products": "Products",
     "addonGridNote": "AI Pack add-on (titles + images): +€49 excl. VAT/month. All prices in EUR excl. VAT.",
-    "trialNote": "14-day free trial, no credit card. Billing by transfer or proforma."
+    "channelGmc": "CSV and Merchant Center push",
+    "channelAmazon": "CSV · API in beta",
+    "channelCsv": "CSV export",
+    "trialNote": "30-day free trial with no card required. Monthly subscription through Stripe. Available payment methods are shown at checkout."
   },
   "integrations": {
     "title": "Integrations and channels",
@@ -633,7 +636,7 @@
       },
       {
         "q": "Is there a free trial?",
-        "a": "Yes, 14-day free trial with no credit card required. You can test all features: import, scoring, AI enrichment, and multi-channel export."
+        "a": "Yes. During your 30-day trial, you can import, diagnose, and prepare your catalog without a card. Exporting to sales channels and publishing require an active subscription."
       }
     ]
   },
@@ -841,14 +844,14 @@
       "dangerZoneTitle": "Danger zone",
       "dangerZoneDescription": "These actions are permanent. Proceed with caution.",
       "exportData": "Export my data",
-      "exportDataDescription": "Download a copy of your data (profile, team, feeds, billing) as JSON.",
+      "exportDataDescription": "Download the profile, team, feeds, main catalog fields, and billing details in JSON format.",
       "exporting": "Exporting…",
       "exportError": "Error while exporting data.",
       "deleteAccount": "Delete my account",
-      "deleteAccountDescription": "Permanently deletes your account and all its data: users, feeds, products, settings. This action cannot be undone.",
+      "deleteAccountDescription": "Closes your FeedPlug account and deletes its app data. For web subscriptions, cancel your plan and wait until the end of the billing period.",
       "deleteAccountOwnerOnly": "Only the account owner can delete it.",
       "deleteAccountModalTitle": "Permanently delete the account?",
-      "deleteAccountModalBody": "All account data will be erased immediately and irreversibly. To confirm, type {confirmWord} below.",
+      "deleteAccountModalBody": "Closing your FeedPlug account is permanent. To confirm, type {confirmWord} below.",
       "deleteAccountConfirmWord": "DELETE",
       "deleteAccountConfirmPlaceholder": "Type DELETE to confirm",
       "deleteAccountConfirmButton": "Delete permanently",
@@ -1125,14 +1128,14 @@
   },
   "midCta": {
     "title": "Ready to simplify your product feeds?",
-    "trust": "14-day free trial · No credit card · Setup in 5 min"
+    "trust": "30-day free trial · No credit card · Setup in 5 min"
   },
   "finalCta": {
     "title": "Your competitors are already optimizing their feeds.",
     "titleHighlight": "Are you?",
     "subtitle": "Every day without FeedPlug means rejected products, missed sales, and wasted time.",
     "button": "Start my free trial",
-    "trust": "Setup in 5 min · 14-day free trial · No credit card"
+    "trust": "Setup in 5 min · 30-day free trial · No credit card"
   },
   "b2bAuth": {
     "header": {
@@ -1141,6 +1144,7 @@
       "login": "Sign in"
     },
     "common": {
+      "manageAccountData": "Download my data or close my account",
       "password": "Password",
       "showPassword": "Show password",
       "hidePassword": "Hide password",

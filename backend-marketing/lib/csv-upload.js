@@ -65,9 +65,13 @@ async function readCsvUpload({ storage, bucketName, accountId, config }) {
   }
 }
 
-function csvUploadObjectKey(accountId, uploadId) {
+function csvUploadObjectPrefix(accountId) {
   const accountNamespace = Buffer.from(accountId).toString('base64url');
-  return `imports/csv/${accountNamespace}/${uploadId}.csv`;
+  return `imports/csv/${accountNamespace}/`;
+}
+
+function csvUploadObjectKey(accountId, uploadId) {
+  return `${csvUploadObjectPrefix(accountId)}${uploadId}.csv`;
 }
 
 function csvUploadStoragePath(bucketName, accountId, uploadId) {
@@ -100,4 +104,4 @@ async function prepareCsvConfig({ storage, bucketName, accountId, config, existi
   return result;
 }
 
-module.exports = { CsvUploadError, readCsvUpload, saveCsvUpload, validateCsvUpload, prepareCsvConfig, csvUploadStoragePath };
+module.exports = { CsvUploadError, readCsvUpload, saveCsvUpload, validateCsvUpload, prepareCsvConfig, csvUploadObjectPrefix, csvUploadStoragePath };

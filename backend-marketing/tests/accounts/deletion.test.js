@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   buildAccountDeletionStatements,
   collectTokensToRevoke,
+  ensureWebBillingEnded,
   isMissingTableError,
   runAccountDeletion,
 } = require('../../domains/accounts/deletion');
@@ -50,6 +51,8 @@ test('buildAccountDeletionStatements supprime les enfants AVANT le compte', () =
   assert.ok(tables.indexOf('FeedError') < tables.indexOf('IngestionRun'));
   assert.ok(tables.indexOf('FeedItem') < tables.indexOf('Feed'));
   assert.ok(tables.indexOf('Feed') < tables.indexOf('FeedSource') || tables.indexOf('FeedSource') > tables.indexOf('Feed'));
+  assert.ok(tables.indexOf('FeedSource') < tables.indexOf('Credential'));
+  assert.ok(tables.indexOf('Credential') < tables.indexOf('Account'));
   assert.ok(tables.indexOf('Feed') < tables.indexOf('Account'));
 
   // Toutes les requêtes ciblent bien le compte demandé.
@@ -124,9 +127,37 @@ test('runAccountDeletion tolère une table absente (42P01) sur une requête enfa
   });
 
   assert.ok(warnings.some((w) => /ExportLog/.test(w)));
+  assert.ok(tx.executed.some((e) => e.sql === 'ROLLBACK TO SAVEPOINT account_deletion_optional'));
   // L'Account est tout de même supprimé.
   assert.ok(tx.executed.some((e) => /DELETE FROM "Account"/.test(e.sql)));
   assert.equal(result.revokedJtis.length, 0);
+});
+
+test('a web account can close once its Stripe subscription and Checkout have ended', async () => {
+  const account = { billing_provider: 'STRIPE' };
+  const billing = { stripe_customer_id: 'cus_fixture' };
+  let subscriptionStatus = 'active';
+  let sessions = [];
+  const getStripe = () => ({
+    subscriptions: { list: async ({ customer, status }) => {
+      assert.equal(customer, billing.stripe_customer_id);
+      assert.equal(status, 'all');
+      return { data: [{ status: subscriptionStatus }] };
+    } },
+    checkout: { sessions: { list: async ({ customer, status }) => {
+      assert.equal(customer, billing.stripe_customer_id);
+      assert.equal(status, 'open');
+      return { data: sessions };
+    } } },
+  });
+
+  await assert.rejects(ensureWebBillingEnded(account, billing, getStripe), { status: 409, code: 'ACCOUNT_SUBSCRIPTION_OPEN' });
+  subscriptionStatus = 'canceled';
+  sessions = [{ mode: 'subscription' }];
+  await assert.rejects(ensureWebBillingEnded(account, billing, getStripe), { status: 409, code: 'ACCOUNT_CHECKOUT_OPEN' });
+  sessions = [];
+  await ensureWebBillingEnded(account, billing, getStripe);
+  await assert.rejects(ensureWebBillingEnded(account, billing, () => null), { status: 503, code: 'BILLING_CHECK_UNAVAILABLE' });
 });
 
 test('runAccountDeletion propage une erreur réelle (rollback) sur le DELETE Account', async () => {

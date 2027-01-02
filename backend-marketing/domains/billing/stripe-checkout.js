@@ -214,4 +214,4 @@ async function createOrReuseStripeCheckout({ prisma, stripe, accountId, customer
   });
 }
 
-module.exports = { createOrReuseStripeCheckout, clearStripeCheckout, StripeCheckoutError };
+module.exports = { createOrReuseStripeCheckout, clearStripeCheckout, StripeCheckoutError, stripeList };

@@ -34,6 +34,7 @@ import {
 } from "@/components/layout";
 import { useAuth } from "@/hooks/use-auth";
 import { apiClient } from "@/lib/api";
+import { isBillingAccessBlocked } from "@/lib/billing-access";
 
 type TabId = "profile" | "security" | "team" | "stores" | "danger";
 
@@ -97,7 +98,10 @@ export default function ParametresPage() {
   const t = useTranslations("dashboard");
   const { user, refreshUser, logout } = useAuth();
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<TabId>("profile");
+  const isOwner = user?.role === "OWNER";
+  const accountDataOnly = !!user && isOwner && !user.isStaff && isBillingAccessBlocked(user);
+  const [selectedTab, setActiveTab] = useState<TabId>("profile");
+  const activeTab = accountDataOnly ? "danger" : selectedTab;
   const [account, setAccount] = useState<Account | null>(null);
   const [users, setUsers] = useState<AccountUser[]>([]);
   const [loading, setLoading] = useState(true);
@@ -158,6 +162,7 @@ export default function ParametresPage() {
   }, []);
 
   useEffect(() => {
+    if (accountDataOnly) return;
     let cancelled = false;
     (async () => {
       setLoading(true);
@@ -169,7 +174,7 @@ export default function ParametresPage() {
       if (!cancelled) setLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [loadAccount, user]);
+  }, [accountDataOnly, loadAccount, user]);
 
   useEffect(() => {
     if (activeTab === "team" && account && users.length === 0 && !loading) {
@@ -299,7 +304,6 @@ export default function ParametresPage() {
     }
   };
 
-  const isOwner = user?.role === "OWNER";
   const deleteConfirmWord = t("parametres.deleteAccountConfirmWord");
 
   const handleExportData = async () => {
@@ -364,11 +368,11 @@ export default function ParametresPage() {
         subtitle={t("parametres.subtitle")}
       />
 
-      <DashboardStatGrid>
+      {!accountDataOnly && <DashboardStatGrid>
         <DashboardStatCard icon={<User size={20} />} label="Compte" value={account?.name || user?.account?.name || "Mon compte"} hint={user?.email || "Profil utilisateur"} accent="var(--ink)" />
         <DashboardStatCard icon={<Users size={20} />} label="Membres" value={users.length || 1} hint={canInvite ? "Invitations disponibles" : "Gestion limitee selon votre role"} accent="var(--ink)" />
         <DashboardStatCard icon={<Shield size={20} />} label="Securite" value="Active" hint="Acces, mot de passe et roles centralises ici" accent="var(--ink)" />
-      </DashboardStatGrid>
+      </DashboardStatGrid>}
 
       <div
         style={{
@@ -384,7 +388,7 @@ export default function ParametresPage() {
           flexWrap: "wrap",
         }}
       >
-        {tabs.map((tab) => (
+        {tabs.filter(tab => !accountDataOnly || tab.id === "danger").map((tab) => (
           <button
             key={tab.id}
             type="button"
@@ -422,11 +426,11 @@ export default function ParametresPage() {
         ))}
       </div>
 
-      {error && (
+      {!accountDataOnly && error && (
         <PageError message={error} style={{ marginBottom: "16px" }} />
       )}
 
-      {loading && !account ? (
+      {!accountDataOnly && loading && !account ? (
         <PageLoading message={t("parametres.loading")} style={{ minHeight: "40vh" }} />
       ) : (
         <>

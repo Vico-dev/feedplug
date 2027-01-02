@@ -26,7 +26,7 @@ export default function TermsPage() {
       }
       bullets={[
         isEn ? "Subscription via Shopify Managed Pricing or Stripe depending on signup channel." : "Abonnement via Shopify Managed Pricing ou Stripe selon le canal d'inscription.",
-        isEn ? "14-day free trial on every plan, no commitment, cancel anytime." : "14 jours d'essai gratuit sur tous les plans, sans engagement, résiliable à tout moment.",
+        isEn ? "30-day free trial for web accounts, with no card required." : "30 jours d’essai gratuit sans carte bancaire pour les comptes web.",
         isEn ? "Read-only access to product data — never customer data or orders." : "Accès en lecture seule aux données produits — jamais aux clients ni commandes.",
         isEn ? "French law applies, dispute resolution before the competent French court." : "Droit français applicable, juridiction française compétente.",
       ]}
@@ -92,7 +92,7 @@ function TermsContent({ isEn }: { isEn: boolean }) {
           : "FeedPlug est proposé via des plans définis dans Shopify Partners (Managed Pricing) pour les merchants Shopify, ou directement via Stripe pour les merchants s'inscrivant sur feedplug.com."}
       </p>
       <ul>
-        <li>{isEn ? "All plans include a 14-day free trial." : "Tous les plans incluent un essai gratuit de 14 jours."}</li>
+        <li>{isEn ? "Web accounts include a 30-day trial without a payment card. Exporting to sales channels and publishing require an active subscription. Shopify trial terms are shown in the Shopify app." : "Les comptes web bénéficient de 30 jours d’essai sans carte bancaire. L’export vers les canaux de vente et la diffusion nécessitent un abonnement actif. Les conditions d’essai Shopify sont affichées dans l’application Shopify."}</li>
         <li>{isEn ? "Billing is monthly, recurring, automatically renewed unless cancelled." : "Facturation mensuelle, récurrente, automatiquement renouvelée sauf résiliation."}</li>
         <li>{isEn ? "For Shopify merchants: charges are processed by Shopify Billing and appear on your Shopify bill. Cancelling the Shopify subscription cancels FeedPlug automatically." : "Pour les merchants Shopify : les charges sont gérées par Shopify Billing et apparaissent sur votre facture Shopify. Annuler l'abonnement Shopify annule FeedPlug automatiquement."}</li>
         <li>{isEn ? "For Stripe merchants: charges are processed by Stripe; cancellation from the FeedPlug account interface." : "Pour les merchants Stripe : les charges sont gérées par Stripe ; résiliation depuis l'interface du compte FeedPlug."}</li>

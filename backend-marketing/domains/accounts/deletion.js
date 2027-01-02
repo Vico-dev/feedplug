@@ -7,7 +7,7 @@
  *    parent), les requêtes SQL de suppression. Le schéma Prisma pose
  *    `onDelete: Cascade` sur la plupart des relations vers Account, donc la
  *    suppression de la ligne Account suffit pour celles-là. Mais quelques
- *    relations n'ont PAS de cascade (FeedSource, Feed, ExportLog) et la chaîne
+ *    relations n'ont PAS de cascade (FeedSource, Feed, Credential, ExportLog) et la chaîne
  *    des feeds (FeedItem, IngestionRun, FeedError, EnrichmentSource,
  *    FeedItemRevision) doit être nettoyée manuellement avant de supprimer
  *    l'Account, sinon violation de clé étrangère. StoreLocation /
@@ -17,6 +17,48 @@
  *    dans RevokedJti pour révoquer la session courante de l'appelant, comme le
  *    fait /auth/logout.
  */
+
+const { isTerminalStripeSubscription } = require('../billing/stripe-contract');
+const { csvUploadObjectPrefix } = require('../../lib/csv-upload');
+const { stripeList } = require('../billing/stripe-checkout');
+
+class AccountDeletionError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function ensureWebBillingEnded(account, billing, getStripe) {
+  if (account.billing_provider === 'SHOPIFY') return;
+  if (!billing?.stripe_customer_id && !billing?.stripe_subscription_id && !billing?.stripe_checkout_attempt_id) return;
+  const stripe = getStripe();
+  if (!stripe || !billing.stripe_customer_id) {
+    throw new AccountDeletionError(503, 'BILLING_CHECK_UNAVAILABLE', 'Vérification de la facturation indisponible. Réessayez.');
+  }
+
+  for await (const subscription of stripeList(stripe.subscriptions, { customer: billing.stripe_customer_id, status: 'all' })) {
+    if (!isTerminalStripeSubscription(subscription.status)) {
+      throw new AccountDeletionError(409, 'ACCOUNT_SUBSCRIPTION_OPEN',
+        'Résiliez votre abonnement puis attendez la fin de la période facturée avant de fermer le compte.');
+    }
+  }
+  for await (const session of stripeList(stripe.checkout.sessions, { customer: billing.stripe_customer_id, status: 'open' })) {
+    if (session.mode === 'subscription') {
+      throw new AccountDeletionError(409, 'ACCOUNT_CHECKOUT_OPEN', 'Un paiement est en cours. Attendez la fermeture de la session de paiement.');
+    }
+  }
+}
+
+async function deleteAccountStorage(storage, bucketName, accountId) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(accountId)) throw new Error('Invalid account ID for storage cleanup');
+  const bucket = storage.bucket(bucketName);
+  const prefixes = [csvUploadObjectPrefix(accountId), `catalog/${accountId}/`, `visual-workshop/${accountId}/`];
+  for (const prefix of prefixes) {
+    await bucket.deleteFiles({ prefix, ignoreNotFound: true });
+  }
+}
 
 /**
  * @param {string} accountId
@@ -57,6 +99,10 @@ function buildAccountDeletionStatements(accountId) {
     child(`DELETE FROM "Feed" WHERE accountid = $1::text`),
     // 2) FeedSource (FK non-cascade).
     child(`DELETE FROM "FeedSource" WHERE accountid = $1::text`),
+    child(`
+      DELETE FROM "Credential" c WHERE c.accountid = $1::text
+        AND NOT EXISTS (SELECT 1 FROM "FeedSource" s WHERE s.credentialid = c.id)
+    `),
     // 3) ExportLog (FK non-cascade).
     child(`DELETE FROM "ExportLog" WHERE accountid = $1::text`),
     // 4) Tables sans FK vers Account mais portant accountid (RGPD).
@@ -99,7 +145,7 @@ function collectTokensToRevoke({ authorizationHeader, refreshToken } = {}, jwtDe
  * @returns {boolean}
  */
 function isMissingTableError(err) {
-  return /42P01|does not exist|relation .* does not exist/i.test(err?.message || '');
+  return err?.meta?.code === '42P01' || /42P01|relation .* does not exist/i.test(err?.message || '');
 }
 
 /**
@@ -124,15 +170,16 @@ async function runAccountDeletion(tx, accountId, opts = {}) {
   const { authorizationHeader, refreshToken, jwtDecode, onMissingTableWarn } = opts;
 
   const exec = async ({ sql, args, allowMissingTable }) => {
+    if (allowMissingTable) await tx.$executeRawUnsafe('SAVEPOINT account_deletion_optional');
     try {
       await tx.$executeRawUnsafe(sql, ...args);
     } catch (err) {
-      if (allowMissingTable && isMissingTableError(err)) {
-        if (onMissingTableWarn) onMissingTableWarn(err?.message || '');
-        return;
-      }
-      throw err;
+      if (!allowMissingTable || !isMissingTableError(err)) throw err;
+      // PostgreSQL otherwise marks the entire transaction as aborted.
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT account_deletion_optional');
+      onMissingTableWarn?.(err.message);
     }
+    if (allowMissingTable) await tx.$executeRawUnsafe('RELEASE SAVEPOINT account_deletion_optional');
   };
 
   const statements = buildAccountDeletionStatements(accountId);
@@ -160,6 +207,9 @@ async function runAccountDeletion(tx, accountId, opts = {}) {
 }
 
 module.exports = {
+  AccountDeletionError,
+  ensureWebBillingEnded,
+  deleteAccountStorage,
   buildAccountDeletionStatements,
   collectTokensToRevoke,
   isMissingTableError,

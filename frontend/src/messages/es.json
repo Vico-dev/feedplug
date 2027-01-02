@@ -461,7 +461,7 @@
     "titleEnd": "e invisibles en Shopping",
     "description": "FeedPlug detecta las fichas bloqueadas, corrige los errores de conformidad y publica un feed limpio en Google Shopping, Amazon, Meta y 10+ marketplaces — para volver a poner tus productos delante de los compradores, no para hacerte perder el tiempo.",
     "ctaButton": "Comenzar mi prueba gratuita",
-    "ctaSub": "14 días de prueba gratuita · Sin tarjeta de crédito",
+    "ctaSub": "30 días de prueba gratuita · Sin tarjeta de crédito",
     "logosLabel": "Compatible con tus canales de venta",
     "channels": "Google Shopping · Amazon · Meta · Cdiscount · Rakuten · Fnac · Mirakl · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Elige el número de productos y de canales. Tu plan se adapta — y tú mantienes el control.",
     "badge1": "Ahorro de tiempo en la preparación de feeds",
     "badge2": "Conformidad GMC, Meta, Amazon",
-    "badge3": "Prueba 14 días, sin tarjeta",
+    "badge3": "Prueba 30 días, sin tarjeta",
     "configureTitle": "Configura tu plan",
     "mostPopular": "El más elegido",
     "productCountLabel": "Número de productos",
@@ -563,7 +563,10 @@
     "viewGridSummary": "Ver la grilla de precios (IVA no incl. / mes)",
     "products": "Productos",
     "addonGridNote": "Add-on Pack IA (títulos + imágenes): +49 € IVA no incl. / mes. Todos los precios en euros IVA no incl.",
-    "trialNote": "14 días de prueba gratuita, sin tarjeta. Facturación por transferencia o proforma."
+    "channelGmc": "CSV y envío a Merchant Center",
+    "channelAmazon": "CSV · API en beta",
+    "channelCsv": "Exportación CSV",
+    "trialNote": "Prueba gratuita de 30 días sin tarjeta. Suscripción mensual con Stripe. Los métodos disponibles se muestran al pagar."
   },
   "integrations": {
     "title": "Integraciones y canales",
@@ -633,7 +636,7 @@
       },
       {
         "q": "¿Hay una prueba gratuita?",
-        "a": "Sí, 14 días de prueba gratuita sin tarjeta de crédito. Puedes probar todas las funciones: importación, scoring, enriquecimiento IA y exportación multi-canal."
+        "a": "Sí. Durante los 30 días de prueba puedes importar, diagnosticar y preparar tu catálogo sin tarjeta. Exportar a canales de venta y publicar requiere una suscripción activa."
       }
     ]
   },
@@ -841,14 +844,14 @@
       "dangerZoneTitle": "Zona de peligro",
       "dangerZoneDescription": "Estas acciones son permanentes. Procede con precaución.",
       "exportData": "Exportar mis datos",
-      "exportDataDescription": "Descarga una copia de tus datos (perfil, equipo, feeds, facturación) en formato JSON.",
+      "exportDataDescription": "Descarga el perfil, el equipo, los feeds, los campos principales del catálogo y los datos de facturación en formato JSON.",
       "exporting": "Exportando…",
       "exportError": "Error al exportar los datos.",
       "deleteAccount": "Eliminar mi cuenta",
-      "deleteAccountDescription": "Elimina de forma permanente tu cuenta y todos sus datos: usuarios, feeds, productos, ajustes. Esta acción no se puede deshacer.",
+      "deleteAccountDescription": "Cierra la cuenta de FeedPlug y elimina sus datos en la aplicación. Si tienes una suscripción web, cancélala y espera al fin del período de facturación.",
       "deleteAccountOwnerOnly": "Solo el propietario de la cuenta puede eliminarla.",
       "deleteAccountModalTitle": "¿Eliminar la cuenta de forma permanente?",
-      "deleteAccountModalBody": "Todos los datos de la cuenta se borrarán de inmediato y de forma irreversible. Para confirmar, escribe {confirmWord} abajo.",
+      "deleteAccountModalBody": "El cierre de la cuenta de FeedPlug es definitivo. Para confirmar, escribe {confirmWord} abajo.",
       "deleteAccountConfirmWord": "ELIMINAR",
       "deleteAccountConfirmPlaceholder": "Escribe ELIMINAR para confirmar",
       "deleteAccountConfirmButton": "Eliminar permanentemente",
@@ -1125,14 +1128,14 @@
   },
   "midCta": {
     "title": "¿Listo para simplificar tus feeds de producto?",
-    "trust": "14 días de prueba gratuita · Sin tarjeta de crédito · Configuración en 5 min"
+    "trust": "30 días de prueba gratuita · Sin tarjeta de crédito · Configuración en 5 min"
   },
   "finalCta": {
     "title": "Tus competidores ya optimizan sus feeds.",
     "titleHighlight": "¿Y tú?",
     "subtitle": "Cada día sin FeedPlug son productos rechazados, ventas perdidas y tiempo desperdiciado.",
     "button": "Comenzar mi prueba gratuita",
-    "trust": "Configuración en 5 min · 14 días de prueba gratuita · Sin tarjeta de crédito"
+    "trust": "Configuración en 5 min · 30 días de prueba gratuita · Sin tarjeta de crédito"
   },
   "b2bAuth": {
     "header": {
@@ -1141,6 +1144,7 @@
       "login": "Iniciar sesión"
     },
     "common": {
+      "manageAccountData": "Descargar mis datos o cerrar mi cuenta",
       "password": "Contraseña",
       "showPassword": "Mostrar contraseña",
       "hidePassword": "Ocultar contraseña",
