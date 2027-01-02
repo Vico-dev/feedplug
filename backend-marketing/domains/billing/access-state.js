@@ -52,10 +52,14 @@ function isPendingGraceExpired(accountRow, now = Date.now()) {
   return (accessState.billingStatus === 'pending' || accessState.billingStatus === 'payment_failed') && accessState.isBlocked;
 }
 
-function isBillingExemptPath(pathOrRequest) {
-  const path = typeof pathOrRequest === 'string'
+function isBillingExemptPath(pathOrRequest, method) {
+  const path = (typeof pathOrRequest === 'string'
     ? pathOrRequest
-    : String(pathOrRequest?.originalUrl || pathOrRequest?.path || '').split('?')[0];
+    : String(pathOrRequest?.originalUrl || pathOrRequest?.path || '')).split('?')[0].replace(/\/+$/, '');
+  const verb = method || pathOrRequest?.method;
+  // Personnes authentifiées, avec le contrôle OWNER dans chaque route.
+  if ((verb === 'GET' && path === '/api/v1/accounts/export') ||
+      (verb === 'DELETE' && path === '/api/v1/accounts')) return true;
   return BILLING_EXEMPT_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
@@ -71,8 +75,8 @@ function buildBillingRequiredResponse(accessState) {
   };
 }
 
-function evaluateAuthenticatedAccess({ accountId, path, isStaff, accessState }) {
-  if (!accountId || isStaff || isBillingExemptPath(path)) {
+function evaluateAuthenticatedAccess({ accountId, path, method, isStaff, accessState }) {
+  if (!accountId || isStaff || isBillingExemptPath(path, method)) {
     return { allowed: true };
   }
   // Fail-closed : si l'état d'abonnement n'a pas pu être lu (incident DB),

@@ -13,16 +13,20 @@ export const CHANNEL_MAX = 5;
 export const CHANNEL_OPTIONS = [1, 2, 3, 4, 5] as const;
 export type ChannelCount = (typeof CHANNEL_OPTIONS)[number];
 
-/** Plateformes affichées dans le configurateur (initiales intégrées, pas d’image externe). Max 5 sélectionnables. */
-export const CHANNEL_PLATFORMS: { id: string; name: string; initial: string; color: string }[] = [
-  { id: "google", name: "Google Ads / Shopping", initial: "G", color: "#e8f0fe" },
-  { id: "meta", name: "Meta (Facebook & Instagram)", initial: "M", color: "#e7f3ff" },
-  { id: "amazon", name: "Amazon", initial: "A", color: "#fff4e6" },
-  { id: "tiktok", name: "TikTok", initial: "T", color: "#fce8f0" },
-  { id: "leroymerlin", name: "Leroy Merlin", initial: "LM", color: "#e8f5e9" },
-  { id: "manomano", name: "ManoMano", initial: "MM", color: "#f3e5f5" },
-  { id: "cdiscount", name: "Cdiscount", initial: "C", color: "#fff3e0" },
-  { id: "rakuten", name: "Rakuten", initial: "R", color: "#fce4ec" },
+/** Canaux proposés dans le configurateur web. */
+export const CHANNEL_PLATFORMS: {
+  id: string;
+  name: string;
+  initial: string;
+  color: string;
+  deliveryLabel: "channelGmc" | "channelAmazon" | "channelCsv";
+}[] = [
+  { id: "google", name: "Google Shopping", initial: "G", color: "#e8f0fe", deliveryLabel: "channelGmc" },
+  { id: "meta", name: "Meta", initial: "M", color: "#e7f3ff", deliveryLabel: "channelCsv" },
+  { id: "amazon", name: "Amazon", initial: "A", color: "#fff4e6", deliveryLabel: "channelAmazon" },
+  { id: "tiktok", name: "TikTok", initial: "T", color: "#fce8f0", deliveryLabel: "channelCsv" },
+  { id: "cdiscount", name: "Cdiscount", initial: "C", color: "#fff3e0", deliveryLabel: "channelCsv" },
+  { id: "rakuten", name: "Rakuten", initial: "R", color: "#fce4ec", deliveryLabel: "channelCsv" },
 ];
 
 /** Prix HT / mois par (tranche produits, nombre de canaux). Index: [tierIndex][channelIndex]. */

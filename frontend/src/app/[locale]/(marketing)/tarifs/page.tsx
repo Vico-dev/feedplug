@@ -6,7 +6,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { Link } from "@/i18n/routing";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import { formatCurrency } from "@/lib/format";
-import { getCurrencyForLocale } from "@/config/plans";
 import { trackEvent } from "@/components/analytics/GoogleAnalytics";
 import {
   PRODUCT_TIERS,
@@ -25,8 +24,6 @@ const MAX_SELECTABLE_CHANNELS = 5;
 export default function TarifsPage() {
   const locale = useLocale();
   const t = useTranslations("tarifs");
-  const currency = getCurrencyForLocale(locale);
-  const isEUR = currency === "EUR";
   const featuredCopy =
     locale === "es"
       ? {
@@ -150,8 +147,7 @@ export default function TarifsPage() {
     );
   };
 
-  const addonIAPrice = isEUR ? ADDON_IA_PRICE_EUR : ADDON_IA_PRICE_EUR;
-  const totalPrice = basePrice != null ? basePrice + (addonIA ? addonIAPrice : 0) : null;
+  const totalPrice = basePrice != null ? basePrice + (addonIA ? ADDON_IA_PRICE_EUR : 0) : null;
 
   const isWithinGrid = basePrice != null;
 
@@ -354,7 +350,7 @@ export default function TarifsPage() {
                         key={platform.id}
                         type="button"
                         onClick={() => togglePlatform(platform.id)}
-                        title={platform.name}
+                        aria-pressed={selected}
                         style={{
                           display: "flex",
                           flexDirection: "column",
@@ -407,14 +403,17 @@ export default function TarifsPage() {
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {platform.name.split(" ")[0]}
+                          {platform.name}
+                        </span>
+                        <span style={{ fontSize: 10, lineHeight: 1.2, color: "var(--ink-3)", textAlign: "center" }}>
+                          {t(platform.deliveryLabel)}
                         </span>
                       </button>
                     );
                   })}
                 </div>
                 <p style={{ fontSize: 12, color: "var(--ink-3)", marginTop: 10, marginBottom: 0 }}>
-                  {t("channelsSelected", { count: selectedPlatformIds.length })}
+                  {t(selectedPlatformIds.length === 1 ? "channelsSelected" : "channelsSelected_plural", { count: selectedPlatformIds.length })}
                   {". "}
                   {t("moreChannelsDevis")}
                 </p>
@@ -490,7 +489,7 @@ export default function TarifsPage() {
                       letterSpacing: "-0.02em",
                     }}
                   >
-                    {formatCurrency(totalPrice!, isEUR ? "EUR" : "EUR", locale)}
+                    {formatCurrency(totalPrice!, "EUR", locale)}
                     <span style={{ fontSize: 18, fontWeight: 400, opacity: 0.9 }}>
                       {" "}
                       {t("perMonthHT")}

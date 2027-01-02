@@ -461,7 +461,7 @@
     "titleEnd": "et invisibles sur Shopping",
     "description": "FeedPlug détecte les fiches bloquées, corrige les erreurs de conformité et publie un flux propre sur Google Shopping, Amazon, Meta et 10+ marketplaces — pour remettre vos produits en diffusion, pas pour vous faire perdre du temps.",
     "ctaButton": "Démarrer mon essai gratuit",
-    "ctaSub": "14 jours d'essai gratuit · Sans carte bancaire",
+    "ctaSub": "30 jours d'essai gratuit · Sans carte bancaire",
     "logosLabel": "Compatible avec vos canaux de vente",
     "channels": "Google Shopping · Amazon · Meta · Cdiscount · Rakuten · Fnac · Mirakl · ChatGPT"
   },
@@ -532,7 +532,7 @@
     "subtitle": "Choisissez le nombre de produits et de canaux. Votre forfait s'adapte — et vous gardez le contrôle.",
     "badge1": "Gain de temps sur la prépa des flux",
     "badge2": "Conformité GMC, Meta, Amazon",
-    "badge3": "14 jours d'essai gratuit, sans CB",
+    "badge3": "30 jours d'essai gratuit, sans CB",
     "configureTitle": "Configurez votre forfait",
     "mostPopular": "Le plus choisi",
     "productCountLabel": "Nombre de produits",
@@ -563,7 +563,10 @@
     "viewGridSummary": "Voir la grille des prix (HT / mois)",
     "products": "Produits",
     "addonGridNote": "Add-on Pack IA (titres + images) : +49 € HT / mois. Tous les prix en euros HT.",
-    "trialNote": "14 jours d'essai gratuit, sans carte bancaire. Facturation par virement ou proforma."
+    "channelGmc": "CSV et envoi Merchant Center",
+    "channelAmazon": "CSV · API en bêta",
+    "channelCsv": "Export CSV",
+    "trialNote": "30 jours d'essai gratuit, sans carte bancaire. Abonnement mensuel via Stripe. Les moyens de paiement disponibles sont affichés au paiement."
   },
   "integrations": {
     "title": "Intégrations et canaux",
@@ -633,7 +636,7 @@
       },
       {
         "q": "Y a-t-il un essai gratuit ?",
-        "a": "Oui, 14 jours d'essai gratuit sans carte bancaire. Vous pouvez tester toutes les fonctionnalités : import, scoring, enrichissement IA et export multi-canal."
+        "a": "Oui, pendant 30 jours et sans carte bancaire, vous pouvez importer, diagnostiquer et préparer votre catalogue. L’export vers un canal de vente et la diffusion nécessitent un abonnement actif."
       }
     ]
   },
@@ -841,14 +844,14 @@
       "dangerZoneTitle": "Zone de danger",
       "dangerZoneDescription": "Ces actions sont définitives. Procédez avec prudence.",
       "exportData": "Exporter mes données",
-      "exportDataDescription": "Téléchargez une copie de vos données (profil, équipe, flux, facturation) au format JSON.",
+      "exportDataDescription": "Téléchargez au format JSON le profil, l’équipe, les flux, les principaux champs du catalogue et les coordonnées de facturation.",
       "exporting": "Export en cours…",
       "exportError": "Erreur lors de l'export des données.",
       "deleteAccount": "Supprimer mon compte",
-      "deleteAccountDescription": "Supprime définitivement votre compte et toutes ses données : utilisateurs, flux, produits, paramètres. Cette action est irréversible.",
+      "deleteAccountDescription": "Ferme le compte FeedPlug et supprime ses données applicatives. Si vous avez souscrit sur le web, résiliez l’abonnement puis attendez la fin de la période facturée.",
       "deleteAccountOwnerOnly": "Seul le propriétaire du compte peut le supprimer.",
       "deleteAccountModalTitle": "Supprimer définitivement le compte ?",
-      "deleteAccountModalBody": "Toutes les données du compte seront effacées immédiatement et de façon irréversible. Pour confirmer, tapez {confirmWord} ci-dessous.",
+      "deleteAccountModalBody": "La fermeture du compte FeedPlug est définitive. Pour confirmer, tapez {confirmWord} ci-dessous.",
       "deleteAccountConfirmWord": "SUPPRIMER",
       "deleteAccountConfirmPlaceholder": "Tapez SUPPRIMER pour confirmer",
       "deleteAccountConfirmButton": "Supprimer définitivement",
@@ -1125,14 +1128,14 @@
   },
   "midCta": {
     "title": "Prêt à simplifier vos flux produits ?",
-    "trust": "14 jours d'essai gratuit · Sans carte bancaire · Configuration en 5 min"
+    "trust": "30 jours d'essai gratuit · Sans carte bancaire · Configuration en 5 min"
   },
   "finalCta": {
     "title": "Vos concurrents optimisent déjà leurs flux.",
     "titleHighlight": "Et vous ?",
     "subtitle": "Chaque jour sans FeedPlug, ce sont des produits rejetés, des ventes manquées et du temps perdu.",
     "button": "Démarrer mon essai gratuit",
-    "trust": "Configuration en 5 min · 14 jours d'essai gratuit · Sans carte bancaire"
+    "trust": "Configuration en 5 min · 30 jours d'essai gratuit · Sans carte bancaire"
   },
   "b2bAuth": {
     "header": {
@@ -1141,6 +1144,7 @@
       "login": "Connexion"
     },
     "common": {
+      "manageAccountData": "Récupérer mes données ou fermer le compte",
       "password": "Mot de passe",
       "showPassword": "Afficher le mot de passe",
       "hidePassword": "Masquer le mot de passe",

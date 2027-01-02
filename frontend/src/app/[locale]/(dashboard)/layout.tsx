@@ -11,6 +11,7 @@ import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useState } from "react";
 import { apiClient } from "@/lib/api";
 import { getLocalePrefixFromPathname } from "@/lib/locale-navigation";
+import { isBillingAccessBlocked } from "@/lib/billing-access";
 import { appendShopifyEmbeddedParams } from "@/lib/shopify-navigation";
 import { readSessionApiCache, SESSION_API_CACHE_KEYS, writeSessionApiCache } from "@/lib/session-api-cache";
 import { usePathname } from "next/navigation";
@@ -172,22 +173,14 @@ function LayoutContent({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!user || isLoading || !isAuthenticated || user.isStaff) return;
+    if (user.role === "OWNER" && pathname === `${localePrefix}/parametres`) return;
     const currentSearchParams = new URLSearchParams(locationSearch);
     if (currentSearchParams.get("checkout") === "success") return;
-    const now = Date.now();
-    const billingStatus = String(user.billingStatus || "").toLowerCase();
-    const trialEndsAt = user.trialEndsAt ? new Date(user.trialEndsAt) : null;
-    const paymentGraceUntil = user.paymentGraceUntil ? new Date(user.paymentGraceUntil) : null;
-    const graceStillActive = !!paymentGraceUntil && paymentGraceUntil.getTime() > now;
-    const trialExpired = !!trialEndsAt && trialEndsAt.getTime() <= now;
-    const paymentWindowExpired =
-      (billingStatus === "pending" || billingStatus === "payment_failed") && !graceStillActive;
-
-    if (paymentWindowExpired || (billingStatus !== "pending" && billingStatus !== "payment_failed" && trialExpired)) {
+    if (isBillingAccessBlocked(user)) {
       const currentSearch = typeof window !== "undefined" ? window.location.search : locationSearch;
       window.location.replace(appendShopifyEmbeddedParams(`${localePrefix}/choose-plan`, currentSearch));
     }
-  }, [user, isLoading, isAuthenticated, localePrefix, locationSearch]);
+  }, [user, isLoading, isAuthenticated, localePrefix, locationSearch, pathname]);
 
   // Warm the company info cache, but don't trigger hidden route transitions from the dashboard shell.
   useEffect(() => {

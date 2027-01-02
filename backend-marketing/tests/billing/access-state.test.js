@@ -102,3 +102,12 @@ test('un abonnement actif garde accès à la gestion des flux publics après la 
   });
   assert.deepEqual(result, { allowed: true });
 });
+
+test('un compte suspendu peut récupérer ses données et demander sa fermeture', () => {
+  const account = { accountId: 'fixture-account', accessState: { isBlocked: true } };
+  assert.deepEqual(evaluateAuthenticatedAccess({ ...account, method: 'GET', path: '/api/v1/accounts/export' }), { allowed: true });
+  assert.deepEqual(evaluateAuthenticatedAccess({ ...account, method: 'DELETE', path: '/api/v1/accounts' }), { allowed: true });
+  assert.equal(evaluateAuthenticatedAccess({ ...account, method: 'PUT', path: '/api/v1/accounts' }).status, 402);
+  assert.equal(evaluateAuthenticatedAccess({ ...account, method: 'GET', path: '/api/v1/accounts/users' }).status, 402);
+  assert.equal(evaluateAuthenticatedAccess({ ...account, method: 'GET', path: '/api/v1/accounts/export/child' }).status, 402);
+});
